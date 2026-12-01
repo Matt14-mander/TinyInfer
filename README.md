@@ -129,6 +129,8 @@ pre-layer normalization, residual connections, and a final vocabulary projection
 It emits per-position logits for full-sequence inference with deterministic
 toy weights. The CTest fixture compares attention, block output, and logits
 from both CPU Executor and Prepared CPU against ONNX ReferenceEvaluator.
+The [CPU incremental decoder](docs/architecture/incremental_decode.md) uses the same
+fixture weights and keeps independent K/V state for each sequence.
 To regenerate the fixture and reference values, run
 `python tools/generate_graph_transformer.py` with NumPy and ONNX 1.16 installed.
 

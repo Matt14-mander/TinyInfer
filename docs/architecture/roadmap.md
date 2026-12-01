@@ -200,6 +200,9 @@ Add Conv and the primitives needed for attention, KV cache management, a small
 Transformer-family model, and a lower-level IR only when fusion or code
 generation requires it.
 
+The [incremental decoding contract](incremental_decode.md) defines per-sequence KV
+ownership, commit and reset semantics, and acceptance against the full-prefix CPU graph.
+
 ## Suggested weekly rhythm
 
 With four to six hours per week, keep one vertical slice active at a time: one Tensor feature, one operator with tests, then one integration or benchmark session.
