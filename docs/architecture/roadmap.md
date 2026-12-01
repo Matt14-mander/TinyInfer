@@ -203,6 +203,11 @@ generation requires it.
 The [incremental decoding contract](incremental_decode.md) defines per-sequence KV
 ownership, commit and reset semantics, and acceptance against the full-prefix CPU graph.
 
+The [first compiler task](../benchmarks/cpu-transformer-first-lowering.md) is to lower
+equal-shape contiguous FP32 Add to a direct CPU loop during plan preparation.
+The benchmark prototype establishes the opportunity. Production integration and
+layout-fallback tests are the next implementation slice.
+
 ## Suggested weekly rhythm
 
 With four to six hours per week, keep one vertical slice active at a time: one Tensor feature, one operator with tests, then one integration or benchmark session.

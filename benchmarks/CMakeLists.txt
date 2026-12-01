@@ -51,3 +51,8 @@ if(TINYINFER_ENABLE_CUDA AND WIN32)
         TINYINFER_BUILD_TYPE="$<CONFIG>"
         TINYINFER_NATIVE_ARCH=$<BOOL:${TINYINFER_ENABLE_NATIVE_ARCH}>)
 endif()
+
+add_executable(tinyinfer_transformer_bottleneck transformer_bottleneck.cpp)
+target_link_libraries(tinyinfer_transformer_bottleneck PRIVATE TinyInfer::tinyinfer)
+target_compile_definitions(tinyinfer_transformer_bottleneck PRIVATE
+    TINYINFER_PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
