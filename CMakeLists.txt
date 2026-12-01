@@ -21,6 +21,7 @@ add_library(tinyinfer
     src/core/reduction_iterator.cpp
     src/core/tensor.cpp
     src/ops/basic_ops.cpp
+    src/ops/conv2d.cpp
     src/ops/gemm.cpp
     src/ops/matmul.cpp
     src/ops/operator_schema.cpp

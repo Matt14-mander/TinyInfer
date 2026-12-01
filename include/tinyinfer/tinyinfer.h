@@ -35,6 +35,7 @@
 #include "tinyinfer/model/onnx/operator_registry.h"
 #include "tinyinfer/model/onnx/protobuf_model_parser.h"
 #include "tinyinfer/ops/basic_ops.h"
+#include "tinyinfer/ops/conv2d.h"
 #include "tinyinfer/ops/gemm.h"
 #include "tinyinfer/ops/kernel_runner.h"
 #include "tinyinfer/ops/matmul.h"

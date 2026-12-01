@@ -154,6 +154,10 @@ target_compile_definitions(tinyinfer_onnx_rl_mlp_fixture_tests PRIVATE
     TINYINFER_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME tinyinfer_onnx_rl_mlp_fixture_tests COMMAND tinyinfer_onnx_rl_mlp_fixture_tests)
 
+add_executable(tinyinfer_conv2d_tests conv2d_test.cpp)
+target_link_libraries(tinyinfer_conv2d_tests PRIVATE TinyInfer::tinyinfer)
+add_test(NAME tinyinfer_conv2d_tests COMMAND tinyinfer_conv2d_tests)
+
 add_executable(tinyinfer_gemm_tests gemm_test.cpp)
 target_link_libraries(tinyinfer_gemm_tests PRIVATE TinyInfer::tinyinfer)
 add_test(NAME tinyinfer_gemm_tests COMMAND tinyinfer_gemm_tests)
