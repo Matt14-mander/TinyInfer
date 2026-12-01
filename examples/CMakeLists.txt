@@ -7,6 +7,9 @@ target_link_libraries(tinyinfer_phase0_mlp PRIVATE TinyInfer::tinyinfer)
 add_executable(tinyinfer_phase0_graph_mlp phase0_graph_mlp.cpp)
 target_link_libraries(tinyinfer_phase0_graph_mlp PRIVATE TinyInfer::tinyinfer)
 
+add_executable(tinyinfer_graph_transformer graph_transformer.cpp)
+target_link_libraries(tinyinfer_graph_transformer PRIVATE TinyInfer::tinyinfer)
+
 if(TINYINFER_ENABLE_METAL)
     add_executable(tinyinfer_metal_model metal_model.cpp)
     target_link_libraries(tinyinfer_metal_model PRIVATE TinyInfer::metal)

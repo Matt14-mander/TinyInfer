@@ -14,7 +14,7 @@ MiniPrefix have separate roadmaps:
 | Core Phases 0–3 | Complete within the learning prototype, v0.1 Tensor, v0.2 Graph MVP, and v0.3 restricted ONNX scopes |
 | Core Phase 4 | Complete for the measured static FP32 CPU optimization slice |
 | Core Phase 5 | Complete for initial static FP32 Metal/CUDA support and frozen-target performance gates |
-| Core Phase 6 | ML compiler direction not started |
+| Core Phase 6 | A static single-block causal Transformer runs through the CPU Graph runtime. Lower-level compiler IR remains future work |
 | MiniPrefix M0–M2 | Architecture, native engine/reference path, and real-model correctness established; preemption/recompute remains deferred |
 | MiniPrefix M3–M4 | GPU forward, resident paged KV, partial-page COW, local generation, and scoped FP32 baselines implemented |
 | MiniPrefix M5 | In progress: exact partial-page prefix reuse, multi-turn history snapshots, cost measurement, and COW/publication optimizations implemented |
@@ -115,6 +115,22 @@ Run the same MLP through the Graph Runtime:
 ```bash
 ./build/examples/tinyinfer_phase0_graph_mlp
 ```
+
+Run the single-block causal Transformer through Prepared CPU from the repository root:
+
+```bash
+./build/examples/tinyinfer_graph_transformer tests/fixtures/graph_transformer.onnx 0 2 4
+```
+
+The fixture accepts three token IDs in the range 0–4. The example encodes them
+as one-hot rows. The graph applies token and position embeddings, single-head
+scaled dot-product attention with a causal mask, a ReLU feed-forward network,
+pre-layer normalization, residual connections, and a final vocabulary projection.
+It emits per-position logits for full-sequence inference with deterministic
+toy weights. The CTest fixture compares attention, block output, and logits
+from both CPU Executor and Prepared CPU against ONNX ReferenceEvaluator.
+To regenerate the fixture and reference values, run
+`python tools/generate_graph_transformer.py` with NumPy and ONNX 1.16 installed.
 
 Build and run the optional MatMul benchmark:
 

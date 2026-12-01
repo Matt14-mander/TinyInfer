@@ -1,0 +1,54 @@
+#include "tinyinfer/tinyinfer.h"
+
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+int main() {
+    using namespace tinyinfer;
+    const auto dir = std::filesystem::path(TINYINFER_TEST_SOURCE_DIR) / "fixtures";
+    const auto model = onnx::OnnxImporter{}.load(dir / "graph_transformer.onnx");
+    std::ifstream golden(dir / "graph_transformer.golden");
+    CpuBackend backend;
+    Executor executor(backend);
+    ExecutionContext ordinary(model.graph());
+    CpuExecutionPlan plan(model);
+    auto prepared = plan.create_context();
+    std::array<float, 15> original{};
+    for (int sample = 0; sample < 3; ++sample) {
+        auto tokens = Tensor::from_vector({3, 5}, std::vector<float>(15));
+        for (int t = 0; t < 3; ++t) {
+            int id;
+            if (!(golden >> id) || id < 0 || id >= 5) throw std::runtime_error("bad fixture token");
+            tokens.at({t, id}) = 1;
+        }
+        ordinary.bind_input(model.input_id("tokens"), tokens);
+        prepared.bind_input("tokens", std::move(tokens));
+        executor.run(model.graph(), ordinary);
+        prepared.run();
+        for (const auto& entry : std::vector<std::pair<std::string, Shape>>{
+                 {"attention", {3, 3}}, {"block_output", {3, 4}}, {"logits", {3, 5}}}) {
+            const auto& plain = ordinary.output(model.output_id(entry.first));
+            const auto cached = prepared.output(entry.first);
+            if (plain.shape() != entry.second || cached.shape() != entry.second)
+                throw std::runtime_error(entry.first + " shape mismatch");
+            for (size_t i = 0; i < plain.numel(); ++i) {
+                float expected;
+                if (!(golden >> expected)) throw std::runtime_error("missing reference output");
+                const float tolerance = 1e-5F * (1 + std::abs(expected));
+                for (float value : {plain.at(i), cached.at(i)})
+                    if (!(std::abs(value - expected) <= tolerance))
+                        throw std::runtime_error(entry.first + " differs from ONNX at " + std::to_string(i));
+                if (entry.first == "logits") {
+                    if (sample == 0) original[i] = plain.at(i);
+                    if (sample == 1 && i < 10 && plain.at(i) != original[i])
+                        throw std::runtime_error("future token affected prefix logits");
+                }
+            }
+        }
+    }
+    std::string extra;
+    if (golden >> extra) throw std::runtime_error("unexpected reference output");
+}
