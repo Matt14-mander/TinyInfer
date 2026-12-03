@@ -1,5 +1,7 @@
 #include "tinyinfer/backend/cpu/execution_plan.h"
 
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -17,6 +19,24 @@ namespace {
 bool matrix_op(OpType op) {
     return op == OpType::MatMul || op == OpType::Gemm ||
            op == OpType::FusedGemmActivation;
+}
+
+void width4_layer_norm(const float* input, const float* scale, float* output,
+                       std::size_t rows, float epsilon) {
+    for (std::size_t row = 0; row < rows; ++row, input += 4, output += 4) {
+        float mean = 0.0F;
+        for (int j = 0; j < 4; ++j) mean += input[j];
+        mean /= 4.0F;
+
+        float variance = 0.0F;
+        for (int j = 0; j < 4; ++j) {
+            const float centered = input[j] - mean;
+            variance += centered * centered;
+        }
+        const float inverse_stddev = 1.0F / std::sqrt(variance / 4.0F + epsilon);
+        for (int j = 0; j < 4; ++j)
+            output[j] = (input[j] - mean) * inverse_stddev * scale[j];
+    }
 }
 
 template <typename T>
@@ -54,6 +74,17 @@ struct CpuExecutionPlanState {
                 if (lhs.dtype == DataType::Float32 && lhs.dtype == rhs.dtype && lhs.shape == rhs.shape) {
                     step.path = CpuExecutionPath::ContiguousAdd;
                     step.add_elements = TensorLayout(lhs.shape).numel();
+                    step.fallback_reason.clear();
+                }
+            }
+            if (node.op == OpType::LayerNorm && options.enable_width4_layer_norm &&
+                node.inputs.size() == 2) {
+                const auto& input = graph.value(node.inputs[0]).spec;
+                // The validated LayerNorm schema guarantees a matching FP32 scale vector.
+                if (input.dtype == DataType::Float32 && input.shape.back() == 4) {
+                    step.path = CpuExecutionPath::Width4LayerNorm;
+                    step.norm_rows = TensorLayout(input.shape).numel() / 4;
+                    step.norm_epsilon = attribute(node, "epsilon", 1e-5F);
                     step.fallback_reason.clear();
                 }
             }
@@ -171,6 +202,7 @@ CpuExecutionContext& CpuExecutionContext::operator=(CpuExecutionContext&& other)
         fused_gemms_ = other.fused_gemms_;
         specialized_gemms_ = other.specialized_gemms_;
         contiguous_adds_ = other.contiguous_adds_;
+        width4_norms_ = other.width4_norms_;
     }
     return *this;
 }
@@ -190,11 +222,25 @@ void CpuExecutionContext::bind_input(const std::string& name, Tensor value) {
 
 void CpuExecutionContext::run() {
     require_live();
+    run_impl<false>(nullptr);
+}
+
+void CpuExecutionContext::run_profiled(std::vector<double>& step_us) {
+    require_live();
+    step_us.resize(state_->steps.size());
+    run_impl<true>(step_us.data());
+}
+
+template<bool Profile>
+void CpuExecutionContext::run_impl(double* step_us) {
+    using Clock = std::chrono::steady_clock;
     context_->require_all_inputs_bound();
     context_->clear_intermediates();
     const auto& graph = state_->model.graph();
     const auto& input_context = std::as_const(*context_);
     for (std::size_t i = 0; i < state_->steps.size(); ++i) {
+        Clock::time_point start;
+        if constexpr (Profile) start = Clock::now();
         const auto& step = state_->steps[i];
         const auto& node = graph.node(step.node);
         if (step.path == CpuExecutionPath::PackedConstantRhs) {
@@ -237,6 +283,17 @@ void CpuExecutionContext::run() {
                     }
                 }
             }
+        } else if (step.path == CpuExecutionPath::Width4LayerNorm) {
+            const auto& input = input_context.value(node.inputs[0]);
+            const auto& scale = input_context.value(node.inputs[1]);
+            if (input.is_contiguous() && scale.is_contiguous()) {
+                auto& output = context_->prepare_output(node.outputs[0]);
+                width4_layer_norm(input.data_f32(), scale.data_f32(), output.data_f32(),
+                                  step.norm_rows, step.norm_epsilon);
+                ++width4_norms_;
+            } else {
+                state_->registry.execute(node, *context_);
+            }
         } else if (step.path == CpuExecutionPath::ContiguousAdd) {
             const auto& lhs = input_context.value(node.inputs[0]);
             const auto& rhs = input_context.value(node.inputs[1]);
@@ -254,6 +311,9 @@ void CpuExecutionContext::run() {
             if (matrix_op(step.op)) ++runtime_packs_;
         }
         context_->release_after_step(i);
+        if constexpr (Profile) {
+            step_us[i] = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        }
     }
     ++runs_;
 }

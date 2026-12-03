@@ -19,9 +19,10 @@ enum class CpuGemmEpilogueMode { Legacy, Specialized, Fused, Auto };
 struct CpuExecutionPlanOptions {
     CpuGemmEpilogueMode gemm_epilogue{CpuGemmEpilogueMode::Auto};
     bool enable_contiguous_add{true};
+    bool enable_width4_layer_norm{true};
 };
 
-enum class CpuExecutionPath { PackedConstantRhs, ExistingKernel, ContiguousAdd };
+enum class CpuExecutionPath { PackedConstantRhs, ExistingKernel, ContiguousAdd, Width4LayerNorm };
 
 struct CpuExecutionStep {
     NodeId node{kInvalidNodeId};
@@ -39,6 +40,8 @@ struct CpuExecutionStep {
     // Auto is resolved at preparation; runtime bias strides may still fall back.
     std::string epilogue_selection_reason;
     std::size_t add_elements{0};
+    std::size_t norm_rows{0};
+    float norm_epsilon{1e-5F};
 };
 
 // Owns a model snapshot, order, memory plan, and immutable packed CPU weights.
@@ -78,12 +81,15 @@ public:
     void bind_input(ValueId id, Tensor value);
     void bind_input(const std::string& name, Tensor value);
     void run();
+    // Execute once, overwriting one duration in microseconds per plan step.
+    void run_profiled(std::vector<double>& step_us);
     Tensor output(ValueId id) const;
     Tensor output(const std::string& name) const;
     std::size_t run_count() const noexcept { return runs_; }
     std::size_t fused_gemm_count() const noexcept { return fused_gemms_; }
     std::size_t specialized_gemm_count() const noexcept { return specialized_gemms_; }
     std::size_t contiguous_add_count() const noexcept { return contiguous_adds_; }
+    std::size_t width4_layer_norm_count() const noexcept { return width4_norms_; }
     std::size_t runtime_pack_count() const noexcept { return runtime_packs_; }
 
 private:
@@ -91,6 +97,7 @@ private:
     explicit CpuExecutionContext(
         std::shared_ptr<const detail::CpuExecutionPlanState> state);
     void require_live() const;
+    template<bool Profile> void run_impl(double* step_us);
 
     // Keep state before context so destruction releases graph references first.
     std::shared_ptr<const detail::CpuExecutionPlanState> state_;
@@ -100,6 +107,7 @@ private:
     std::size_t fused_gemms_{0};
     std::size_t specialized_gemms_{0};
     std::size_t contiguous_adds_{0};
+    std::size_t width4_norms_{0};
 };
 
 }  // namespace tinyinfer

@@ -14,7 +14,7 @@ MiniPrefix have separate roadmaps:
 | Core Phases 0–3 | Complete within the learning prototype, v0.1 Tensor, v0.2 Graph MVP, and v0.3 restricted ONNX scopes |
 | Core Phase 4 | Complete for the measured static FP32 CPU optimization slice |
 | Core Phase 5 | Complete for initial static FP32 Metal/CUDA support and frozen-target performance gates |
-| Core Phase 6 | A static single-block causal Transformer runs through the CPU Graph runtime. Prepared CPU [specializes equal-shape contiguous FP32 Add](docs/benchmarks/cpu-transformer-first-lowering.md) |
+| Core Phase 6 | A static single-block causal Transformer runs through the CPU Graph runtime. Prepared CPU [specializes equal-shape contiguous FP32 Add](docs/benchmarks/cpu-transformer-first-lowering.md) and [width-4 scale-only LayerNorm](docs/benchmarks/cpu-transformer-layernorm.md) |
 | MiniPrefix M0–M2 | Architecture, native engine/reference path, and real-model correctness established; preemption/recompute remains deferred |
 | MiniPrefix M3–M4 | GPU forward, resident paged KV, partial-page COW, local generation, and scoped FP32 baselines implemented |
 | MiniPrefix M5 | In progress: exact partial-page prefix reuse, multi-turn history snapshots, cost measurement, and COW/publication optimizations implemented |

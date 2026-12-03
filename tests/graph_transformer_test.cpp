@@ -17,6 +17,8 @@ int main() {
     CpuExecutionPlan plan(model);
     auto prepared = plan.create_context();
     CpuExecutionPlanOptions options;
+    options.enable_width4_layer_norm = false;
+    auto add_only = CpuExecutionPlan(model, options).create_context();
     options.enable_contiguous_add = false;
     auto baseline = CpuExecutionPlan(model, options).create_context();
     std::array<float, 15> original{};
@@ -28,6 +30,8 @@ int main() {
             tokens.at({t, id}) = 1;
         }
         ordinary.bind_input(model.input_id("tokens"), tokens);
+        add_only.bind_input("tokens", tokens);
+        add_only.run();
         baseline.bind_input("tokens", tokens);
         baseline.run();
         prepared.bind_input("tokens", std::move(tokens));
@@ -35,15 +39,19 @@ int main() {
         prepared.run();
         if (prepared.contiguous_add_count() != 4U * (sample + 1) || baseline.contiguous_add_count())
             throw std::runtime_error("unexpected Transformer Add dispatch");
+        if (prepared.width4_layer_norm_count() != 3U * (sample + 1) ||
+            add_only.width4_layer_norm_count() || add_only.contiguous_add_count() != 4U * (sample + 1))
+            throw std::runtime_error("unexpected Transformer LayerNorm dispatch");
         for (const auto& entry : std::vector<std::pair<std::string, Shape>>{
                  {"attention", {3, 3}}, {"block_output", {3, 4}}, {"logits", {3, 5}}}) {
             const auto& plain = ordinary.output(model.output_id(entry.first));
             const auto cached = prepared.output(entry.first);
+            const auto stock_norm = add_only.output(entry.first);
             const auto stock = baseline.output(entry.first);
             if (stock.shape() != entry.second || plain.shape() != entry.second || cached.shape() != entry.second)
                 throw std::runtime_error(entry.first + " shape mismatch");
             for (size_t i = 0; i < plain.numel(); ++i) {
-                if (stock.at(i) != cached.at(i)) throw std::runtime_error(entry.first + " changed");
+                if (stock_norm.at(i) != cached.at(i) || stock.at(i) != cached.at(i)) throw std::runtime_error(entry.first + " changed");
                 float expected;
                 if (!(golden >> expected)) throw std::runtime_error("missing reference output");
                 const float tolerance = 1e-5F * (1 + std::abs(expected));

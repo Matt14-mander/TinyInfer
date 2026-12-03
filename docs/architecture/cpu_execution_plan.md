@@ -55,6 +55,7 @@ constructs its MemoryPlan, and selects a CPU path for each node:
 | Rank-2 FP32 MatMul, Gemm, FusedGemmActivation with constant B | PackedConstantRhs |
 | The same operators with input/intermediate B | ExistingKernel; packs the current B each run |
 | Equal-shape FP32 Add | ContiguousAdd when enabled, with a runtime layout guard |
+| FP32 LayerNorm with scale only and final width 4 | Width4LayerNorm when enabled, with runtime input and scale layout guards |
 | Other current CPU operators | ExistingKernel |
 
 The default Add step records the element count at preparation. Each run checks
@@ -63,6 +64,12 @@ their storage offsets. A strided operand routes the step through the existing
 operator registry, and broadcast Adds use the registry from preparation.
 `contiguous_add_count()` counts actual direct loop dispatches for each context.
 Set `CpuExecutionPlanOptions::enable_contiguous_add` to false for a stock control.
+
+The width-4 LayerNorm step caches row count and epsilon, reads the current scale
+at execution, and writes normalized rows directly to the planned output storage.
+Strided input or scale uses the registry kernel. The context's
+`width4_layer_norm_count()` counts fast-path executions. For comparisons, set
+`CpuExecutionPlanOptions::enable_width4_layer_norm` to false.
 
 The current matrix schemas already restrict eligible matrix execution to rank-2
 FP32. Unsupported CPU operators fail preparation. `steps()` exposes the selected

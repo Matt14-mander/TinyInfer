@@ -206,6 +206,9 @@ ownership, commit and reset semantics, and acceptance against the full-prefix CP
 Prepared CPU now lowers equal-shape FP32 Add to a direct loop with a runtime
 contiguity guard. The [Transformer A/B measurements](../benchmarks/cpu-transformer-first-lowering.md)
 cover output parity, layout fallback and full prepared-forward latency.
+Prepared CPU also specializes contiguous, scale-only width-4 LayerNorm.
+The [profile and production comparison](../benchmarks/cpu-transformer-layernorm.md)
+measure full forward latency with Add enabled in both plans.
 
 ## Suggested weekly rhythm
 

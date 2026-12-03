@@ -36,7 +36,7 @@ void report(const char* label, F&& run) {
 }
 
 template<class F>
-void compare_add(const char* label, F&& run) {
+void compare(const char* label, const char* candidate, F&& run) {
     // Alternate batch order to limit bias from temperature or frequency drift.
     std::vector<double> control, lowered;
     for (int batch = 0; batch < 16; ++batch) {
@@ -50,7 +50,31 @@ void compare_add(const char* label, F&& run) {
     }
     for (auto* values : {&control, &lowered}) std::sort(values->begin(), values->end());
     std::cout << label << "_control median_batch_us " << control[7]
-              << '\n' << label << "_static_add median_batch_us " << lowered[7] << '\n';
+              << '\n' << label << candidate << " median_batch_us " << lowered[7] << '\n';
+}
+
+// Candidate for this fixture's [3,4] input, scale-only LayerNorm.
+void fixture_layer_norm(const Node& node, ExecutionContext& ctx) {
+    const auto& input = ctx.value(node.inputs.at(0));
+    const auto& scale = ctx.value(node.inputs.at(1));
+    if (node.inputs.size() != 2 || input.shape() != Shape{3, 4} ||
+        scale.shape() != Shape{4} || !input.is_contiguous() || !scale.is_contiguous())
+        throw std::runtime_error("unexpected fixture LayerNorm layout");
+    const float epsilon = node.has_attribute("epsilon") ? node.attribute<float>("epsilon") : 1e-5F;
+    const auto* x = input.data_f32();
+    const auto* weight = scale.data_f32();
+    auto* out = ctx.prepare_output(node.outputs[0]).data_f32();
+    for (int row = 0; row < 3; ++row, x += 4, out += 4) {
+        float mean = 0, variance = 0;
+        for (int i = 0; i < 4; ++i) mean += x[i];
+        mean /= 4;
+        for (int i = 0; i < 4; ++i) {
+            const float centered = x[i] - mean;
+            variance += centered * centered;
+        }
+        const float inv = 1.0F / std::sqrt(variance / 4 + epsilon);
+        for (int i = 0; i < 4; ++i) out[i] = (x[i] - mean) * inv * weight[i];
+    }
 }
 
 // Fixture-only replay of the public prepared steps. Use the same packed kernel,
@@ -72,7 +96,7 @@ public:
     }
 
     ExecutionContext ctx;
-    void run(bool lower_add, std::vector<double>* profile = nullptr) {
+    void run(bool lower_add, bool lower_norm = false, std::vector<double>* profile = nullptr) {
         ctx.require_all_inputs_bound();
         ctx.clear_intermediates();
         for (std::size_t i = 0; i < plan_.steps().size(); ++i) {
@@ -93,6 +117,8 @@ public:
                     auto* dst = out.data_f32();
                     const auto count = out.numel();
                     for (std::size_t j = 0; j < count; ++j) dst[j] = a[j] + b[j];
+                } else if (lower_norm && node.op == OpType::LayerNorm) {
+                    fixture_layer_norm(node, ctx);
                 } else {
                     registry_.execute(node, ctx);
                 }
@@ -106,6 +132,31 @@ private:
     cpu::OperatorRegistry registry_;
     std::vector<std::optional<cpu::PackedMatMulRhs>> weights_;
 };
+
+void profile_prepared(const char* label, const CpuExecutionPlan& plan, CpuExecutionContext& ctx) {
+    const auto initial_hits = ctx.contiguous_add_count();
+    std::vector<double> step_us;
+    std::vector<std::vector<double>> batches(plan.steps().size());
+    for (int batch = 0; batch < 16; ++batch) {
+        std::vector<double> totals(batches.size());
+        for (int i = 0; i < repeats; ++i) {
+            ctx.run_profiled(step_us);
+            for (std::size_t j = 0; j < totals.size(); ++j) totals[j] += step_us.at(j);
+        }
+        if (batch) {
+            for (std::size_t j = 0; j < totals.size(); ++j)
+                batches[j].push_back(totals[j] / repeats);
+        }
+    }
+    if (ctx.contiguous_add_count() - initial_hits != 4 * 16 * repeats)
+        throw std::runtime_error("profile did not use all four contiguous Adds");
+    for (std::size_t j = 0; j < batches.size(); ++j) {
+        auto& samples = batches[j];
+        std::sort(samples.begin(), samples.end());
+        std::cout << label << " " << plan.steps()[j].node
+                  << " median_batch_us " << samples[samples.size()/2] << '\n';
+    }
+}
 
 void check_row(const Tensor& logits, const Tensor& expected, int position) {
     for (int i = 0; i < 5; ++i) {
@@ -133,16 +184,36 @@ int main() {
     auto prepared = plan.create_context();
     prepared.bind_input("tokens", tokens);
     CpuExecutionPlanOptions options;
+    options.enable_width4_layer_norm = false;
+    CpuExecutionPlan add_plan(model, options);
+    auto add_only = add_plan.create_context();
+    add_only.bind_input("tokens", tokens);
     options.enable_contiguous_add = false;
     auto baseline = CpuExecutionPlan(model, options).create_context();
     baseline.bind_input("tokens", tokens);
-    compare_add("prepared", [&](bool specialize) {
-        (specialize ? prepared : baseline).run();
+    compare("prepared", "_static_add", [&](bool specialize) {
+        (specialize ? add_only : baseline).run();
     });
+    compare("prepared_add_on", "_width4_norm", [&](bool specialize) {
+        (specialize ? prepared : add_only).run();
+    });
+    if (prepared.width4_layer_norm_count() != 3 * prepared.run_count() ||
+        add_only.width4_layer_norm_count() != 0 ||
+        add_only.contiguous_add_count() != 4 * add_only.run_count())
+        throw std::runtime_error("unexpected LayerNorm comparison dispatch");
     if (prepared.contiguous_add_count() != 4 * prepared.run_count() ||
         baseline.contiguous_add_count() != 0)
         throw std::runtime_error("unexpected prepared Add dispatch");
     const auto ref = prepared.output("logits");
+    profile_prepared("prepared_node", add_plan, add_only);
+    profile_prepared("prepared_norm_node", plan, prepared);
+    for (const auto* name : {"attention", "block_output", "logits"}) {
+        const auto stock = baseline.output(name);
+        const auto profiled = prepared.output(name);
+        if (stock.shape() != profiled.shape()) throw std::runtime_error("profiled output shape mismatch");
+        for (std::size_t i = 0; i < stock.numel(); ++i)
+            if (stock.at(i) != profiled.at(i)) throw std::runtime_error("profiled output mismatch");
+    }
     cpu::DecoderPlan decoder(graph);
     auto seq = decoder.create_context();
     auto prefix = decoder.create_context();
@@ -180,8 +251,8 @@ int main() {
         std::vector<float> expected(9 + 12 + 15);
         for (auto& value : expected)
             if (!(golden >> value)) throw std::runtime_error("missing golden output");
-        for (bool lowered : {false, true}) {
-            replay.run(lowered);
+        for (int variant = 0; variant < 3; ++variant) {
+            replay.run(variant >= 1, variant == 2);
             std::size_t offset = 0;
             for (const auto* name : {"attention", "block_output", "logits"}) {
                 const auto& out = replay.ctx.output(model.output_id(name));
@@ -195,9 +266,10 @@ int main() {
         }
     }
     replay.ctx.bind_input(model.input_id("tokens"), tokens);
-    compare_add("replay", [&](bool specialize) { replay.run(specialize); });
+    compare("replay", "_static_add", [&](bool specialize) { replay.run(specialize); });
+    compare("replay_add_on", "_width4_norm", [&](bool specialize) { replay.run(true, specialize); });
     std::vector<double> profile(graph.size());
-    for (int i = 0; i < repeats; ++i) replay.run(false, &profile);
+    for (int i = 0; i < repeats; ++i) replay.run(false, false, &profile);
     for (const auto& node : graph.nodes())
         std::cout << graph.value(node.outputs[0]).name << " node_mean_us "
                   << profile.at(node.id) / repeats << '\n';

@@ -143,6 +143,53 @@ void check_matrix(MatrixCase fixture, CpuGemmEpilogueMode mode = CpuGemmEpilogue
     close(assigned.output("y"), original);
 }
 
+void check_layer_norm(Tensor input, Tensor scale, std::size_t arity, float epsilon,
+                      CpuExecutionPath expected_path, bool expect_hit) {
+    Graph graph;
+    const auto x = graph.add_input("x", {input.shape(), DataType::Float32});
+    std::vector<ValueId> operands{x};
+    std::vector<Model::NamedValue> inputs{{"x", x}};
+    if (arity >= 2) {
+        const auto weight = graph.add_input("scale", {scale.shape(), DataType::Float32});
+        operands.push_back(weight);
+        inputs.emplace_back("scale", weight);
+    }
+    auto bias = values(scale.shape(), 9);
+    if (arity == 3) operands.push_back(graph.add_constant("bias", bias));
+    const auto id = graph.add_node("norm", OpType::LayerNorm, operands, {{"epsilon", epsilon}});
+    const auto y = graph.node(id).outputs.front();
+    graph.mark_output(y);
+    const Model model(std::move(graph), std::move(inputs), {{"y", y}});
+    const CpuExecutionPlan plan(model);
+    require(plan.steps().front().path == expected_path, "unexpected LayerNorm plan step");
+    auto ctx = plan.create_context();
+    Tensor expected;
+    if (arity == 1) expected = ops::layer_norm(input, epsilon);
+    if (arity == 2) expected = ops::layer_norm(input, scale, epsilon);
+    if (arity == 3) expected = ops::layer_norm(input, scale, bias, epsilon);
+    ctx.bind_input("x", std::move(input));
+    if (arity >= 2) ctx.bind_input("scale", std::move(scale));
+    ctx.run();
+    close(ctx.output(y), expected);
+    require(ctx.width4_layer_norm_count() == (expect_hit ? 1U : 0U), "unexpected LayerNorm dispatch");
+}
+
+void check_layer_norm_layouts() {
+    const auto fast = CpuExecutionPath::Width4LayerNorm;
+    const auto generic = CpuExecutionPath::ExistingKernel;
+    check_layer_norm(values({3, 2, 4}, 1).narrow(0, 1, 2), values({6}, 2).narrow(0, 1, 4),
+                     2, 0.25F, fast, true);
+    const auto constant = Tensor::from_vector({4}, {2, 2, 2, 2});
+    check_layer_norm(constant, values({4}, 2), 2, 0.1F, fast, true);
+    check_layer_norm(constant, values({4}, 2), 2, 0.0F, fast, true);
+    check_layer_norm(values({0, 4}, 1), values({4}, 2), 2, 0.1F, fast, true);
+    check_layer_norm(values({2, 8}, 1).slice(1, 0, 8, 2), values({4}, 2), 2, 0.1F, fast, false);
+    check_layer_norm(values({2, 4}, 1), values({9}, 2).slice(0, 1, 9, 2), 2, 0.1F, fast, false);
+    check_layer_norm(values({2, 3}, 1), values({3}, 2), 2, 0.1F, generic, false);
+    check_layer_norm(values({2, 4}, 1), values({4}, 2), 1, 0.1F, generic, false);
+    check_layer_norm(values({2, 4}, 1), values({4}, 2), 3, 0.1F, generic, false);
+}
+
 void check_add(Tensor lhs, Tensor rhs, CpuExecutionPath planned, bool fast) {
     Graph graph;
     const auto a = graph.add_input("a", {lhs.shape(), DataType::Float32});
@@ -277,6 +324,7 @@ void check_onnx(const char* name, const char* input_name, const char* output_nam
 }  // namespace
 
 int main() {
+    check_layer_norm_layouts();
     const auto direct = CpuExecutionPath::ContiguousAdd;
     check_add(values({3, 3}, 1).narrow(0, 1, 2), values({2, 3}, 7), direct, true);
     check_add(values({2, 6}, 1).slice(1, 1, 6, 2), values({2, 3}, 7), direct, false);
