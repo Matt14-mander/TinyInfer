@@ -203,10 +203,9 @@ generation requires it.
 The [incremental decoding contract](incremental_decode.md) defines per-sequence KV
 ownership, commit and reset semantics, and acceptance against the full-prefix CPU graph.
 
-The [first compiler task](../benchmarks/cpu-transformer-first-lowering.md) is to lower
-equal-shape contiguous FP32 Add to a direct CPU loop during plan preparation.
-The benchmark prototype establishes the opportunity. Production integration and
-layout-fallback tests are the next implementation slice.
+Prepared CPU now lowers equal-shape FP32 Add to a direct loop with a runtime
+contiguity guard. The [Transformer A/B measurements](../benchmarks/cpu-transformer-first-lowering.md)
+cover output parity, layout fallback and full prepared-forward latency.
 
 ## Suggested weekly rhythm
 

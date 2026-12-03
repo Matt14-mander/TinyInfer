@@ -54,7 +54,15 @@ constructs its MemoryPlan, and selects a CPU path for each node:
 | --- | --- |
 | Rank-2 FP32 MatMul, Gemm, FusedGemmActivation with constant B | PackedConstantRhs |
 | The same operators with input/intermediate B | ExistingKernel; packs the current B each run |
+| Equal-shape FP32 Add | ContiguousAdd when enabled, with a runtime layout guard |
 | Other current CPU operators | ExistingKernel |
+
+The default Add step records the element count at preparation. Each run checks
+both bound layouts before adding into the planned output. Contiguous views use
+their storage offsets. A strided operand routes the step through the existing
+operator registry, and broadcast Adds use the registry from preparation.
+`contiguous_add_count()` counts actual direct loop dispatches for each context.
+Set `CpuExecutionPlanOptions::enable_contiguous_add` to false for a stock control.
 
 The current matrix schemas already restrict eligible matrix execution to rank-2
 FP32. Unsupported CPU operators fail preparation. `steps()` exposes the selected

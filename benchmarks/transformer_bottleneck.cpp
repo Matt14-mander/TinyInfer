@@ -35,6 +35,24 @@ void report(const char* label, F&& run) {
     std::cout << label << " median_batch_us " << samples[samples.size()/2] << '\n';
 }
 
+template<class F>
+void compare_add(const char* label, F&& run) {
+    // Alternate batch order to limit bias from temperature or frequency drift.
+    std::vector<double> control, lowered;
+    for (int batch = 0; batch < 16; ++batch) {
+        for (int variant = 0; variant < 2; ++variant) {
+            const bool specialize = (batch + variant) % 2;
+            const auto us = elapsed_us([&] {
+                for (int i = 0; i < repeats; ++i) run(specialize);
+            });
+            if (batch) (specialize ? lowered : control).push_back(us / repeats);
+        }
+    }
+    for (auto* values : {&control, &lowered}) std::sort(values->begin(), values->end());
+    std::cout << label << "_control median_batch_us " << control[7]
+              << '\n' << label << "_static_add median_batch_us " << lowered[7] << '\n';
+}
+
 // Fixture-only replay of the public prepared steps. Use the same packed kernel,
 // arena and release schedule for both variants so only Add dispatch differs.
 class Replay {
@@ -114,7 +132,16 @@ int main() {
     CpuExecutionPlan plan(model);
     auto prepared = plan.create_context();
     prepared.bind_input("tokens", tokens);
-    report("prepared", [&] { prepared.run(); });
+    CpuExecutionPlanOptions options;
+    options.enable_contiguous_add = false;
+    auto baseline = CpuExecutionPlan(model, options).create_context();
+    baseline.bind_input("tokens", tokens);
+    compare_add("prepared", [&](bool specialize) {
+        (specialize ? prepared : baseline).run();
+    });
+    if (prepared.contiguous_add_count() != 4 * prepared.run_count() ||
+        baseline.contiguous_add_count() != 0)
+        throw std::runtime_error("unexpected prepared Add dispatch");
     const auto ref = prepared.output("logits");
     cpu::DecoderPlan decoder(graph);
     auto seq = decoder.create_context();
@@ -168,20 +195,7 @@ int main() {
         }
     }
     replay.ctx.bind_input(model.input_id("tokens"), tokens);
-    // Alternate batch order to limit bias from temperature or frequency drift.
-    std::vector<double> control, lowered;
-    for (int batch = 0; batch < 16; ++batch) {
-        for (int variant = 0; variant < 2; ++variant) {
-            const bool specialize = (batch + variant) % 2;
-            const auto us = elapsed_us([&] {
-                for (int i = 0; i < repeats; ++i) replay.run(specialize);
-            });
-            if (batch) (specialize ? lowered : control).push_back(us / repeats);
-        }
-    }
-    for (auto* values : {&control, &lowered}) std::sort(values->begin(), values->end());
-    std::cout << "replay_control median_batch_us " << control[7]
-              << "\nreplay_static_add median_batch_us " << lowered[7] << '\n';
+    compare_add("replay", [&](bool specialize) { replay.run(specialize); });
     std::vector<double> profile(graph.size());
     for (int i = 0; i < repeats; ++i) replay.run(false, &profile);
     for (const auto& node : graph.nodes())

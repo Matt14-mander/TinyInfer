@@ -143,6 +143,25 @@ void check_matrix(MatrixCase fixture, CpuGemmEpilogueMode mode = CpuGemmEpilogue
     close(assigned.output("y"), original);
 }
 
+void check_add(Tensor lhs, Tensor rhs, CpuExecutionPath planned, bool fast) {
+    Graph graph;
+    const auto a = graph.add_input("a", {lhs.shape(), DataType::Float32});
+    const auto b = graph.add_input("b", {rhs.shape(), DataType::Float32});
+    const auto node = graph.add_node("add", OpType::Add, {a, b});
+    const auto y = graph.node(node).outputs.front();
+    graph.mark_output(y);
+    const Model model(std::move(graph), {{"a", a}, {"b", b}}, {{"y", y}});
+    const CpuExecutionPlan plan(model);
+    require(plan.steps().front().path == planned, "unexpected Add selection");
+    auto ctx = plan.create_context();
+    const auto expected = ops::add(lhs, rhs);
+    ctx.bind_input(a, std::move(lhs));
+    ctx.bind_input(b, std::move(rhs));
+    ctx.run();
+    close(ctx.output(y), expected, 0);
+    require(ctx.contiguous_add_count() == (fast ? 1U : 0U), "unexpected Add dispatch");
+}
+
 void check_sharing_and_snapshot() {
     Graph graph;
     const auto x = graph.add_input("x", {{2, 2}, DataType::Float32});
@@ -258,6 +277,14 @@ void check_onnx(const char* name, const char* input_name, const char* output_nam
 }  // namespace
 
 int main() {
+    const auto direct = CpuExecutionPath::ContiguousAdd;
+    check_add(values({3, 3}, 1).narrow(0, 1, 2), values({2, 3}, 7), direct, true);
+    check_add(values({2, 6}, 1).slice(1, 1, 6, 2), values({2, 3}, 7), direct, false);
+    check_add(values({2, 3}, 1), values({4, 3}, 7).slice(0, 0, 4, 2), direct, false);
+    check_add(values({2, 3}, 1), values({3}, 7), CpuExecutionPath::ExistingKernel, false);
+    check_add(values({}, 1), values({}, 7), direct, true);
+    check_add(values({0, 3}, 1), values({0, 3}, 7), direct, true);
+
     require(CpuExecutionPlanOptions{}.gemm_epilogue == CpuGemmEpilogueMode::Auto,
             "measured automatic selection is not the default");
     for (auto op : {OpType::Gemm, OpType::FusedGemmActivation}) {

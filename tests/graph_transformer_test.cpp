@@ -16,6 +16,9 @@ int main() {
     ExecutionContext ordinary(model.graph());
     CpuExecutionPlan plan(model);
     auto prepared = plan.create_context();
+    CpuExecutionPlanOptions options;
+    options.enable_contiguous_add = false;
+    auto baseline = CpuExecutionPlan(model, options).create_context();
     std::array<float, 15> original{};
     for (int sample = 0; sample < 3; ++sample) {
         auto tokens = Tensor::from_vector({3, 5}, std::vector<float>(15));
@@ -25,16 +28,22 @@ int main() {
             tokens.at({t, id}) = 1;
         }
         ordinary.bind_input(model.input_id("tokens"), tokens);
+        baseline.bind_input("tokens", tokens);
+        baseline.run();
         prepared.bind_input("tokens", std::move(tokens));
         executor.run(model.graph(), ordinary);
         prepared.run();
+        if (prepared.contiguous_add_count() != 4U * (sample + 1) || baseline.contiguous_add_count())
+            throw std::runtime_error("unexpected Transformer Add dispatch");
         for (const auto& entry : std::vector<std::pair<std::string, Shape>>{
                  {"attention", {3, 3}}, {"block_output", {3, 4}}, {"logits", {3, 5}}}) {
             const auto& plain = ordinary.output(model.output_id(entry.first));
             const auto cached = prepared.output(entry.first);
-            if (plain.shape() != entry.second || cached.shape() != entry.second)
+            const auto stock = baseline.output(entry.first);
+            if (stock.shape() != entry.second || plain.shape() != entry.second || cached.shape() != entry.second)
                 throw std::runtime_error(entry.first + " shape mismatch");
             for (size_t i = 0; i < plain.numel(); ++i) {
+                if (stock.at(i) != cached.at(i)) throw std::runtime_error(entry.first + " changed");
                 float expected;
                 if (!(golden >> expected)) throw std::runtime_error("missing reference output");
                 const float tolerance = 1e-5F * (1 + std::abs(expected));

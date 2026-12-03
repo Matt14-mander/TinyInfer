@@ -56,11 +56,28 @@ views. The current Graph and prepared-step representation carry the necessary
 information. A lower-level IR or a fused residual/LayerNorm operator would add
 scope without being required for this measured gain.
 
-The production change should match the three input sequences in the ONNX fixture
-on attention, block output and logits, exercise broadcast and strided fallback,
-and reproduce an end-to-end improvement on the real prepared runner in three
-independent Release processes. Compare against its stock implementation on the
-same machine. Larger shapes and the incremental decoder need separate evidence.
+## Production acceptance (2026-12-03)
+
+The default CpuExecutionPlan now selects the guarded Add step. Three fresh
+processes ran the stock and optimized plans in the same Release/native binary
+on the Intel Mac. Both used identical tokens, weights, arena layout and Gemm
+settings. Only `enable_contiguous_add` differed. Each process discarded a
+warmup batch per variant and alternated execution order across 15 measured
+batches of 100 forwards. Times cover a full synchronous prepared `run()`;
+plan construction, input binding and output copies are outside the timer.
+
+| Median batch time per forward, µs | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| Stock prepared plan | 25.75 | 25.32 | 25.50 |
+| Default prepared plan | 16.11 | 15.99 | 16.43 |
+
+The four Add nodes used the direct loop on every optimized forward. Across
+the three fixture sequences, all 108 public output elements (attention, block
+output and logits) compared equal between the two plans and passed the ONNX
+reference tolerance. The prepared-plan tests additionally exercised broadcast
+selection, runtime strided fallback on each operand, a contiguous offset view,
+scalar input and empty input. All 49 CPU-build tests passed. These timings
+apply to the three-position fixture and full prepared forward.
 
 ## Reproduction
 

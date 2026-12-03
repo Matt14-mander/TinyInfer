@@ -48,6 +48,15 @@ struct CpuExecutionPlanState {
             step.node = id;
             step.op = node.op;
             step.fallback_reason = "ordinary CPU operator";
+            if (node.op == OpType::Add && options.enable_contiguous_add) {
+                const auto& lhs = graph.value(node.inputs[0]).spec;
+                const auto& rhs = graph.value(node.inputs[1]).spec;
+                if (lhs.dtype == DataType::Float32 && lhs.dtype == rhs.dtype && lhs.shape == rhs.shape) {
+                    step.path = CpuExecutionPath::ContiguousAdd;
+                    step.add_elements = TensorLayout(lhs.shape).numel();
+                    step.fallback_reason.clear();
+                }
+            }
             if (matrix_op(node.op)) {
                 const auto rhs = node.inputs.at(1);
                 const bool gemm = node.op != OpType::MatMul;
@@ -161,6 +170,7 @@ CpuExecutionContext& CpuExecutionContext::operator=(CpuExecutionContext&& other)
         runtime_packs_ = other.runtime_packs_;
         fused_gemms_ = other.fused_gemms_;
         specialized_gemms_ = other.specialized_gemms_;
+        contiguous_adds_ = other.contiguous_adds_;
     }
     return *this;
 }
@@ -226,6 +236,18 @@ void CpuExecutionContext::run() {
                         if (epilogue.supports_specialization()) ++specialized_gemms_;
                     }
                 }
+            }
+        } else if (step.path == CpuExecutionPath::ContiguousAdd) {
+            const auto& lhs = input_context.value(node.inputs[0]);
+            const auto& rhs = input_context.value(node.inputs[1]);
+            if (lhs.is_contiguous() && rhs.is_contiguous()) {
+                auto* dst = context_->prepare_output(node.outputs[0]).data_f32();
+                const auto* a = lhs.data_f32();
+                const auto* b = rhs.data_f32();
+                for (std::size_t j = 0; j < step.add_elements; ++j) dst[j] = a[j] + b[j];
+                ++contiguous_adds_;
+            } else {
+                state_->registry.execute(node, *context_);
             }
         } else {
             state_->registry.execute(node, *context_);
