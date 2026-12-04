@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "ops/conv2d_internal.h"
 #include "tinyinfer/ops/basic_ops.h"
 #include "tinyinfer/ops/gemm.h"
 #include "tinyinfer/runtime/execution_context.h"
@@ -60,6 +61,12 @@ void execute_gemm(const Node& node, ExecutionContext& context,
 }  // namespace
 
 OperatorRegistry::OperatorRegistry() {
+    register_kernel(OpType::Conv, [](const Node& node, ExecutionContext& context) {
+        const auto& weight = input(node, context, 1);
+        const auto* bias = node.inputs.size() == 3 ? &input(node, context, 2) : nullptr;
+        ops::conv2d_out(output(node, context), input(node, context, 0), weight, bias,
+                        ops::detail::conv2d_options(node.attributes, weight.shape()));
+    });
     register_kernel(OpType::Add, [](const Node& node, ExecutionContext& context) {
         ops::add_out(output(node, context), input(node, context, 0),
                      input(node, context, 1));

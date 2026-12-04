@@ -408,3 +408,7 @@ if(TARGET miniprefix_attention_bench)
     endif()
     set_tests_properties(miniprefix_cuda_attention_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
+
+add_executable(tinyinfer_graph_conv2d_tests graph_conv2d_test.cpp)
+target_link_libraries(tinyinfer_graph_conv2d_tests PRIVATE TinyInfer::tinyinfer)
+add_test(NAME tinyinfer_graph_conv2d_tests COMMAND tinyinfer_graph_conv2d_tests)

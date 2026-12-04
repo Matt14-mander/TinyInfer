@@ -1,4 +1,6 @@
-#include "tinyinfer/ops/conv2d.h"
+#include "ops/conv2d_internal.h"
+
+#include <algorithm>
 
 #include <limits>
 #include <stdexcept>
@@ -31,17 +33,7 @@ Shape output_shape(const Tensor& input, const Tensor& weight, const Tensor* bias
         (bias && bias->dtype() != DataType::Float32))
         throw std::invalid_argument("Conv2D requires FP32 operands");
 
-    const auto& x = input.shape();
-    const auto& w = weight.shape();
-    if (x.size() != 4 || w.size() != 4 || input.numel() == 0 || weight.numel() == 0)
-        throw std::invalid_argument("Conv2D expects positive NCHW input and OIHW weights");
-    if (x[1] != w[1] || (bias && bias->shape() != Shape{w[0]}))
-        throw std::invalid_argument("Conv2D input channels or bias shape mismatch");
-
-    return {x[0], w[0], output_extent(x[2], w[2], options.strides[0], options.dilations[0],
-                                      options.pads[0], options.pads[2]),
-            output_extent(x[3], w[3], options.strides[1], options.dilations[1],
-                          options.pads[1], options.pads[3])};
+    return detail::conv2d_shape(input.shape(), weight.shape(), bias ? &bias->shape() : nullptr, options);
 }
 
 bool overlaps(const Storage& a, const Storage& b) {
@@ -87,6 +79,50 @@ void correlate(Tensor& output, const Tensor& input, const Tensor& weight,
 }
 
 }  // namespace
+
+namespace detail {
+
+Conv2DOptions conv2d_options(const NodeAttributes& attributes, const Shape& weight) {
+    Conv2DOptions opts;
+    const auto read_list = [&](const char* key, auto& dest) {
+        const auto found = attributes.find(key);
+        if (found == attributes.end()) return;
+        const auto& list = std::get<std::vector<std::int64_t>>(found->second);
+        if (list.size() != dest.size())
+            throw std::invalid_argument(std::string("Conv invalid length for ") + key);
+        std::copy(list.begin(), list.end(), dest.begin());
+    };
+    read_list("pads", opts.pads);
+    read_list("strides", opts.strides);
+    read_list("dilations", opts.dilations);
+    const auto group = attributes.find("group");
+    if (group != attributes.end() && std::get<std::int64_t>(group->second) != 1)
+        throw std::invalid_argument("Conv requires group=1");
+    const auto pad = attributes.find("auto_pad");
+    if (pad != attributes.end() && std::get<std::string>(pad->second) != "NOTSET")
+        throw std::invalid_argument("Conv requires explicit pads");
+    const auto kernel = attributes.find("kernel_shape");
+    if (kernel != attributes.end() && (weight.size() != 4 ||
+        std::get<Shape>(kernel->second) != Shape{weight[2], weight[3]}))
+        throw std::invalid_argument("Conv kernel_shape must match the weight");
+    return opts;
+}
+
+Shape conv2d_shape(const Shape& x, const Shape& w, const Shape* bias,
+                   const Conv2DOptions& options) {
+    if (x.size() != 4 || w.size() != 4 ||
+        *std::min_element(x.begin(), x.end()) <= 0 || *std::min_element(w.begin(), w.end()) <= 0)
+        throw std::invalid_argument("Conv2D expects positive NCHW input and OIHW weights");
+    if (x[1] != w[1] || (bias && *bias != Shape{w[0]}))
+        throw std::invalid_argument("Conv2D input channels or bias shape mismatch");
+
+    return {x[0], w[0], output_extent(x[2], w[2], options.strides[0], options.dilations[0],
+                                      options.pads[0], options.pads[2]),
+            output_extent(x[3], w[3], options.strides[1], options.dilations[1],
+                          options.pads[1], options.pads[3])};
+}
+
+}  // namespace detail
 
 Tensor conv2d(const Tensor& input, const Tensor& weight, const Tensor* bias,
               const Conv2DOptions& options) {

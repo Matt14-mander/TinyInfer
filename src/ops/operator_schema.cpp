@@ -6,10 +6,16 @@
 #include <string>
 
 #include "tinyinfer/core/tensor_iterator.h"
+#include "ops/conv2d_internal.h"
 
 namespace tinyinfer {
 namespace {
 
+const OperatorSchema kConv{
+    OpType::Conv, "Conv", 2, 3, 1,
+    {{"strides", AttributeType::Integers, false}, {"pads", AttributeType::Integers, false},
+     {"dilations", AttributeType::Integers, false}, {"kernel_shape", AttributeType::Integers, false},
+     {"group", AttributeType::Integer, false}, {"auto_pad", AttributeType::String, false}}};
 const OperatorSchema kAdd{OpType::Add, "Add", 2, 2, 1, {}};
 const OperatorSchema kMultiply{OpType::Multiply, "Multiply", 2, 2, 1, {}};
 const OperatorSchema kSubtract{OpType::Subtract, "Subtract", 2, 2, 1, {}};
@@ -113,6 +119,7 @@ std::int64_t normalized_axis(const TensorSpec& input,
 
 const OperatorSchema& operator_schema(OpType op) {
     switch (op) {
+        case OpType::Conv: return kConv;
         case OpType::Add: return kAdd;
         case OpType::Multiply: return kMultiply;
         case OpType::Subtract: return kSubtract;
@@ -146,6 +153,13 @@ std::vector<TensorSpec> infer_output_specs(
     require_float32(schema, inputs);
 
     switch (op) {
+        case OpType::Conv: {
+            const auto opts = ops::detail::conv2d_options(attributes, inputs[1].shape);
+            auto shape = ops::detail::conv2d_shape(inputs[0].shape, inputs[1].shape,
+                inputs.size() == 3 ? &inputs[2].shape : nullptr, opts);
+            TensorLayout(shape).size_bytes(DataType::Float32);
+            return {{std::move(shape), DataType::Float32}};
+        }
         case OpType::Add:
         case OpType::Multiply:
         case OpType::Subtract:

@@ -1,6 +1,6 @@
 # Phase 6 首个交付计划 · CPU Conv2D
 
-首阶段的 [CPU eager 接口](../../include/tinyinfer/ops/conv2d.h) 已实现，覆盖范围见 [Conv2D 单测](../../tests/conv2d_test.cpp)。Graph、Prepared CPU 和 ONNX 接入按后续两个阶段推进。原路线将 Conv、小型 Transformer 和按需引入的低层 IR 列在 [Phase 6](../architecture/roadmap.md#phase-6--transformer-and-compiler-direction)。本文建议先交付一个静态 FP32 算子，验证框架各层如何协同。验收入口是一份带固定权重的 Conv → ReLU ONNX 文件。使用公开加载接口得到 Model，按名称绑定输入，通过 CPU Executor 及 Prepared CPU 执行，两条路径都与独立参考逐元素一致。
+首阶段的 [CPU eager 接口](../../include/tinyinfer/ops/conv2d.h) 已实现，覆盖范围见 [Conv2D 单测](../../tests/conv2d_test.cpp)。Graph 已支持原生 `OpType::Conv`。普通 Executor 与 Prepared CPU 共用既有 CPU kernel，常量权重、动态权重和重复绑定输入均有 [Conv → ReLU 独立参考测试](../../tests/graph_conv2d_test.cpp)。ONNX 文件导入属于第三阶段。原路线将 Conv、小型 Transformer 和按需引入的低层 IR 列在 [Phase 6](../architecture/roadmap.md#phase-6--transformer-and-compiler-direction)。本文建议先交付一个静态 FP32 算子，验证框架各层如何协同。验收入口是一份带固定权重的 Conv → ReLU ONNX 文件。使用公开加载接口得到 Model，按名称绑定输入，通过 CPU Executor 及 Prepared CPU 执行，两条路径都与独立参考逐元素一致。
 
 ## 现有积累与缺口
 
