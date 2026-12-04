@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
             tokens.at({i, token}) = 1;
         }
         const auto model = tinyinfer::onnx::OnnxImporter{}.load(argv[1]);
-        tinyinfer::CpuExecutionPlan plan(model);
+        const auto optimized = tinyinfer::optimizer::GemmActivationFusionPass{}.run(model);
+        tinyinfer::CpuExecutionPlan plan(optimized.model);
         auto context = plan.create_context();
         context.bind_input("tokens", std::move(tokens));
         context.run();

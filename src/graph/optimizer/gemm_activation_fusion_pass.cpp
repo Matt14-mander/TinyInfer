@@ -26,20 +26,21 @@ std::optional<Candidate> match(const Graph& graph,
         activation.outputs.size() != 1) {
         return std::nullopt;
     }
-    const auto gemm_output = activation.inputs.front();
-    const auto producer = graph.value(gemm_output).producer;
-    if (!producer || graph.node(*producer).op != OpType::Gemm ||
-        analysis.use_count(gemm_output) != 1 ||
-        analysis.is_graph_output(gemm_output)) {
+    const auto product_output = activation.inputs.front();
+    const auto producer = graph.value(product_output).producer;
+    if (!producer ||
+        analysis.use_count(product_output) != 1 ||
+        analysis.is_graph_output(product_output)) {
         return std::nullopt;
     }
-    const auto& consumers = analysis.consumers(gemm_output);
+    const auto& consumers = analysis.consumers(product_output);
     if (consumers.size() != 1 || consumers.front() != activation.id) {
         return std::nullopt;
     }
 
     const auto& gemm = graph.node(*producer);
-    if (gemm.outputs.size() != 1 || gemm.outputs.front() != gemm_output) {
+    if (gemm.op != OpType::Gemm && gemm.op != OpType::MatMul) return std::nullopt;
+    if (gemm.outputs.size() != 1 || gemm.outputs.front() != product_output) {
         return std::nullopt;
     }
     auto attributes = gemm.attributes;

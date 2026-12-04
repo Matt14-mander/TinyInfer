@@ -183,6 +183,28 @@ int main() {
     CpuExecutionPlan plan(model);
     auto prepared = plan.create_context();
     prepared.bind_input("tokens", tokens);
+    const auto rewritten = optimizer::GemmActivationFusionPass{}.run(model);
+    CpuExecutionPlan fused_plan(rewritten.model);
+    if (rewritten.pass_statistics.front().nodes_rewritten != 1 ||
+        fused_plan.steps().size() + 1 != plan.steps().size())
+        throw std::runtime_error("unexpected FFN graph rewrite");
+    auto fused = fused_plan.create_context();
+    auto registers = CpuExecutionPlan(rewritten.model, {CpuGemmEpilogueMode::Fused}).create_context();
+    fused.bind_input("tokens", tokens);
+    registers.bind_input("tokens", tokens);
+    compare("ffn", "_graph_auto", [&](bool enabled) { (enabled ? fused : prepared).run(); });
+    compare("ffn_epilogue", "_register", [&](bool enabled) { (enabled ? registers : fused).run(); });
+    for (auto* ctx : {&prepared, &fused, &registers}) {
+        if (ctx->contiguous_add_count() != 4 * ctx->run_count() ||
+            ctx->width4_layer_norm_count() != 3 * ctx->run_count())
+            throw std::runtime_error("FFN comparison lost Add or LayerNorm specialization");
+    }
+    if (registers.fused_gemm_count() != registers.run_count())
+        throw std::runtime_error("FFN register fusion did not execute");
+    std::cout << "ffn_auto register_hits " << fused.fused_gemm_count()
+              << " specialized_hits " << fused.specialized_gemm_count()
+              << " runs " << fused.run_count() << " activation_bytes "
+              << plan.activation_bytes() << " -> " << fused_plan.activation_bytes() << '\n';
     CpuExecutionPlanOptions options;
     options.enable_width4_layer_norm = false;
     CpuExecutionPlan add_plan(model, options);

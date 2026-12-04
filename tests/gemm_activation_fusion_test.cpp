@@ -34,7 +34,7 @@ Fixture make_fixture(bool with_bias = true, bool dynamic_bias = false,
                      bool expose_gemm = false,
                      bool extra_consumer = false,
                      bool downstream = false,
-                     bool transpose_lhs = false) {
+                     bool transpose_lhs = false, OpType product = OpType::Gemm) {
     Graph graph;
     const auto x = graph.add_input(
         "x", {transpose_lhs ? Shape{3, 2} : Shape{2, 3},
@@ -62,7 +62,8 @@ Fixture make_fixture(bool with_bias = true, bool dynamic_bias = false,
                               {"beta", 1.5F},
                               {"transA", std::int64_t{transpose_lhs ? 1 : 0}},
                               {"transB", std::int64_t{transpose_rhs ? 1 : 0}}};
-    const auto gemm = graph.add_node("affine", OpType::Gemm, inputs, attributes);
+    if (product == OpType::MatMul) attributes.clear();
+    const auto gemm = graph.add_node("affine", product, inputs, attributes);
     const auto gemm_output = graph.node(gemm).outputs.front();
     const auto activated = graph.add_node("activation", activation, {gemm_output});
     const auto activation_output = graph.node(activated).outputs.front();
@@ -323,6 +324,10 @@ int main() {
                                  false, true));
     check_unchanged(make_fixture(true, false, true, OpType::Tanh));
 
+    check_unchanged(make_fixture(false, false, false, OpType::ReLU, true,
+                                 false, false, false, OpType::MatMul));
+    check_unchanged(make_fixture(false, false, false, OpType::ReLU, false,
+                                 true, false, false, OpType::MatMul));
     check_pipeline_composition();
     check_special_values();
     check_transposed_lhs_reference();
