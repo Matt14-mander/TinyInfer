@@ -1,30 +1,45 @@
 #include "tinyinfer/tinyinfer.h"
 
-#include <array>
-#include <cassert>
+#include <fstream>
 #include <cmath>
 #include <filesystem>
 
 using namespace tinyinfer;
 
 namespace {
-using Tokens = std::array<std::int32_t, 3>;
+using Tokens = std::vector<std::int32_t>;
 
-Tensor full_logits(const Model& model, const Tokens& ids) {
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+Tensor full_logits(const Model& model, const Tokens& ids, std::istream* golden = nullptr) {
     ExecutionContext context(model.graph());
-    auto input = Tensor::from_vector({3,5}, std::vector<float>(15));
-    for (int i = 0; i < 3; ++i) input.at({i, ids[i]}) = 1;
+    const auto shape = model.graph().value(model.input_id("tokens")).spec.shape;
+    auto input = Tensor::from_vector(shape, std::vector<float>(TensorLayout(shape).numel()));
+    for (std::int64_t i = 0; i < shape[0]; ++i) input.at({i, ids.at(i)}) = 1;
     context.bind_input(model.input_id("tokens"), std::move(input));
     CpuBackend backend;
     Executor(backend).run(model.graph(), context);
+    if (golden) {
+        for (const auto* name : {"attention", "block_output", "logits"}) {
+            const auto& output = context.output(model.output_id(name));
+            for (std::size_t i = 0; i < output.numel(); ++i) {
+                float ref;
+                if (!(*golden >> ref)) throw std::runtime_error("missing ONNX reference");
+                if (!(std::abs(output.at(i) - ref) <= 1e-5F * (1 + std::abs(ref))))
+                    throw std::runtime_error(std::string(name) + " differs from ONNX reference");
+            }
+        }
+    }
     return context.output(model.output_id("logits"));
 }
 
-void check_row(const Tensor& actual, const Tensor& full, int position) {
-    assert(actual.shape() == Shape{5});
-    for (int i = 0; i < 5; ++i) {
+void check_row(const Tensor& actual, const Tensor& full, std::int64_t position) {
+    require(actual.shape() == Shape{full.shape()[1]}, "wrong logits shape");
+    for (std::int64_t i = 0; i < full.shape()[1]; ++i) {
         const float ref = full.at({position, i});
-        assert(std::abs(actual.at(i) - ref) <= 1e-5F * (1 + std::abs(ref)));
+        require(std::abs(actual.at(i) - ref) <= 1e-5F * (1 + std::abs(ref)), "incremental logits differ");
     }
 }
 
@@ -48,67 +63,98 @@ public:
 };
 
 void splits(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full) {
-    for (int prompt = 1; prompt <= 3; ++prompt) {
+    for (std::size_t prompt = 1; prompt <= ids.size(); ++prompt) {
         auto ctx = plan.create_context();
         const auto first = ctx.prefill({ids.begin(), ids.begin() + prompt});
         check_row(first, full, prompt - 1);
-        assert(ctx.length() == static_cast<std::size_t>(prompt));
-        assert(ctx.projected_rows() == ctx.length());
-        for (int t = prompt; t < 3; ++t) {
+        require(ctx.length() == prompt, "incorrect decoder state");
+        require(ctx.projected_rows() == ctx.length(), "incorrect decoder state");
+        for (std::size_t t = prompt; t < ids.size(); ++t) {
             check_row(ctx.decode(ids[t]), full, t);
-            assert(ctx.length() == static_cast<std::size_t>(t + 1));
-            assert(ctx.projected_rows() == ctx.length());
+            require(ctx.length() == t + 1, "incorrect decoder state");
+            require(ctx.projected_rows() == ctx.length(), "incorrect decoder state");
         }
         rejects<std::length_error>([&]{ ctx.decode(0); });
-        assert(ctx.length() == 3);
+        require(ctx.length() == ids.size(), "overflow changed length");
         ctx.reset();
         check_row(first, full, prompt - 1);
     }
 }
 
-void retry_and_isolation(const Model& model, const cpu::DecoderPlan& plan) {
-    const auto full_a = full_logits(model, {0,2,4});
-    const auto full_b = full_logits(model, {3,2,1});
+void retry_and_isolation(const Model& model, const cpu::DecoderPlan& plan,
+                         const Tokens& ids_a, const Tokens& ids_b) {
+    const auto full_a = full_logits(model, ids_a);
+    const auto full_b = full_logits(model, ids_b);
     const auto alloc = std::make_shared<FailNextAllocation>();
     auto a = plan.create_context(alloc);
     auto b = plan.create_context();
     rejects<std::logic_error>([&]{ a.decode(0); });
     rejects<std::invalid_argument>([&]{ a.prefill({}); });
-    rejects<std::invalid_argument>([&]{ a.prefill({0,5}); });
-    rejects<std::length_error>([&]{ a.prefill({0,1,2,3}); });
-    assert(a.length() == 0 && a.projected_rows() == 0);
+    rejects<std::invalid_argument>([&]{ a.prefill({0, static_cast<std::int32_t>(full_a.shape()[1])}); });
+    rejects<std::length_error>([&]{ a.prefill(Tokens(ids_a.size() + 1, 0)); });
+    require(a.length() == 0 && a.projected_rows() == 0, "incorrect decoder state");
 
     alloc->armed = true;
-    rejects<std::bad_alloc>([&]{ a.prefill({4,1}); });
-    assert(a.length() == 0 && a.projected_rows() == 2);
-    const auto first_a = a.prefill({0});
+    rejects<std::bad_alloc>([&]{ a.prefill({ids_b[0], ids_b[1]}); });
+    require(a.length() == 0 && a.projected_rows() == 2, "incorrect decoder state");
+    const auto first_a = a.prefill({ids_a[0]});
     check_row(first_a, full_a, 0);
-    check_row(b.prefill({3,2}), full_b, 1);
+    check_row(b.prefill({ids_b[0], ids_b[1]}), full_b, 1);
     rejects<std::logic_error>([&]{ a.prefill({0}); });
     rejects<std::invalid_argument>([&]{ a.decode(-1); });
-    assert(a.length() == 1 && a.projected_rows() == 3);
+    require(a.length() == 1 && a.projected_rows() == 3, "incorrect decoder state");
 
     alloc->armed = true;
-    rejects<std::bad_alloc>([&]{ a.decode(4); });
-    assert(a.length() == 1 && a.projected_rows() == 4);
-    check_row(a.decode(2), full_a, 1);
-    check_row(a.decode(4), full_a, 2);
+    rejects<std::bad_alloc>([&]{ a.decode(0); });
+    require(a.length() == 1 && a.projected_rows() == 4, "incorrect decoder state");
+    for (std::size_t i = 1; i < ids_a.size(); ++i) check_row(a.decode(ids_a[i]), full_a, i);
     a.reset();
     a.reset();
-    assert(a.length() == 0);
-    check_row(a.prefill({3,2,1}), full_b, 2);
-    check_row(b.decode(1), full_b, 2);
+    require(a.length() == 0, "incorrect decoder state");
+    check_row(a.prefill(ids_b), full_b, ids_b.size() - 1);
+    for (std::size_t i = 2; i < ids_b.size(); ++i) check_row(b.decode(ids_b[i]), full_b, i);
     check_row(first_a, full_a, 0);
+}
+
+void check_model(const char* name) {
+    const auto base = std::filesystem::path(TINYINFER_TEST_SOURCE_DIR) / "fixtures" / name;
+    const auto model = onnx::OnnxImporter{}.load(base.string() + ".onnx");
+    const auto& shape = model.graph().value(model.input_id("tokens")).spec.shape;
+    std::ifstream golden(base.string() + ".golden");
+    cpu::DecoderPlan plan(model.graph());
+    std::vector<Tokens> samples;
+    for (int sample = 0; sample < 3; ++sample) {
+        Tokens ids(shape[0]);
+        for (auto& id : ids) {
+            if (!(golden >> id) || id < 0 || id >= shape[1]) throw std::runtime_error("bad golden token");
+        }
+        const auto full = full_logits(model, ids, &golden);
+        splits(plan, ids, full);
+        samples.push_back(std::move(ids));
+    }
+    std::string extra;
+    require(!(golden >> extra), "trailing golden data");
+    retry_and_isolation(model, plan, samples.front(), samples.back());
+    auto survivor = cpu::DecoderPlan(model.graph()).create_context();
+    check_row(survivor.prefill({samples[0][0], samples[0][1]}), full_logits(model, samples[0]), 1);
+
+    // A checkpoint with individually valid matrices but inconsistent FFN widths.
+    Graph bad_weights;
+    for (const auto& v : model.graph().values()) {
+        if (!model.graph().is_constant(v.id)) continue;
+        if (v.name == "down_weight") {
+            auto bad_shape = v.spec.shape;
+            ++bad_shape[0];
+            bad_weights.add_constant(v.name, Tensor(bad_shape));
+        } else {
+            bad_weights.add_constant(v.name, model.graph().constant(v.id));
+        }
+    }
+    rejects<std::invalid_argument>([&]{ cpu::DecoderPlan invalid(bad_weights); });
 }
 }  // namespace
 
 int main() {
-    const auto model = onnx::OnnxImporter{}.load(std::filesystem::path(TINYINFER_TEST_SOURCE_DIR) /
-                                                  "fixtures/graph_transformer.onnx");
-    cpu::DecoderPlan plan(model.graph());
-    for (Tokens ids : {Tokens{0,2,4}, Tokens{0,2,1}, Tokens{3,2,4}})
-        splits(plan, ids, full_logits(model, ids));
-    retry_and_isolation(model, plan);
-    auto survivor = cpu::DecoderPlan(model.graph()).create_context();
-    check_row(survivor.prefill({0,2}), full_logits(model, {0,2,4}), 1);
+    check_model("graph_transformer");
+    check_model("graph_transformer_h6");
 }

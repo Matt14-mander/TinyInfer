@@ -7,8 +7,8 @@ namespace tinyinfer::cpu {
 struct DecoderWeights;
 class DecodeContext;
 
-// Single-head, single-block ReLU decoder defined by graph_transformer.onnx.
-// Imports its named FP32 weights; this is an architecture-specific plan.
+// Single-head, single-block ReLU decoder with learned absolute positions.
+// Infers vocabulary, hidden/FFN widths and capacity from named FP32 weights.
 class DecoderPlan {
 public:
     explicit DecoderPlan(const Graph& weights);
