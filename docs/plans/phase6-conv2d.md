@@ -1,6 +1,6 @@
 # Phase 6 首个交付计划 · CPU Conv2D
 
-首阶段的 [CPU eager 接口](../../include/tinyinfer/ops/conv2d.h) 已实现，覆盖范围见 [Conv2D 单测](../../tests/conv2d_test.cpp)。Graph 已支持原生 `OpType::Conv`。普通 Executor 与 Prepared CPU 共用既有 CPU kernel，常量权重、动态权重和重复绑定输入均有 [Conv → ReLU 独立参考测试](../../tests/graph_conv2d_test.cpp)。ONNX 文件导入属于第三阶段。原路线将 Conv、小型 Transformer 和按需引入的低层 IR 列在 [Phase 6](../architecture/roadmap.md#phase-6--transformer-and-compiler-direction)。本文建议先交付一个静态 FP32 算子，验证框架各层如何协同。验收入口是一份带固定权重的 Conv → ReLU ONNX 文件。使用公开加载接口得到 Model，按名称绑定输入，通过 CPU Executor 及 Prepared CPU 执行，两条路径都与独立参考逐元素一致。
+首阶段的 [CPU eager 接口](../../include/tinyinfer/ops/conv2d.h) 已实现，覆盖范围见 [Conv2D 单测](../../tests/conv2d_test.cpp)。Graph 已支持原生 `OpType::Conv`。普通 Executor 与 Prepared CPU 共用既有 CPU kernel，常量权重、动态权重和重复绑定输入均有 [Conv → ReLU 独立参考测试](../../tests/graph_conv2d_test.cpp)。第三阶段已接入默认域 opset 17。用 NumPy 和 ONNX 1.16 运行 `python tools/generate_onnx_conv_fixture.py` 可重新生成 [Conv → ReLU 文件](../../tests/fixtures/conv_relu.onnx) 和两组输入的参考值；[文件导入测试](../../tests/onnx_conv_fixture_test.cpp) 逐元素核对两条 CPU 路径的卷积与激活输出。原路线将 Conv、小型 Transformer 和按需引入的低层 IR 列在 [Phase 6](../architecture/roadmap.md#phase-6--transformer-and-compiler-direction)。本文建议先交付一个静态 FP32 算子，验证框架各层如何协同。验收入口是一份带固定权重的 Conv → ReLU ONNX 文件。使用公开加载接口得到 Model，按名称绑定输入，通过 CPU Executor 及 Prepared CPU 执行，两条路径都与独立参考逐元素一致。
 
 ## 现有积累与缺口
 
@@ -10,7 +10,7 @@
 | Graph | [Operator schema](../../src/ops/operator_schema.cpp) 支持类型化属性和输出推导。Graph 建图时校验并生成输出 Value | 登记 Conv 的 OpType、名称、输入数和属性。建图与 eager 共用尺寸规则 |
 | 执行与内存 | [CPU 注册表](../../src/backend/cpu/operator_registry.cpp) 用 prepare_output 获取目标 Tensor。[Prepared CPU](../../src/backend/cpu/execution_plan.cpp) 对普通算子可走注册表 | 注册写入现有输出的 kernel，验证内存规划、重复执行、不同输入及独立 context。沿用普通算子调度 |
 | ONNX | [protobuf reader](../../src/model/onnx/protobuf_model_parser.cpp) 已解析 initializer、整型及整型列表属性。[翻译注册表](../../src/model/onnx/operator_registry.cpp) 能按 domain 和 opset 分派 | 增加 Conv 翻译与属性检查，验证真实二进制文件、可选 bias 和具体拒绝原因 |
-| 回归与诊断 | 已有[全算子覆盖表](../../tests/operator_coverage_test.cpp)、[真实 Gemm fixture](../../tests/onnx_gemm_fixture_test.cpp)、结构化导入错误及后端能力检查 | 增补 Conv 正反例。现有 importer 和 compatibility 测试把 Conv 当作未知算子，应换用另一个未支持算子，保留未知算子诊断覆盖 |
+| 回归与诊断 | 已有[全算子覆盖表](../../tests/operator_coverage_test.cpp)、[真实 Gemm fixture](../../tests/onnx_gemm_fixture_test.cpp)、结构化导入错误及后端能力检查 | 增补 Conv 正反例。importer 和 compatibility 测试用 MaxPool 保留未知算子诊断覆盖 |
 | MiniPrefix | 已有真实模型、独立参考、冷暖测量与生命周期回归方法 | 借用验证方法。Conv 的数值参考来自独立卷积实现，未来共享同一 Transformer 计算时再与 MiniPrefix 做数值对照 |
 
 ## 首版支持契约

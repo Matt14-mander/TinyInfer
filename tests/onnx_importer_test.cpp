@@ -115,7 +115,7 @@ int main() {
     expect_throw<OnnxImportError>([&] { parserless.load("model.onnx"); });
 
     auto unsupported = make_mlp_model();
-    unsupported.graph.nodes[1].op_type = "Conv";
+    unsupported.graph.nodes[1].op_type = "MaxPool";
     expect_throw<OnnxImportError>([&] {
         parserless.import_model(unsupported);
     });

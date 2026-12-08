@@ -155,13 +155,13 @@ int main() {
     assert(diagnostic.stage == OnnxImportStage::OperatorTranslation);
 
     auto unsupported_operator = make_add_model();
-    unsupported_operator.graph.nodes[0].op_type = "Conv";
+    unsupported_operator.graph.nodes[0].op_type = "MaxPool";
     diagnostic = import_error(
         [&] { importer.import_model(unsupported_operator); });
     assert(diagnostic.stage == OnnxImportStage::OperatorTranslation);
     assert(diagnostic.node_index == 0);
     assert(diagnostic.node_name == "add_bias");
-    assert(diagnostic.op_type == "Conv");
+    assert(diagnostic.op_type == "MaxPool");
 
     auto unsupported_domain = make_add_model();
     unsupported_domain.graph.nodes[0].domain = "com.example";

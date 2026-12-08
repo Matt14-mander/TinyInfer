@@ -38,7 +38,7 @@ integrity before a stable topological order is produced. `Executor` consumes thi
 order and dispatches nodes through the CPU registry using `ExecutionContext`.
 
 Operator outputs are inferred automatically during graph construction. The
-current schemas cover FP32 NCHW Conv, Add, Subtract, Multiply, MatMul, Gemm, the internal
+current schemas cover [FP32 NCHW Conv with opset-17 ONNX import](docs/plans/phase6-conv2d.md), Add, Subtract, Multiply, MatMul, Gemm, the internal
 FusedGemmActivation operator, ReLU, GELU,
 Softmax, and LayerNorm, including broadcasting, dtype, rank, axis, and attribute
 validation.

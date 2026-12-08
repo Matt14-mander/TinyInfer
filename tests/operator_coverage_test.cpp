@@ -86,7 +86,7 @@ std::array<Case, kOperatorCount> cases() {
          {1, 2}, {-1.5F, 3.5F}, "LayerNormalization", 17},
         {OpType::Conv, "Conv",
          {Tensor::from_vector({1,1,1,3}, {2,3,4}), Tensor::from_vector({1,1,1,2}, {1,-2})},
-         {}, {1,1,1,2}, {-4,-5}, nullptr, 0},
+         {}, {1,1,1,2}, {-4,-5}, "Conv", 17},
     }};
 }
 

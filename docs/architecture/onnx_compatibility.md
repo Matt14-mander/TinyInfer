@@ -52,6 +52,7 @@ tested with TinyInfer Graphs. All entries are Float32 and have one output.
 | Internal `OpType` | Implemented Graph/CPU subset | Internal test gate |
 | --- | --- | --- |
 | `Add`, `Subtract`, `Multiply` | Two inputs; multidirectional elementwise broadcasting | `operator_coverage_test.cpp` |
+| `Conv` | Static NCHW input, OIHW weights, optional channel bias, explicit padding, group 1 | `graph_conv2d_test.cpp` |
 | `MatMul` | Two rank-2 matrices | `operator_coverage_test.cpp`, `matmul_kernel_test.cpp` |
 | `Gemm` | Rank-2 A/B; optional broadcastable C; `alpha`, `beta`, `transA`, `transB` (transpose flags 0 or 1) | `operator_coverage_test.cpp`, `gemm_test.cpp` |
 | `ReLU`, `Tanh` | Unary, output shape equals input shape | `operator_coverage_test.cpp` |
@@ -73,6 +74,7 @@ TinyInfer-built ONNX models from a file actually exported by PyTorch.
 | ONNX operator | Registered from | Accepted subset / semantic boundary | Evidence available; not a full conformance claim |
 | --- | ---: | --- | --- |
 | `Add`, `Sub`, `Mul` | 13 | Two Float32 inputs; elementwise broadcasting; no attributes | Synthesized one-node import/execution in `operator_coverage_test.cpp`; a static Add model in `onnx_compatibility_test.cpp`. No broad ONNX backend suite. |
+| `Conv` | 17 only | Static FP32 NCHW/OIHW 2-D convolution, optional [O] bias, strides, dilations, explicit pads, matching kernel_shape, group=1, auto_pad absent or NOTSET. Omit the third input for no bias. | Binary Conv → Relu fixture with ONNX ReferenceEvaluator outputs, plus two-input synthetic Conv. |
 | `MatMul` | 13 | Float32 rank-2 matrices only. [ONNX also defines N-dimensional MatMul](https://onnx.ai/onnx/operators/onnx__MatMul.html), which is outside this subset. | Synthesized one-node import/execution; no batched/vector ONNX cases. |
 | `Gemm` | 13 | Float32 rank-2 A/B; two inputs or a non-empty optional C; broadcastable C; `alpha`, `beta`, `transA`, `transB` with transpose flags 0 or 1. Explicit empty-string optional inputs are not accepted. | Synthesized one-node case, checked Gemm MLP fixture, and PyTorch-exported actor MLP. These exercise selected values/attributes, not every [ONNX Gemm](https://onnx.ai/onnx/operators/onnx__Gemm.html) combination. |
 | `Relu` | 13 | Unary Float32; no attributes | Synthesized one-node case and checked Gemm MLP fixture. |
@@ -122,8 +124,8 @@ Example:
 
 ```text
 ONNX import failed [stage=OperatorTranslation, graph=compatibility_graph,
-node_index=0, node=add_bias, op=Conv]: unsupported ONNX operator or opset:
-domain='', op='Conv', opset=17
+node_index=0, node=add_bias, op=MaxPool]: unsupported ONNX operator or opset:
+domain='', op='MaxPool', opset=17
 ```
 
 ## Test matrix: what each test actually establishes
@@ -144,6 +146,7 @@ semantic test. Its checks remain active in Release builds.
 
 | Case | Expected result | Test |
 | --- | --- | --- |
+| Opset-17 Conv → Relu | Compare raw and activated outputs for two inputs on Executor and Prepared CPU | `onnx_conv_fixture_test.cpp` |
 | Hand-built opset-17 Gemm MLP | Import and execute with checked probabilities | `onnx_gemm_fixture_test.cpp` |
 | PyTorch-exported opset-17 RL actor MLP (`Gemm → Tanh → Gemm → Tanh`) | Import and compare actions for two observations with PyTorch references | `onnx_rl_mlp_fixture_test.cpp` |
 | Supported static Add model | Import successfully | `onnx_compatibility_test.cpp` |

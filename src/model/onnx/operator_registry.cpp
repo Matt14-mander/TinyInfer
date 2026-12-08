@@ -68,6 +68,7 @@ OperatorRegistry::OperatorRegistry() {
     register_translator("", "Sub", 13, latest, direct(OpType::Subtract));
     register_translator("", "Mul", 13, latest, direct(OpType::Multiply));
     register_translator("", "MatMul", 13, latest, direct(OpType::MatMul));
+    register_translator("", "Conv", 17, 17, direct(OpType::Conv));
     register_translator("", "Gemm", 13, latest, direct(OpType::Gemm));
     register_translator("", "Relu", 13, latest, direct(OpType::ReLU));
     register_translator("", "Tanh", 13, latest, direct(OpType::Tanh));
