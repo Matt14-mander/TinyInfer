@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <string_view>
 
 using namespace tinyinfer;
 
@@ -22,10 +23,10 @@ struct Counter final : Allocator {
     }
 };
 
-cpu::DecoderPlan make_plan(int h, int capacity) {
+cpu::DecoderPlan make_plan(int h, int capacity, cpu::DecoderConfig config, bool stacked) {
     Graph graph;
     std::mt19937 rng(42);
-    auto add = [&](const char* name, Shape shape) {
+    auto add = [&](const std::string& name, Shape shape) {
         Tensor t(shape);
         for (std::size_t i = 0; i < t.numel(); ++i)
             t.at(i) = shape.size() == 1 ? 1.f : (int(rng() % 201) - 100) * 0.0005f;
@@ -33,13 +34,20 @@ cpu::DecoderPlan make_plan(int h, int capacity) {
     };
     add("embedding", {256, h});
     add("position", {capacity, h});
-    add("norm_scale", {h});
-    for (auto name : {"query_weight", "key_weight", "value_weight", "out_weight"})
-        add(name, {h, h});
-    add("up_weight", {h, 4*h});
-    add("down_weight", {4*h, h});
+    add(stacked ? "final_norm_scale" : "norm_scale", {h});
+    for (int i = 0; i < config.layers; ++i) {
+        const auto prefix = stacked ? "layers." + std::to_string(i) + "." : "";
+        if (stacked) {
+            add(prefix + "attention_norm_scale", {h});
+            add(prefix + "ffn_norm_scale", {h});
+        }
+        for (auto name : {"query_weight", "key_weight", "value_weight", "out_weight"})
+            add(prefix + name, {h, h});
+        add(prefix + "up_weight", {h, 4*h});
+        add(prefix + "down_weight", {4*h, h});
+    }
     add("lm_head", {h, 256});
-    return cpu::DecoderPlan(graph);
+    return stacked ? cpu::DecoderPlan(graph, config) : cpu::DecoderPlan(graph);
 }
 
 template<class F>
@@ -55,16 +63,35 @@ double median(std::vector<double>& values) {
     return values[values.size()/2];
 }
 
-void run(int h, int length) {
+void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = false) {
     constexpr int steps = 8;
-    const auto plan = make_plan(h, length + steps);
+    const auto plan = make_plan(h, length + steps, config, stacked);
     auto count = std::make_shared<Counter>();
     auto ctx = plan.create_context(count);
     auto replay = plan.create_context();
-    const auto scratch = count->bytes - 2 * (length + steps) * h * sizeof(float);
+    const auto kv = 2 * config.layers * (length + steps) * h * sizeof(float);
+    const auto scratch = count->bytes - kv;
+    if (scratch != (12 * h + 2 * (length + steps)) * sizeof(float))
+        throw std::runtime_error("unexpected workspace size");
     std::vector<std::int32_t> prompt(length);
     for (int i = 0; i < length; ++i) prompt[i] = i % 256;
     std::vector<double> prefill, decode, recompute;
+    std::vector<Tensor> expected;
+    if (stacked) {
+        // Keep replay out of the incremental loop so it cannot disturb the KV working set.
+        for (int trial = -1; trial < 3; ++trial) {
+            auto prefix = prompt;
+            double total = 0;
+            for (int i = 0; i < steps; ++i) {
+                prefix.push_back(200 + i);
+                replay.reset();
+                Tensor result;
+                total += timed([&]{ result = replay.prefill(prefix); });
+                if (trial == -1) expected.push_back(std::move(result));
+            }
+            if (trial >= 0) recompute.push_back(total / steps);
+        }
+    }
     for (int trial = -2; trial < 11; ++trial) {
         ctx.reset();
         auto prefix = prompt;
@@ -74,27 +101,42 @@ void run(int h, int length) {
         double d = 0, r = 0;
         for (int i = 0; i < steps; ++i) {
             prefix.push_back(200 + i);
-            replay.reset();
-            Tensor actual, reference;
+            if (!stacked) replay.reset();
+            Tensor actual, result;
             d += timed([&]{ actual = ctx.decode(prefix.back()); });
-            r += timed([&]{ reference = replay.prefill(prefix); });
+            if (!stacked) r += timed([&]{ result = replay.prefill(prefix); });
+            const auto& reference = stacked ? expected[i] : result;
             for (std::size_t j = 0; j < actual.numel(); ++j)
                 if (std::abs(actual.at(j) - reference.at(j)) > 1e-5f * (1 + std::abs(reference.at(j))))
                     throw std::runtime_error("replay mismatch");
         }
-        if (ctx.projected_rows() - rows != prefix.size()) throw std::runtime_error("KV replay");
+        if (ctx.projected_rows() - rows != prefix.size() * config.layers) throw std::runtime_error("KV replay");
         if (trial < 0) continue;
         prefill.push_back(p);
         decode.push_back(d / steps);
-        recompute.push_back(r / steps);
-        if (trial == 10)
+        if (!stacked) recompute.push_back(r / steps);
+        if (count->calls - calls != steps + 1) throw std::runtime_error("unexpected allocation count");
+        if (trial == 10) {
+            if (stacked) std::cout << config.heads << ',' << config.layers << ',' << kv << ',';
             std::cout << h << ',' << length << ',' << scratch << ',' << count->calls - calls
                       << ',' << median(prefill) << ',' << median(decode) << ',' << median(recompute) << '\n';
+        }
     }
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        if (argc != 2 || std::string_view(argv[1]) != "--stacked") {
+            std::cerr << "usage: tinyinfer_incremental_bench [--stacked]\n";
+            return 2;
+        }
+        std::cout << "heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,"
+                     "prefill_us,decode_us,replay_us\n";
+        for (auto config : {cpu::DecoderConfig{1, 1}, {4, 1}, {8, 1}, {4, 2}, {4, 4}})
+            for (int length : {8, 64, 256}) run(128, length, config, true);
+        return 0;
+    }
     std::cout << "hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,prefill_us,decode_us,replay_us\n";
     for (int h : {32, 128})
         for (int length : {8, 64, 256}) run(h, length);
