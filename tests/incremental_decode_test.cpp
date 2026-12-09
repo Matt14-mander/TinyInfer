@@ -52,12 +52,17 @@ void rejects(F&& f) {
 class FailNextAllocation final : public Allocator {
 public:
     bool armed = false;
+    std::size_t calls = 0, live = 0;
     std::string_view name() const noexcept override { return "decoder-test"; }
     void* allocate(std::size_t bytes, std::size_t alignment) override {
         if (armed) { armed = false; throw std::bad_alloc(); }
-        return default_allocator()->allocate(bytes, alignment);
+        auto* p = default_allocator()->allocate(bytes, alignment);
+        ++calls;
+        live += bytes;
+        return p;
     }
     void deallocate(void* p, std::size_t bytes, std::size_t alignment) noexcept override {
+        live -= bytes;
         default_allocator()->deallocate(p, bytes, alignment);
     }
 };
@@ -135,6 +140,20 @@ void check_model(const char* name) {
     std::string extra;
     require(!(golden >> extra), "trailing golden data");
     retry_and_isolation(model, plan, samples.front(), samples.back());
+    const auto counter = std::make_shared<FailNextAllocation>();
+    {
+        auto sequence = plan.create_context(counter);
+        const auto resident = counter->live;
+        const auto calls = counter->calls;
+        for (const auto& ids : samples) {
+            sequence.reset();
+            sequence.prefill({ids.begin(), ids.end() - 1});
+            sequence.decode(ids.back());
+            require(counter->live == resident, "temporary storage retained");
+        }
+        require(counter->calls == calls + 2 * samples.size(), "expected only logits allocations");
+    }
+    require(counter->live == 0, "decoder storage leaked");
     auto survivor = cpu::DecoderPlan(model.graph()).create_context();
     check_row(survivor.prefill({samples[0][0], samples[0][1]}), full_logits(model, samples[0]), 1);
 

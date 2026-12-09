@@ -23,11 +23,6 @@ const Tensor& parameter(const Graph& graph, const char* name, const Shape& shape
     throw std::invalid_argument(std::string("missing or incompatible decoder parameter: ") + name);
 }
 
-Tensor project(const Tensor& row, const PackedMatMulRhs& weight) {
-    Tensor out({1, static_cast<std::int64_t>(weight.columns())});
-    matmul_packed_simd(row, weight, out);
-    return out;
-}
 }  // namespace
 
 struct DecoderWeights {
@@ -60,7 +55,15 @@ DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator) 
 DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
                              std::shared_ptr<Allocator> allocator)
     : weights_(std::move(weights)), keys_(weights_->position.shape(), DataType::Float32, allocator),
-      values_(weights_->position.shape(), DataType::Float32, allocator) {}
+      values_(weights_->position.shape(), DataType::Float32, allocator),
+      input_({1, weights_->hidden_width()}, DataType::Float32, allocator),
+      normalized_(input_.shape(), DataType::Float32, allocator),
+      projection_(input_.shape(), DataType::Float32, allocator),
+      residual_(input_.shape(), DataType::Float32, allocator),
+      scores_({keys_.shape()[0]}, DataType::Float32, allocator),
+      probabilities_(scores_.shape(), DataType::Float32, allocator),
+      up_({1, static_cast<std::int64_t>(weights_->up.columns())}, DataType::Float32, allocator),
+      activated_(up_.shape(), DataType::Float32, allocator) {}
 
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens) {
     if (length_) throw std::logic_error("prefill requires an empty context");
@@ -72,27 +75,36 @@ Tensor DecodeContext::decode(std::int32_t token) {
     return append(&token, 1);
 }
 
-Tensor DecodeContext::step(std::int32_t token, std::int64_t pos) {
+void DecodeContext::step(std::int32_t token, std::int64_t pos) {
     const auto& w = *weights_;
-    const auto x = ops::add(w.embedding.narrow(0, token, 1), w.position.narrow(0, pos, 1));
-    auto norm = ops::layer_norm(x, w.norm);
-    const auto query = project(norm, w.query);
+    ops::add_out(input_, w.embedding.narrow(0, token, 1), w.position.narrow(0, pos, 1));
+    ops::layer_norm_out(normalized_, input_, w.norm);
+    matmul_packed_simd(normalized_, w.query, projection_);
     auto key_row = keys_.narrow(0, pos, 1);
     auto value_row = values_.narrow(0, pos, 1);
-    matmul_packed_simd(norm, w.key, key_row);
-    matmul_packed_simd(norm, w.value, value_row);
+    matmul_packed_simd(normalized_, w.key, key_row);
+    matmul_packed_simd(normalized_, w.value, value_row);
     ++projected_rows_;
 
     // This query sees the committed prefix and its own call's staged rows through pos.
     auto keys = keys_.narrow(0, 0, pos + 1);
     keys.transpose(0, 1);
-    auto scores = ops::matmul(query, keys);
+    auto scores = scores_.narrow(0, 0, pos + 1).view({1, pos + 1});
+    auto probabilities = probabilities_.narrow(0, 0, pos + 1).view({1, pos + 1});
+    // Read the dense KV prefix directly instead of packing both matrices per token.
+    matmul_strided(projection_, keys, scores);
     for (std::size_t i = 0; i < scores.numel(); ++i) scores.at(i) *= w.attention_scale;
-    const auto mixed = ops::matmul(ops::softmax(scores), values_.narrow(0, 0, pos + 1));
-    const auto residual = ops::add(x, project(mixed, w.output));
-    norm = ops::layer_norm(residual, w.norm);
-    const auto block = ops::add(residual, project(ops::relu(project(norm, w.up)), w.down));
-    return ops::layer_norm(block, w.norm);
+    ops::softmax_out(probabilities, scores);
+    // Q and the first normalization are dead after attention scoring.
+    matmul_strided(probabilities, values_.narrow(0, 0, pos + 1), normalized_);
+    matmul_packed_simd(normalized_, w.output, projection_);
+    ops::add_out(residual_, input_, projection_);
+    ops::layer_norm_out(normalized_, residual_, w.norm);
+    matmul_packed_simd(normalized_, w.up, up_);
+    ops::relu_out(activated_, up_);
+    matmul_packed_simd(activated_, w.down, projection_);
+    ops::add_out(input_, residual_, projection_);
+    ops::layer_norm_out(normalized_, input_, w.norm);
 }
 
 Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
@@ -103,12 +115,11 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
         if (tokens[i] < 0 || tokens[i] >= weights_->embedding.shape()[0])
             throw std::invalid_argument("invalid decoder token");
 
-    Tensor hidden;
     for (std::size_t i = 0; i < count; ++i)
-        hidden = step(tokens[i], static_cast<std::int64_t>(length_ + i));
+        step(tokens[i], static_cast<std::int64_t>(length_ + i));
 
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, keys_.allocator());
-    matmul_packed_simd(hidden, weights_->head, row);
+    matmul_packed_simd(normalized_, weights_->head, row);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)
         if (!std::isfinite(logits.at(i))) throw std::runtime_error("nonfinite decoder logits");

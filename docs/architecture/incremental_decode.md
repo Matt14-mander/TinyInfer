@@ -12,7 +12,9 @@ auto next = sequence.decode(4);        // [5]，已提交三行
 sequence.reset();
 ```
 
-计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，attention 分数乘以 1/√H。每个上下文各有一对 [C, H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV 和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
+计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，attention 分数乘以 1/√H。每个上下文各有一对 [C, H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
+
+上下文在创建时预分配四行隐藏状态、两行 attention 临时数据和两行 FFN 数据，共 `4 × (4H + 2C + 2F)` 字节。每步仅使用 attention 缓冲的前 L+1 个元素，直接读取 K/V 视图。reset 保留工作区。每次成功调用只向上下文分配器请求一次独立的 logits 存储。详见[增量解码基线](../benchmarks/cpu-incremental-decode.md)。
 
 ## 状态归属
 

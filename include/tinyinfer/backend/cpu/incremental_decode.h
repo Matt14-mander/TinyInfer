@@ -32,9 +32,12 @@ private:
     friend class DecoderPlan;
     DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator);
     Tensor append(const std::int32_t* tokens, std::size_t count);
-    Tensor step(std::int32_t token, std::int64_t position);
+    void step(std::int32_t token, std::int64_t position);
     std::shared_ptr<const DecoderWeights> weights_;
     Tensor keys_, values_;
+    // Per-sequence scratch. Only the active prefix of each attention row is used.
+    Tensor input_, normalized_, projection_, residual_;
+    Tensor scores_, probabilities_, up_, activated_;
     std::size_t length_ = 0, projected_rows_ = 0;
 };
 
