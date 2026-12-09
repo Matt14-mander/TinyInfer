@@ -22,6 +22,7 @@ add_library(tinyinfer
     src/core/tensor.cpp
     src/ops/basic_ops.cpp
     src/ops/rms_norm.cpp
+    src/ops/rope.cpp
     src/ops/silu.cpp
     src/ops/swiglu.cpp
     src/ops/conv2d.cpp

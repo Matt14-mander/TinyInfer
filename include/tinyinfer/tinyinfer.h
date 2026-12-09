@@ -37,6 +37,7 @@
 #include "tinyinfer/model/onnx/protobuf_model_parser.h"
 #include "tinyinfer/ops/basic_ops.h"
 #include "tinyinfer/ops/rms_norm.h"
+#include "tinyinfer/ops/rope.h"
 #include "tinyinfer/ops/silu.h"
 #include "tinyinfer/ops/swiglu.h"
 #include "tinyinfer/ops/conv2d.h"

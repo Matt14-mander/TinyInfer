@@ -98,6 +98,68 @@ void workspace() {
     for (std::size_t i = 0; i < arena.numel(); ++i) close(arena.at(i), before.at(i));
 }
 
+void rotary_positions() {
+    // Two heads with D=4. At theta=100 the second pair rotates at 1/10 speed.
+    Tensor storage({5, 16});
+    for (int i = 0; i < 80; ++i) storage.at(i) = float(i - 37) / 32.f;
+    auto q = storage.slice(1, 1, 16, 2);
+    auto full = ops::rope(q, 2, 7, 100.f);
+    Tensor workspace({5, 8});
+    auto* original = workspace.data();
+    auto prompt = workspace.narrow(0, 0, 2);
+    ops::rope_out(prompt, q.narrow(0, 0, 2), 2, 7, 100.f);
+    for (int t = 2; t < 5; ++t) {
+        auto row = workspace.narrow(0, t, 1);
+        ops::rope_out(row, q.narrow(0, t, 1), 2, 7 + t, 100.f);
+    }
+    require(workspace.data() == original, "rope replaced workspace");
+    auto inplace = q;
+    ops::rope_out(inplace, inplace, 2, 7, 100.f);
+    for (int t = 0; t < 5; ++t) {
+        for (int h : {0, 4}) {
+            for (int d : {0, 1}) {
+                const double angle = (7 + t) / (d ? 10.0 : 1.0);
+                const double a = q.at({t, h + d}), b = q.at({t, h + d + 2});
+                close(full.at({t, h + d}), a * std::cos(angle) - b * std::sin(angle));
+                close(full.at({t, h + d + 2}), b * std::cos(angle) + a * std::sin(angle));
+            }
+        }
+    }
+    for (std::size_t i = 0; i < full.numel(); ++i) {
+        close(workspace.at(i), full.at(i));
+        close(inplace.at(i), full.at(i));
+    }
+
+    // A shared KV head uses the same per-head frequencies as either Q head.
+    auto key = q.narrow(1, 4, 4);
+    auto rotated = ops::rope(key, 1);
+    auto queries = ops::rope(q, 2);
+    for (int t = 0; t < 5; ++t)
+        for (int d = 0; d < 4; ++d)
+            close(rotated.at({t, d}), queries.at({t, 4 + d}));
+    for (int d = 0; d < 4; ++d) close(rotated.at({0, d}), key.at({0, d}));
+    require(!ops::rope(Tensor({0, 4}), 2).numel(), "empty rope batch");
+}
+
+void invalid_rotary_inputs() {
+    Tensor x({2, 8}), out({8, 2});
+    out.transpose(0, 1);
+    rejects([&]{ ops::rope(Tensor({8}), 1); });
+    rejects([&]{ ops::rope(Tensor({2, 0}), 1); });
+    rejects([&]{ ops::rope(Tensor({2, 6}), 2); });
+    rejects([&]{ ops::rope(Tensor({2, 8}, DataType::Int32), 2); });
+    for (int heads : {-1, 0, 3}) rejects([&]{ ops::rope(x, heads); });
+    rejects([&]{ ops::rope(x, 2, -1); });
+    rejects([&]{ ops::rope(x, 2, std::numeric_limits<std::int64_t>::max()); });
+    for (float theta : {1.f, -1.f, std::numeric_limits<float>::infinity(),
+                        std::numeric_limits<float>::quiet_NaN()})
+        rejects([&]{ ops::rope(x, 2, 0, theta); });
+    rejects([&]{ ops::rope_out(out, x, 2); });
+    Tensor arena({3, 8});
+    auto shifted = arena.narrow(0, 1, 2);
+    rejects([&]{ ops::rope_out(shifted, arena.narrow(0, 0, 2), 2); });
+}
+
 void invalid_inputs() {
     Tensor x({2, 3}), w({3}), bad({2, 3}, DataType::Int32), out({3, 2});
     out.transpose(0, 1);
@@ -120,6 +182,8 @@ void invalid_inputs() {
 }  // namespace
 
 int main() try {
+    rotary_positions();
+    invalid_rotary_inputs();
     normalization();
     activations();
     workspace();
