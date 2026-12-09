@@ -170,6 +170,10 @@ target_compile_definitions(tinyinfer_onnx_rl_mlp_fixture_tests PRIVATE
     TINYINFER_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME tinyinfer_onnx_rl_mlp_fixture_tests COMMAND tinyinfer_onnx_rl_mlp_fixture_tests)
 
+add_executable(tinyinfer_decoder_ops_tests decoder_ops_test.cpp)
+target_link_libraries(tinyinfer_decoder_ops_tests PRIVATE TinyInfer::tinyinfer)
+add_test(NAME tinyinfer_decoder_ops_tests COMMAND tinyinfer_decoder_ops_tests)
+
 add_executable(tinyinfer_conv2d_tests conv2d_test.cpp)
 target_link_libraries(tinyinfer_conv2d_tests PRIVATE TinyInfer::tinyinfer)
 add_test(NAME tinyinfer_conv2d_tests COMMAND tinyinfer_conv2d_tests)

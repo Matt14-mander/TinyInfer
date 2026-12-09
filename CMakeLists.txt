@@ -21,6 +21,9 @@ add_library(tinyinfer
     src/core/reduction_iterator.cpp
     src/core/tensor.cpp
     src/ops/basic_ops.cpp
+    src/ops/rms_norm.cpp
+    src/ops/silu.cpp
+    src/ops/swiglu.cpp
     src/ops/conv2d.cpp
     src/ops/gemm.cpp
     src/ops/matmul.cpp
