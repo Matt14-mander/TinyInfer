@@ -12,7 +12,7 @@ auto next = sequence.decode(4);        // [5]，已提交三行
 sequence.reset();
 ```
 
-计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，attention 分数乘以 1/√H。每个上下文的每层各有一对 [C, H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
+计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，上述单头入口的 attention 分数乘以 1/√H，K 和 V 各使用一份 [C,H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
 
 上下文在创建时预分配四行隐藏状态、两行 attention 临时数据和两行 FFN 数据，共 `4 × (4H + 2C + 2F)` 字节。每步仅使用 attention 缓冲的前 L+1 个元素，直接读取 K/V 视图。reset 保留工作区。每次成功调用只向上下文分配器请求一次独立的 logits 存储。详见[增量解码基线](../benchmarks/cpu-incremental-decode.md)。
 
@@ -32,12 +32,21 @@ auto next = ctx.decode(0); // length() == 4, projected_rows() == 8
 | embedding、position、lm_head | [V,H]、[C,H]、[H,V] |
 | final_norm_scale | [H] |
 | layers.i.attention_norm_scale、layers.i.ffn_norm_scale | [H] |
-| layers.i.query_weight、key_weight、value_weight、out_weight（均带 layers.i. 前缀） | [H,H] |
+| layers.i.query_weight、layers.i.out_weight | [H,H] |
+| layers.i.key_weight、layers.i.value_weight | [H,K] |
 | layers.i.up_weight、layers.i.down_weight | [H,F]、[F,H] |
 
 层号从 0 开始。层数和头数均须为正，所有层共享宽度 H、F。H 必须能被头数整除。每层按连续列切出宽度 D=H/heads 的头，以 1/√D 缩放点积，在当前可见前缀内独立执行 softmax。拼接各头后进行输出投影和残差相加，再执行预归一化 ReLU FFN 与残差相加。最后一层之后执行 final norm。
 
-每层独立保存 [C,H] 的 K 和 V，合计占用 8 × layers × C × H 字节。各头串行执行，各层复用同一工作区。所有层共用提交长度，projected_rows() 按层累计，每个成功的 token 增加 layers 行。测试用完整因果矩阵逐层计算参考值，覆盖单层多头、多层单头和多层多头，以及每头宽度为 1 的边界。
+## GQA 与紧凑 KV
+
+`DecoderConfig{8, 2, 2}` 指定 8 个 Query 头、2 层和 2 个 KV 头。省略第三项时 KV 头数等于 Query 头数（MHA），设为 1 时为 MQA。KV 头数必须为正且整除 Query 头数。权重必须匹配配置，不能仅修改头数来压缩已有 MHA 模型。
+
+每层将 K 和 V 直接投影到两份 [C,K] 缓冲，K = kv_heads × D。每行按 KV 头连续排列。上例中 Query 头 0–3 读取 KV 头 0，4–7 读取 KV 头 1。各组复用对应列的视图，不展开历史 KV。每个 Query 头仍独立计算 softmax，并将输出写入原来的 H 维拼接位置。
+
+FP32 KV 合计占用 8 × layers × C × K 字节。运行 `tinyinfer_incremental_bench --gqa` 可对照 8、4、2、1 个 KV 头。H=128、2 层、8 个 Query 头、256 个前缀 token 加 8 个解码位置时，KV 依次为 528、264、132、66 KiB。工作区均为 8256 字节。基准通过上下文分配器核对 KV 和工作区总量，未计入共享权重与布局元数据。
+
+各头串行执行，各层复用同一工作区。所有层共用提交长度，projected_rows() 按层累计，每个成功的 token 增加 layers 行。测试用完整因果矩阵逐层计算参考值，覆盖单层多头、多层单头和多层多头，以及每头宽度为 1 的边界。
 
 ## 状态归属
 

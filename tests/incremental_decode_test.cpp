@@ -175,8 +175,11 @@ void check_model(const char* name) {
 }
 // Independent full-sequence reference: materialize the causal matrix per head
 // and finish every position of a layer before advancing to the next layer.
-void stacked(cpu::DecoderConfig config) {
-    constexpr int h = 6, f = 11, v = 7, c = 5;
+void stacked(cpu::DecoderConfig config, int h = 6) {
+    constexpr int f = 11, v = 7, c = 5;
+    const auto d = h / config.heads;
+    const auto kv_heads = config.kv_heads.value_or(config.heads);
+    const auto kv_width = kv_heads * d;
     Graph graph;
     std::unordered_map<std::string, Tensor> weights;
     std::mt19937 rng(37);
@@ -195,7 +198,8 @@ void stacked(cpu::DecoderConfig config) {
         const auto p = "layers." + std::to_string(i) + ".";
         add(p + "attention_norm_scale", {h});
         add(p + "ffn_norm_scale", {h});
-        for (auto name : {"query", "key", "value", "out"}) add(p + name + "_weight", {h, h});
+        for (auto name : {"query", "out"}) add(p + name + "_weight", {h, h});
+        for (auto name : {"key", "value"}) add(p + name + "_weight", {h, kv_width});
         add(p + "up_weight", {h, f});
         add(p + "down_weight", {f, h});
     }
@@ -204,13 +208,22 @@ void stacked(cpu::DecoderConfig config) {
     Tensor tokens({c, v});
     for (int t = 0; t < c; ++t) tokens.at({t, ids[t]}) = 1;
     auto x = ops::add(ops::matmul(tokens, weights.at("embedding")), weights.at("position"));
-    const auto d = h / config.heads;
+    // Only the oracle materializes repeated heads, using full-sequence projections.
+    auto expand = [&](const Tensor& compact) {
+        Tensor result({c, h});
+        for (int t = 0; t < c; ++t)
+            for (int col = 0; col < h; ++col) {
+                const auto source = (col / d) * kv_heads / config.heads;
+                result.at({t, col}) = compact.at({t, source * d + col % d});
+            }
+        return result;
+    };
     for (int i = 0; i < config.layers; ++i) {
         const auto p = "layers." + std::to_string(i) + ".";
         auto norm = ops::layer_norm(x, weights.at(p + "attention_norm_scale"));
         auto q = ops::matmul(norm, weights.at(p + "query_weight"));
-        auto k = ops::matmul(norm, weights.at(p + "key_weight"));
-        auto value = ops::matmul(norm, weights.at(p + "value_weight"));
+        auto k = expand(ops::matmul(norm, weights.at(p + "key_weight")));
+        auto value = expand(ops::matmul(norm, weights.at(p + "value_weight")));
         Tensor mixed({c, h});
         for (int head = 0; head < config.heads; ++head) {
             Tensor scores({c, c});
@@ -238,6 +251,10 @@ void stacked(cpu::DecoderConfig config) {
     splits(plan, ids, full, config.layers);
     auto alloc = std::make_shared<FailNextAllocation>();
     auto ctx = plan.create_context(alloc);
+    const auto scratch = (4 * h + 2 * c + 2 * f) * sizeof(float);
+    const auto kv = 2 * config.layers * c * kv_width * sizeof(float);
+    require(alloc->live == scratch + kv, "unexpected resident KV or workspace size");
+    const auto initial_calls = alloc->calls;
     auto other = plan.create_context();
     other.prefill({4, 5});
     alloc->armed = true;
@@ -252,7 +269,18 @@ void stacked(cpu::DecoderConfig config) {
     ctx.reset();
     check_row(ctx.prefill(ids), full, c - 1);
     check_row(first, full, 0);
-    for (auto bad : {cpu::DecoderConfig{0, 1}, {4, 1}, {1, 0}, {1, config.layers + 1}})
+    require(alloc->calls == initial_calls + c + 1, "unexpected per-token allocations");
+    require(alloc->live == scratch + kv + v * sizeof(float), "unexpected retained storage");
+    if (config.heads > 1) {
+        const auto wrong_width = kv_heads == 1 ? config.heads : 1;
+        rejects<std::invalid_argument>([&]{
+            cpu::DecoderPlan invalid(graph, {config.heads, config.layers, wrong_width});
+        });
+    }
+    for (auto bad : {cpu::DecoderConfig{0, 1}, {h + 1, 1}, {1, 0},
+                     {config.heads, config.layers + 1, kv_heads},
+                     {config.heads, config.layers, 0}, {config.heads, config.layers, -1},
+                     {config.heads, config.layers, config.heads + 1}})
         rejects<std::invalid_argument>([&]{ cpu::DecoderPlan invalid(graph, bad); });
 }
 }  // namespace
@@ -262,6 +290,10 @@ int main() {
     stacked({1, 3});
     stacked({3, 2});
     stacked({6, 2});
+    stacked({4, 2, 2}, 16);
+    stacked({6, 3, 2}, 12);
+    stacked({4, 2, 1}, 8);
+    stacked({4, 1, 4}, 8);
     check_model("graph_transformer");
     check_model("graph_transformer_h6");
 }

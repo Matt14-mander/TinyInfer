@@ -29,12 +29,13 @@ struct DecoderLayer {
     Tensor attention_norm, ffn_norm;
     PackedMatMulRhs query, key, value, output, up, down;
 
-    DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h, std::int64_t f)
+    DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
+                 std::int64_t kv_width, std::int64_t f)
         : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
           ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
           query(parameter(g, prefix + "query_weight", {h, h})),
-          key(parameter(g, prefix + "key_weight", {h, h})),
-          value(parameter(g, prefix + "value_weight", {h, h})),
+          key(parameter(g, prefix + "key_weight", {h, kv_width})),
+          value(parameter(g, prefix + "value_weight", {h, kv_width})),
           output(parameter(g, prefix + "out_weight", {h, h})),
           up(parameter(g, prefix + "up_weight", {h, f})),
           down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h})) {}
@@ -44,7 +45,7 @@ struct DecoderWeights {
     Tensor embedding, position, norm;
     PackedMatMulRhs head;
     std::vector<DecoderLayer> layers;
-    std::int64_t head_width;
+    std::int64_t head_width, kv_width, group_size;
     float attention_scale;
 
     DecoderWeights(const Graph& g, DecoderConfig config, bool legacy)
@@ -54,12 +55,17 @@ struct DecoderWeights {
           head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]})) {
         if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
             throw std::invalid_argument("invalid decoder layer count or attention heads");
+        const auto kv_heads = config.kv_heads.value_or(config.heads);
+        if (kv_heads <= 0 || config.heads % kv_heads != 0)
+            throw std::invalid_argument("KV head count must be a positive divisor of query heads");
         head_width = hidden_width() / config.heads;
+        group_size = config.heads / kv_heads;
+        kv_width = kv_heads * head_width;
         attention_scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)));
         std::int64_t f = inferred;
         for (std::int64_t i = 0; i < config.layers; ++i) {
             const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
-            layers.emplace_back(g, prefix, hidden_width(), f);
+            layers.emplace_back(g, prefix, hidden_width(), kv_width, f);
             f = static_cast<std::int64_t>(layers.back().up.columns());
         }
     }
@@ -88,10 +94,11 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
       probabilities_(scores_.shape(), DataType::Float32, allocator),
       up_({1, static_cast<std::int64_t>(weights_->layers.front().up.columns())}, DataType::Float32, allocator),
       activated_(up_.shape(), DataType::Float32, allocator) {
+    const Shape kv_shape{weights_->position.shape()[0], weights_->kv_width};
     cache_.reserve(weights_->layers.size());
     for (std::size_t i = 0; i < weights_->layers.size(); ++i) {
-        cache_.push_back({Tensor(weights_->position.shape(), DataType::Float32, allocator),
-                          Tensor(weights_->position.shape(), DataType::Float32, allocator)});
+        cache_.push_back({Tensor(kv_shape, DataType::Float32, allocator),
+                          Tensor(kv_shape, DataType::Float32, allocator)});
     }
 }
 
@@ -127,14 +134,19 @@ void DecodeContext::step(std::int32_t token, std::int64_t pos) {
         auto mixed = normalized_.view({w.hidden_width()});
         auto keys = cache.keys.narrow(0, 0, pos + 1);
         auto values = cache.values.narrow(0, 0, pos + 1);
-        for (std::int64_t offset = 0; offset < w.hidden_width(); offset += d) {
-            auto k = keys.narrow(1, offset, d);
+        // One strided K/V view per group. Only Q and the output advance per head.
+        std::int64_t offset = 0;
+        for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
+            auto k = keys.narrow(1, kv, d);
             k.transpose(0, 1);
-            matmul_strided(projection_.narrow(1, offset, d), k, scores);
-            for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
-            ops::softmax_out(probabilities, scores);
-            auto out = mixed.narrow(0, offset, d).view({1, d});
-            matmul_strided(probabilities, values.narrow(1, offset, d), out);
+            auto v = values.narrow(1, kv, d);
+            for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
+                matmul_strided(projection_.narrow(1, offset, d), k, scores);
+                for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
+                ops::softmax_out(probabilities, scores);
+                auto out = mixed.narrow(0, offset, d).view({1, d});
+                matmul_strided(probabilities, v, out);
+            }
         }
         matmul_packed_simd(normalized_, layer.output, projection_);
         ops::add_out(residual_, input_, projection_);

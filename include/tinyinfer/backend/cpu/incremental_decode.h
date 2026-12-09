@@ -2,6 +2,8 @@
 
 #include "tinyinfer/model/model.h"
 
+#include <optional>
+
 namespace tinyinfer::cpu {
 
 struct DecoderWeights;
@@ -10,6 +12,8 @@ class DecodeContext;
 struct DecoderConfig {
     std::int64_t heads;
     std::int64_t layers;
+    // Omitted = MHA. A positive divisor of heads selects grouped KV (1 = MQA).
+    std::optional<std::int64_t> kv_heads = std::nullopt;
 };
 
 // Pre-norm ReLU decoder with learned absolute positions.
@@ -42,6 +46,7 @@ private:
     Tensor append(const std::int32_t* tokens, std::size_t count);
     void step(std::int32_t token, std::int64_t position);
     std::shared_ptr<const DecoderWeights> weights_;
+    // Each layer stores two [capacity, kv_heads * head_width] projections.
     struct Cache { Tensor keys, values; };
     std::vector<Cache> cache_;
     // Per-sequence scratch. Only the active prefix of each attention row is used.

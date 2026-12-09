@@ -24,6 +24,7 @@ struct Counter final : Allocator {
 };
 
 cpu::DecoderPlan make_plan(int h, int capacity, cpu::DecoderConfig config, bool stacked) {
+    const auto kv_width = (h / config.heads) * config.kv_heads.value_or(config.heads);
     Graph graph;
     std::mt19937 rng(42);
     auto add = [&](const std::string& name, Shape shape) {
@@ -41,8 +42,10 @@ cpu::DecoderPlan make_plan(int h, int capacity, cpu::DecoderConfig config, bool 
             add(prefix + "attention_norm_scale", {h});
             add(prefix + "ffn_norm_scale", {h});
         }
-        for (auto name : {"query_weight", "key_weight", "value_weight", "out_weight"})
-            add(prefix + name, {h, h});
+        add(prefix + "query_weight", {h, h});
+        add(prefix + "key_weight", {h, kv_width});
+        add(prefix + "value_weight", {h, kv_width});
+        add(prefix + "out_weight", {h, h});
         add(prefix + "up_weight", {h, 4*h});
         add(prefix + "down_weight", {4*h, h});
     }
@@ -69,7 +72,8 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
     auto count = std::make_shared<Counter>();
     auto ctx = plan.create_context(count);
     auto replay = plan.create_context();
-    const auto kv = 2 * config.layers * (length + steps) * h * sizeof(float);
+    const auto kv_width = (h / config.heads) * config.kv_heads.value_or(config.heads);
+    const auto kv = 2 * config.layers * (length + steps) * kv_width * sizeof(float);
     const auto scratch = count->bytes - kv;
     if (scratch != (12 * h + 2 * (length + steps)) * sizeof(float))
         throw std::runtime_error("unexpected workspace size");
@@ -117,6 +121,7 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
         if (!stacked) recompute.push_back(r / steps);
         if (count->calls - calls != steps + 1) throw std::runtime_error("unexpected allocation count");
         if (trial == 10) {
+            if (config.kv_heads) std::cout << *config.kv_heads << ',';
             if (stacked) std::cout << config.heads << ',' << config.layers << ',' << kv << ',';
             std::cout << h << ',' << length << ',' << scratch << ',' << count->calls - calls
                       << ',' << median(prefill) << ',' << median(decode) << ',' << median(recompute) << '\n';
@@ -127,8 +132,15 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
 
 int main(int argc, char** argv) {
     if (argc > 1) {
+        if (argc == 2 && std::string_view(argv[1]) == "--gqa") {
+            std::cout << "kv_heads,heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,"
+                         "prefill_us,decode_us,replay_us\n";
+            for (int kv_heads : {8, 4, 2, 1})
+                for (int length : {64, 256}) run(128, length, {8, 2, kv_heads}, true);
+            return 0;
+        }
         if (argc != 2 || std::string_view(argv[1]) != "--stacked") {
-            std::cerr << "usage: tinyinfer_incremental_bench [--stacked]\n";
+            std::cerr << "usage: tinyinfer_incremental_bench [--stacked|--gqa]\n";
             return 2;
         }
         std::cout << "heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,"
