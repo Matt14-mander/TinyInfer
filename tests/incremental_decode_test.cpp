@@ -1,6 +1,8 @@
 #include "tinyinfer/tinyinfer.h"
 
 #include <fstream>
+#include <random>
+#include <unordered_map>
 #include <cmath>
 #include <filesystem>
 
@@ -67,17 +69,17 @@ public:
     }
 };
 
-void splits(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full) {
+void splits(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full, std::size_t layers = 1) {
     for (std::size_t prompt = 1; prompt <= ids.size(); ++prompt) {
         auto ctx = plan.create_context();
         const auto first = ctx.prefill({ids.begin(), ids.begin() + prompt});
         check_row(first, full, prompt - 1);
         require(ctx.length() == prompt, "incorrect decoder state");
-        require(ctx.projected_rows() == ctx.length(), "incorrect decoder state");
+        require(ctx.projected_rows() == layers * ctx.length(), "incorrect decoder state");
         for (std::size_t t = prompt; t < ids.size(); ++t) {
             check_row(ctx.decode(ids[t]), full, t);
             require(ctx.length() == t + 1, "incorrect decoder state");
-            require(ctx.projected_rows() == ctx.length(), "incorrect decoder state");
+            require(ctx.projected_rows() == layers * ctx.length(), "incorrect decoder state");
         }
         rejects<std::length_error>([&]{ ctx.decode(0); });
         require(ctx.length() == ids.size(), "overflow changed length");
@@ -171,9 +173,95 @@ void check_model(const char* name) {
     }
     rejects<std::invalid_argument>([&]{ cpu::DecoderPlan invalid(bad_weights); });
 }
+// Independent full-sequence reference: materialize the causal matrix per head
+// and finish every position of a layer before advancing to the next layer.
+void stacked(cpu::DecoderConfig config) {
+    constexpr int h = 6, f = 11, v = 7, c = 5;
+    Graph graph;
+    std::unordered_map<std::string, Tensor> weights;
+    std::mt19937 rng(37);
+    auto add = [&](const std::string& name, Shape shape) {
+        Tensor t(shape);
+        for (std::size_t i = 0; i < t.numel(); ++i)
+            t.at(i) = (shape.size() == 1 ? 1.f : 0.f) + (int(rng() % 17) - 8) / 16.f;
+        graph.add_constant(name, t);
+        weights.emplace(name, std::move(t));
+    };
+    add("embedding", {v, h});
+    add("position", {c, h});
+    add("final_norm_scale", {h});
+    add("lm_head", {h, v});
+    for (int i = 0; i < config.layers; ++i) {
+        const auto p = "layers." + std::to_string(i) + ".";
+        add(p + "attention_norm_scale", {h});
+        add(p + "ffn_norm_scale", {h});
+        for (auto name : {"query", "key", "value", "out"}) add(p + name + "_weight", {h, h});
+        add(p + "up_weight", {h, f});
+        add(p + "down_weight", {f, h});
+    }
+
+    const Tokens ids{1, 6, 3, 0, 2};
+    Tensor tokens({c, v});
+    for (int t = 0; t < c; ++t) tokens.at({t, ids[t]}) = 1;
+    auto x = ops::add(ops::matmul(tokens, weights.at("embedding")), weights.at("position"));
+    const auto d = h / config.heads;
+    for (int i = 0; i < config.layers; ++i) {
+        const auto p = "layers." + std::to_string(i) + ".";
+        auto norm = ops::layer_norm(x, weights.at(p + "attention_norm_scale"));
+        auto q = ops::matmul(norm, weights.at(p + "query_weight"));
+        auto k = ops::matmul(norm, weights.at(p + "key_weight"));
+        auto value = ops::matmul(norm, weights.at(p + "value_weight"));
+        Tensor mixed({c, h});
+        for (int head = 0; head < config.heads; ++head) {
+            Tensor scores({c, c});
+            for (int t = 0; t < c; ++t) {
+                for (int j = 0; j < c; ++j) {
+                    float dot = 0;
+                    for (auto a = head*d; a < (head+1)*d; ++a)
+                        dot += q.at({t, a}) * k.at({j, a});
+                    scores.at({t, j}) = j > t ? -1e9f : dot / std::sqrt(float(d));
+                }
+            }
+            auto probs = ops::softmax(scores);
+            for (int t = 0; t < c; ++t)
+                for (auto a = head*d; a < (head+1)*d; ++a)
+                    for (int j = 0; j <= t; ++j)
+                        mixed.at({t, a}) += probs.at({t, j}) * value.at({j, a});
+        }
+        auto residual = ops::add(x, ops::matmul(mixed, weights.at(p + "out_weight")));
+        auto ff = ops::layer_norm(residual, weights.at(p + "ffn_norm_scale"));
+        auto up = ops::relu(ops::matmul(ff, weights.at(p + "up_weight")));
+        x = ops::add(residual, ops::matmul(up, weights.at(p + "down_weight")));
+    }
+    auto full = ops::matmul(ops::layer_norm(x, weights.at("final_norm_scale")), weights.at("lm_head"));
+    cpu::DecoderPlan plan(graph, config);
+    splits(plan, ids, full, config.layers);
+    auto alloc = std::make_shared<FailNextAllocation>();
+    auto ctx = plan.create_context(alloc);
+    auto other = plan.create_context();
+    other.prefill({4, 5});
+    alloc->armed = true;
+    rejects<std::bad_alloc>([&]{ ctx.prefill({4, 5, 6}); });
+    require(ctx.length() == 0, "failed stacked prefill committed");
+    auto first = ctx.prefill({ids[0]});
+    alloc->armed = true;
+    rejects<std::bad_alloc>([&]{ ctx.decode(0); });
+    require(ctx.length() == 1, "failed stacked decode committed");
+    other.decode(1);
+    for (int t = 1; t < c; ++t) check_row(ctx.decode(ids[t]), full, t);
+    ctx.reset();
+    check_row(ctx.prefill(ids), full, c - 1);
+    check_row(first, full, 0);
+    for (auto bad : {cpu::DecoderConfig{0, 1}, {4, 1}, {1, 0}, {1, config.layers + 1}})
+        rejects<std::invalid_argument>([&]{ cpu::DecoderPlan invalid(graph, bad); });
+}
 }  // namespace
 
 int main() {
+    stacked({2, 1});
+    stacked({1, 3});
+    stacked({3, 2});
+    stacked({6, 2});
     check_model("graph_transformer");
     check_model("graph_transformer_h6");
 }

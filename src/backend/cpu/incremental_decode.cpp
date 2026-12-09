@@ -9,7 +9,7 @@ namespace {
 // Unconstrained dimensions are inferred from the first weight that defines them.
 constexpr std::int64_t inferred = -1;
 
-const Tensor& parameter(const Graph& graph, const char* name, const Shape& shape) {
+const Tensor& parameter(const Graph& graph, const std::string& name, const Shape& shape) {
     for (const auto& v : graph.values()) {
         if (v.name != name) continue;
         if (!graph.is_constant(v.id) || v.spec.dtype != DataType::Float32 ||
@@ -25,28 +25,53 @@ const Tensor& parameter(const Graph& graph, const char* name, const Shape& shape
 
 }  // namespace
 
+struct DecoderLayer {
+    Tensor attention_norm, ffn_norm;
+    PackedMatMulRhs query, key, value, output, up, down;
+
+    DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h, std::int64_t f)
+        : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
+          ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
+          query(parameter(g, prefix + "query_weight", {h, h})),
+          key(parameter(g, prefix + "key_weight", {h, h})),
+          value(parameter(g, prefix + "value_weight", {h, h})),
+          output(parameter(g, prefix + "out_weight", {h, h})),
+          up(parameter(g, prefix + "up_weight", {h, f})),
+          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h})) {}
+};
+
 struct DecoderWeights {
     Tensor embedding, position, norm;
-    const float attention_scale;
-    PackedMatMulRhs query, key, value, output, up, down, head;
+    PackedMatMulRhs head;
+    std::vector<DecoderLayer> layers;
+    std::int64_t head_width;
+    float attention_scale;
 
-    explicit DecoderWeights(const Graph& g)
+    DecoderWeights(const Graph& g, DecoderConfig config, bool legacy)
         : embedding(parameter(g, "embedding", {inferred, inferred})),
           position(parameter(g, "position", {inferred, hidden_width()})),
-          norm(parameter(g, "norm_scale", {hidden_width()})),
-          attention_scale(static_cast<float>(1.0 / std::sqrt(static_cast<double>(hidden_width())))),
-          query(parameter(g, "query_weight", {hidden_width(), hidden_width()})),
-          key(parameter(g, "key_weight", {hidden_width(), hidden_width()})),
-          value(parameter(g, "value_weight", {hidden_width(), hidden_width()})),
-          output(parameter(g, "out_weight", {hidden_width(), hidden_width()})),
-          up(parameter(g, "up_weight", {hidden_width(), inferred})),
-          down(parameter(g, "down_weight", {static_cast<std::int64_t>(up.columns()), hidden_width()})),
-          head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]})) {}
+          norm(parameter(g, legacy ? "norm_scale" : "final_norm_scale", {hidden_width()})),
+          head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]})) {
+        if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
+            throw std::invalid_argument("invalid decoder layer count or attention heads");
+        head_width = hidden_width() / config.heads;
+        attention_scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)));
+        std::int64_t f = inferred;
+        for (std::int64_t i = 0; i < config.layers; ++i) {
+            const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
+            layers.emplace_back(g, prefix, hidden_width(), f);
+            f = static_cast<std::int64_t>(layers.back().up.columns());
+        }
+    }
 
     std::int64_t hidden_width() const { return embedding.shape()[1]; }
 };
 
-DecoderPlan::DecoderPlan(const Graph& graph) : weights_(std::make_shared<DecoderWeights>(graph)) {}
+DecoderPlan::DecoderPlan(const Graph& graph)
+    : weights_(std::make_shared<DecoderWeights>(graph, DecoderConfig{1, 1}, true)) {}
+
+DecoderPlan::DecoderPlan(const Graph& graph, DecoderConfig config)
+    : weights_(std::make_shared<DecoderWeights>(graph, config, false)) {}
 
 DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator) const {
     return DecodeContext(weights_, std::move(allocator));
@@ -54,16 +79,21 @@ DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator) 
 
 DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
                              std::shared_ptr<Allocator> allocator)
-    : weights_(std::move(weights)), keys_(weights_->position.shape(), DataType::Float32, allocator),
-      values_(weights_->position.shape(), DataType::Float32, allocator),
+    : weights_(std::move(weights)),
       input_({1, weights_->hidden_width()}, DataType::Float32, allocator),
       normalized_(input_.shape(), DataType::Float32, allocator),
       projection_(input_.shape(), DataType::Float32, allocator),
       residual_(input_.shape(), DataType::Float32, allocator),
-      scores_({keys_.shape()[0]}, DataType::Float32, allocator),
+      scores_({weights_->position.shape()[0]}, DataType::Float32, allocator),
       probabilities_(scores_.shape(), DataType::Float32, allocator),
-      up_({1, static_cast<std::int64_t>(weights_->up.columns())}, DataType::Float32, allocator),
-      activated_(up_.shape(), DataType::Float32, allocator) {}
+      up_({1, static_cast<std::int64_t>(weights_->layers.front().up.columns())}, DataType::Float32, allocator),
+      activated_(up_.shape(), DataType::Float32, allocator) {
+    cache_.reserve(weights_->layers.size());
+    for (std::size_t i = 0; i < weights_->layers.size(); ++i) {
+        cache_.push_back({Tensor(weights_->position.shape(), DataType::Float32, allocator),
+                          Tensor(weights_->position.shape(), DataType::Float32, allocator)});
+    }
+}
 
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens) {
     if (length_) throw std::logic_error("prefill requires an empty context");
@@ -78,38 +108,48 @@ Tensor DecodeContext::decode(std::int32_t token) {
 void DecodeContext::step(std::int32_t token, std::int64_t pos) {
     const auto& w = *weights_;
     ops::add_out(input_, w.embedding.narrow(0, token, 1), w.position.narrow(0, pos, 1));
-    ops::layer_norm_out(normalized_, input_, w.norm);
-    matmul_packed_simd(normalized_, w.query, projection_);
-    auto key_row = keys_.narrow(0, pos, 1);
-    auto value_row = values_.narrow(0, pos, 1);
-    matmul_packed_simd(normalized_, w.key, key_row);
-    matmul_packed_simd(normalized_, w.value, value_row);
-    ++projected_rows_;
-
-    // This query sees the committed prefix and its own call's staged rows through pos.
-    auto keys = keys_.narrow(0, 0, pos + 1);
-    keys.transpose(0, 1);
     auto scores = scores_.narrow(0, 0, pos + 1).view({1, pos + 1});
     auto probabilities = probabilities_.narrow(0, 0, pos + 1).view({1, pos + 1});
-    // Read the dense KV prefix directly instead of packing both matrices per token.
-    matmul_strided(projection_, keys, scores);
-    for (std::size_t i = 0; i < scores.numel(); ++i) scores.at(i) *= w.attention_scale;
-    ops::softmax_out(probabilities, scores);
-    // Q and the first normalization are dead after attention scoring.
-    matmul_strided(probabilities, values_.narrow(0, 0, pos + 1), normalized_);
-    matmul_packed_simd(normalized_, w.output, projection_);
-    ops::add_out(residual_, input_, projection_);
-    ops::layer_norm_out(normalized_, residual_, w.norm);
-    matmul_packed_simd(normalized_, w.up, up_);
-    ops::relu_out(activated_, up_);
-    matmul_packed_simd(activated_, w.down, projection_);
-    ops::add_out(input_, residual_, projection_);
+    const auto d = w.head_width;
+    for (std::size_t i = 0; i < w.layers.size(); ++i) {
+        const auto& layer = w.layers[i];
+        auto& cache = cache_[i];
+        ops::layer_norm_out(normalized_, input_, layer.attention_norm);
+        matmul_packed_simd(normalized_, layer.query, projection_);
+        auto key_row = cache.keys.narrow(0, pos, 1);
+        auto value_row = cache.values.narrow(0, pos, 1);
+        matmul_packed_simd(normalized_, layer.key, key_row);
+        matmul_packed_simd(normalized_, layer.value, value_row);
+        ++projected_rows_;
+
+        // Each head normalizes over time independently. Flatten the output row
+        // before slicing so each destination has canonical contiguous strides.
+        auto mixed = normalized_.view({w.hidden_width()});
+        auto keys = cache.keys.narrow(0, 0, pos + 1);
+        auto values = cache.values.narrow(0, 0, pos + 1);
+        for (std::int64_t offset = 0; offset < w.hidden_width(); offset += d) {
+            auto k = keys.narrow(1, offset, d);
+            k.transpose(0, 1);
+            matmul_strided(projection_.narrow(1, offset, d), k, scores);
+            for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
+            ops::softmax_out(probabilities, scores);
+            auto out = mixed.narrow(0, offset, d).view({1, d});
+            matmul_strided(probabilities, values.narrow(1, offset, d), out);
+        }
+        matmul_packed_simd(normalized_, layer.output, projection_);
+        ops::add_out(residual_, input_, projection_);
+        ops::layer_norm_out(normalized_, residual_, layer.ffn_norm);
+        matmul_packed_simd(normalized_, layer.up, up_);
+        ops::relu_out(activated_, up_);
+        matmul_packed_simd(activated_, layer.down, projection_);
+        ops::add_out(input_, residual_, projection_);
+    }
     ops::layer_norm_out(normalized_, input_, w.norm);
 }
 
 Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
     if (!count) throw std::invalid_argument("empty decoder input");
-    if (count > static_cast<std::size_t>(keys_.shape()[0]) - length_)
+    if (count > static_cast<std::size_t>(weights_->position.shape()[0]) - length_)
         throw std::length_error("decoder context capacity exceeded");
     for (std::size_t i = 0; i < count; ++i)
         if (tokens[i] < 0 || tokens[i] >= weights_->embedding.shape()[0])
@@ -118,7 +158,7 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i)
         step(tokens[i], static_cast<std::int64_t>(length_ + i));
 
-    Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, keys_.allocator());
+    Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     matmul_packed_simd(normalized_, weights_->head, row);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)

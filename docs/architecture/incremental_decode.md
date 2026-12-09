@@ -12,9 +12,32 @@ auto next = sequence.decode(4);        // [5]，已提交三行
 sequence.reset();
 ```
 
-计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，attention 分数乘以 1/√H。每个上下文各有一对 [C, H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
+计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，attention 分数乘以 1/√H。每个上下文的每层各有一对 [C, H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
 
 上下文在创建时预分配四行隐藏状态、两行 attention 临时数据和两行 FFN 数据，共 `4 × (4H + 2C + 2F)` 字节。每步仅使用 attention 缓冲的前 L+1 个元素，直接读取 K/V 视图。reset 保留工作区。每次成功调用只向上下文分配器请求一次独立的 logits 存储。详见[增量解码基线](../benchmarks/cpu-incremental-decode.md)。
+
+## 多头和多层权重
+
+```cpp
+tinyinfer::cpu::DecoderPlan stacked(weights, tinyinfer::cpu::DecoderConfig{3, 2});
+auto ctx = stacked.create_context(); // 3 个头、2 层
+auto logits = ctx.prefill({1, 6, 3});
+auto next = ctx.decode(0); // length() == 4, projected_rows() == 8
+```
+
+无配置构造函数沿用原有单层权重名和共享 norm_scale。显式配置使用下表中的 FP32 常量，即使传入 {1, 1} 也按新格式读取。配置指定执行的层数，额外常量不参与执行。两种入口都按名称加载参数，不解析任意图拓扑。
+
+| 名称 | 形状 |
+| --- | --- |
+| embedding、position、lm_head | [V,H]、[C,H]、[H,V] |
+| final_norm_scale | [H] |
+| layers.i.attention_norm_scale、layers.i.ffn_norm_scale | [H] |
+| layers.i.query_weight、key_weight、value_weight、out_weight（均带 layers.i. 前缀） | [H,H] |
+| layers.i.up_weight、layers.i.down_weight | [H,F]、[F,H] |
+
+层号从 0 开始。层数和头数均须为正，所有层共享宽度 H、F。H 必须能被头数整除。每层按连续列切出宽度 D=H/heads 的头，以 1/√D 缩放点积，在当前可见前缀内独立执行 softmax。拼接各头后进行输出投影和残差相加，再执行预归一化 ReLU FFN 与残差相加。最后一层之后执行 final norm。
+
+每层独立保存 [C,H] 的 K 和 V，合计占用 8 × layers × C × H 字节。各头串行执行，各层复用同一工作区。所有层共用提交长度，projected_rows() 按层累计，每个成功的 token 增加 layers 行。测试用完整因果矩阵逐层计算参考值，覆盖单层多头、多层单头和多层多头，以及每头宽度为 1 的边界。
 
 ## 状态归属
 
