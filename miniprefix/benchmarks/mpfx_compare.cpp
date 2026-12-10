@@ -90,9 +90,16 @@ bool run(tinyinfer::cpu::DecodeContext& ctx, miniprefix::ModelRunner& runner,
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2) throw std::invalid_argument("usage: tinyinfer_mpfx_compare model.mpf");
+    if (argc != 2 && argc != 3)
+        throw std::invalid_argument("usage: tinyinfer_mpfx_compare model.mpf [chunk_size]");
+    auto chunk = tinyinfer::cpu::DecoderPlan::default_chunk_size;
+    if (argc == 3) {
+        std::size_t end = 0;
+        chunk = std::stoll(argv[2], &end);
+        if (argv[2][end] || chunk <= 0) throw std::invalid_argument("invalid chunk size");
+    }
     auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1], capacity);
-    auto ctx = model.plan.create_context();
+    auto ctx = model.plan.create_context(tinyinfer::default_allocator(), chunk);
     auto runner = miniprefix::make_cpu_runner(miniprefix::ModelWeights::load(argv[1]),
                                               capacity, {16, 5, 0});
     Tokens tokens;

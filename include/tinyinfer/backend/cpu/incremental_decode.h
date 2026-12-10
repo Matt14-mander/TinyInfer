@@ -31,7 +31,10 @@ public:
     DecoderPlan(const Graph& weights, DecoderConfig config);
     // Same layer names, plus gate_weight and no learned position table.
     static DecoderPlan llama(const Graph& weights, DecoderConfig config, LlamaOptions options);
-    DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator()) const;
+    // Maximum prompt rows per projection. Use 1 for the serial baseline.
+    static constexpr std::int64_t default_chunk_size = 32;
+    DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
+                                 std::int64_t chunk_size = default_chunk_size) const;
 private:
     explicit DecoderPlan(std::shared_ptr<const DecoderWeights> weights);
     std::shared_ptr<const DecoderWeights> weights_;
@@ -50,13 +53,15 @@ public:
     std::size_t projected_rows() const noexcept { return projected_rows_; }
 private:
     friend class DecoderPlan;
-    DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator);
+    DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator,
+                  std::int64_t chunk_size);
     Tensor append(const std::int32_t* tokens, std::size_t count);
-    void step(std::int32_t token, std::int64_t position);
+    void forward_chunk(const std::int32_t* tokens, std::int64_t position, std::int64_t rows);
     std::shared_ptr<const DecoderWeights> weights_;
     // Each layer stores two [capacity, kv_heads * head_width] projections.
     struct Cache { Tensor keys, values; };
     std::vector<Cache> cache_;
+    void attend(const Cache& cache, const Tensor& query, Tensor& mixed, std::int64_t visible);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;

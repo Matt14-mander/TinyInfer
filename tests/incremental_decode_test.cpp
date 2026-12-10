@@ -69,9 +69,10 @@ public:
     }
 };
 
-void splits(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full, std::size_t layers = 1) {
+void splits(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full, std::size_t layers = 1,
+            std::int64_t chunk = cpu::DecoderPlan::default_chunk_size) {
     for (std::size_t prompt = 1; prompt <= ids.size(); ++prompt) {
-        auto ctx = plan.create_context();
+        auto ctx = plan.create_context(default_allocator(), chunk);
         const auto first = ctx.prefill({ids.begin(), ids.begin() + prompt});
         check_row(first, full, prompt - 1);
         require(ctx.length() == prompt, "incorrect decoder state");
@@ -294,10 +295,12 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     } else if (d % 2 == 0) {
         rejects<std::invalid_argument>([&]{ cpu::DecoderPlan::llama(graph, config, options); });
     }
-    splits(plan, ids, full, config.layers);
+    for (int chunk : {1, 2, 3, 5, 32}) splits(plan, ids, full, config.layers, chunk);
+    rejects<std::invalid_argument>([&]{ plan.create_context(default_allocator(), 0); });
+    rejects<std::invalid_argument>([&]{ plan.create_context(default_allocator(), -1); });
     auto alloc = std::make_shared<FailNextAllocation>();
-    auto ctx = plan.create_context(alloc);
-    const auto scratch = (4 * h + 2 * c + 2 * f) * sizeof(float);
+    auto ctx = plan.create_context(alloc, 2);
+    const auto scratch = (2 * (4 * h + 2 * f) + 2 * c) * sizeof(float);
     const auto kv = 2 * config.layers * c * kv_width * sizeof(float);
     require(alloc->live == scratch + kv, "unexpected resident KV or workspace size");
     const auto initial_calls = alloc->calls;
@@ -305,7 +308,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     other.prefill({4, 5});
     alloc->armed = true;
     rejects<std::bad_alloc>([&]{ ctx.prefill({4, 5, 6}); });
-    require(ctx.length() == 0, "failed stacked prefill committed");
+    require(ctx.length() == 0 && ctx.projected_rows() == 3 * static_cast<std::size_t>(config.layers),
+            "failed multi-chunk prefill did not stage all rows atomically");
     auto first = ctx.prefill({ids[0]});
     alloc->armed = true;
     rejects<std::bad_alloc>([&]{ ctx.decode(0); });

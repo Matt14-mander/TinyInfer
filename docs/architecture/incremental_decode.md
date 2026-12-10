@@ -14,7 +14,13 @@ sequence.reset();
 
 计划从上述固定架构的图中按名称读取权重，校验形状和 FP32 类型，保存私有快照并打包投影矩阵。embedding 的 [V, H] 给出词表大小与隐藏宽度，position 的 [C, H] 给出容量，up_weight 的 [H, F] 给出前馈宽度。计划校验其余投影的对应维度，上述单头入口的 attention 分数乘以 1/√H，K 和 V 各使用一份 [C,H] 缓冲。prefill 按输入顺序暂存各行，仅对最后一行计算词表投影。可用 `projected_rows()` 观测累计实际 K/V 投影行数（含失败尝试）。可选 allocator 控制上下文 KV、工作区和返回的 logits 分配。测试通过在返回值分配时注入失败来覆盖提交前回滚。
 
-上下文在创建时预分配四行隐藏状态、两行 attention 临时数据和两行 FFN 数据，共 `4 × (4H + 2C + 2F)` 字节。每步仅使用 attention 缓冲的前 L+1 个元素，直接读取 K/V 视图。reset 保留工作区。每次成功调用只向上下文分配器请求一次独立的 logits 存储。详见[增量解码基线](../benchmarks/cpu-incremental-decode.md)。
+## 分块预填充
+
+`plan.create_context()` 默认每块最多 32 个 token。用 `plan.create_context(tinyinfer::default_allocator(), 8)` 可指定块大小。块大小必须为正，实际行数上限 B 为块大小和容量 C 的较小值。设为 1 可以运行逐 token 基线。
+
+单次 prefill 先校验全部输入，再按顺序处理各块。每块逐层批量投影 Q/K/V、输出和 FFN，直接将新 KV 写到各层对应行。块内第 r 行只读前 start+r+1 个位置，RoPE 从块起点 start 开始。尾块只使用有效行。所有块共享一次提交，最终归一化和词表投影只处理最后一行。decode 仍只处理一行。
+
+上下文预分配四份 [B,H] 隐藏状态、两份 [B,F] FFN 缓冲和两份长度 C 的 attention 缓冲，共 `4 × (B × (4H + 2F) + 2C)` 字节。各头、各行串行复用 attention 缓冲。reset 保留工作区。每次成功调用只向上下文分配器请求一次独立的 logits 存储。详见[增量解码基线](../benchmarks/cpu-incremental-decode.md)。
 
 ## 多头和多层权重
 
@@ -85,7 +91,7 @@ cmake --build build-decode-native --target tinyinfer_mpfx_decode
 
 每层将 K 和 V 直接投影到两份 [C,K] 缓冲，K = kv_heads × D。每行按 KV 头连续排列。上例中 Query 头 0–3 读取 KV 头 0，4–7 读取 KV 头 1。各组复用对应列的视图，不展开历史 KV。每个 Query 头仍独立计算 softmax，并将输出写入原来的 H 维拼接位置。
 
-FP32 KV 合计占用 8 × layers × C × K 字节。运行 `tinyinfer_incremental_bench --gqa` 可对照 8、4、2、1 个 KV 头。H=128、2 层、8 个 Query 头、256 个前缀 token 加 8 个解码位置时，KV 依次为 528、264、132、66 KiB。工作区均为 8256 字节。基准通过上下文分配器核对 KV 和工作区总量，未计入共享权重与布局元数据。
+FP32 KV 合计占用 8 × layers × C × K 字节。运行 `tinyinfer_incremental_bench --gqa` 可对照 8、4、2、1 个 KV 头。H=128、2 层、8 个 Query 头、256 个前缀 token 加 8 个解码位置时，KV 依次为 528、264、132、66 KiB。默认 32 行工作区均为 198720 字节，单行工作区为 8256 字节。基准通过上下文分配器核对 KV 和工作区总量，未计入共享权重与布局元数据。
 
 各头串行执行，各层复用同一工作区。所有层共用提交长度，projected_rows() 按层累计，每个成功的 token 增加 layers 行。测试用完整因果矩阵逐层计算参考值，覆盖单层多头、多层单头和多层多头，以及每头宽度为 1 的边界。
 

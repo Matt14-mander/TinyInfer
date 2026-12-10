@@ -114,20 +114,22 @@ DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOp
     return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
 }
 
-DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator) const {
-    return DecodeContext(weights_, std::move(allocator));
+DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator,
+                                          std::int64_t chunk_size) const {
+    if (chunk_size <= 0) throw std::invalid_argument("prefill chunk size must be positive");
+    return DecodeContext(weights_, std::move(allocator), std::min(chunk_size, weights_->capacity));
 }
 
 DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
-                             std::shared_ptr<Allocator> allocator)
+                             std::shared_ptr<Allocator> allocator, std::int64_t chunk_size)
     : weights_(std::move(weights)),
-      input_({1, weights_->hidden_width()}, DataType::Float32, allocator),
+      input_({chunk_size, weights_->hidden_width()}, DataType::Float32, allocator),
       normalized_(input_.shape(), DataType::Float32, allocator),
       projection_(input_.shape(), DataType::Float32, allocator),
       residual_(input_.shape(), DataType::Float32, allocator),
       scores_({weights_->capacity}, DataType::Float32, allocator),
       probabilities_(scores_.shape(), DataType::Float32, allocator),
-      up_({1, static_cast<std::int64_t>(weights_->layers.front().up.columns())}, DataType::Float32, allocator),
+      up_({chunk_size, static_cast<std::int64_t>(weights_->layers.front().up.columns())}, DataType::Float32, allocator),
       activated_(up_.shape(), DataType::Float32, allocator) {
     const Shape kv_shape{weights_->capacity, weights_->kv_width};
     cache_.reserve(weights_->layers.size());
@@ -147,63 +149,79 @@ Tensor DecodeContext::decode(std::int32_t token) {
     return append(&token, 1);
 }
 
-void DecodeContext::step(std::int32_t token, std::int64_t pos) {
+void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixed,
+                           std::int64_t visible) {
     const auto& w = *weights_;
-    const auto embedding = w.embedding.narrow(0, token, 1);
-    if (w.position) ops::add_out(input_, embedding, w.position->narrow(0, pos, 1));
-    else std::copy_n(embedding.data<float>(), input_.numel(), input_.data<float>());
-    auto scores = scores_.narrow(0, 0, pos + 1).view({1, pos + 1});
-    auto probabilities = probabilities_.narrow(0, 0, pos + 1).view({1, pos + 1});
     const auto d = w.head_width;
+    auto scores = scores_.narrow(0, 0, visible).view({1, visible});
+    auto probabilities = probabilities_.narrow(0, 0, visible).view({1, visible});
+    auto keys = cache.keys.narrow(0, 0, visible);
+    auto values = cache.values.narrow(0, 0, visible);
+    // One strided K/V view per group. Only Q and the output advance per head.
+    std::int64_t offset = 0;
+    for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
+        auto k = keys.narrow(1, kv, d);
+        k.transpose(0, 1);
+        auto v = values.narrow(1, kv, d);
+        for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
+            matmul_strided(query.narrow(1, offset, d), k, scores);
+            for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
+            ops::softmax_out(probabilities, scores);
+            auto out = mixed.narrow(0, offset, d).view({1, d});
+            matmul_strided(probabilities, v, out);
+        }
+    }
+}
+
+void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows) {
+    const auto& w = *weights_;
+    const auto d = w.head_width;
+    auto input = input_.narrow(0, 0, rows);
+    auto normalized = normalized_.narrow(0, 0, rows);
+    auto projection = projection_.narrow(0, 0, rows);
+    auto residual = residual_.narrow(0, 0, rows);
+    auto up = up_.narrow(0, 0, rows);
+    auto activated = activated_.narrow(0, 0, rows);
+    for (std::int64_t r = 0; r < rows; ++r) {
+        const auto embedding = w.embedding.narrow(0, tokens[r], 1);
+        auto dst = input.narrow(0, r, 1);
+        if (w.position) ops::add_out(dst, embedding, w.position->narrow(0, pos + r, 1));
+        else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
+    }
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
         const auto& layer = w.layers[i];
         auto& cache = cache_[i];
-        w.normalize(normalized_, input_, layer.attention_norm);
-        matmul_packed_simd(normalized_, layer.query, projection_);
-        auto key_row = cache.keys.narrow(0, pos, 1);
-        auto value_row = cache.values.narrow(0, pos, 1);
-        matmul_packed_simd(normalized_, layer.key, key_row);
-        matmul_packed_simd(normalized_, layer.value, value_row);
-        ++projected_rows_;
+        w.normalize(normalized, input, layer.attention_norm);
+        matmul_packed_simd(normalized, layer.query, projection);
+        auto key_rows = cache.keys.narrow(0, pos, rows);
+        auto value_rows = cache.values.narrow(0, pos, rows);
+        matmul_packed_simd(normalized, layer.key, key_rows);
+        matmul_packed_simd(normalized, layer.value, value_rows);
+        projected_rows_ += rows;
         if (w.llama) {
-            // Rotate only the incoming key. Cached rows already encode their positions.
-            ops::rope_out(projection_, projection_, w.hidden_width() / d, pos, w.llama->rope_theta);
-            ops::rope_out(key_row, key_row, w.kv_width / d, pos, w.llama->rope_theta);
+            // Rotate only the incoming keys. Cached rows already encode their positions.
+            ops::rope_out(projection, projection, w.hidden_width() / d, pos, w.llama->rope_theta);
+            ops::rope_out(key_rows, key_rows, w.kv_width / d, pos, w.llama->rope_theta);
         }
 
-        // Each head normalizes over time independently. Flatten the output row
-        // before slicing so each destination has canonical contiguous strides.
-        auto mixed = normalized_.view({w.hidden_width()});
-        auto keys = cache.keys.narrow(0, 0, pos + 1);
-        auto values = cache.values.narrow(0, 0, pos + 1);
-        // One strided K/V view per group. Only Q and the output advance per head.
-        std::int64_t offset = 0;
-        for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
-            auto k = keys.narrow(1, kv, d);
-            k.transpose(0, 1);
-            auto v = values.narrow(1, kv, d);
-            for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
-                matmul_strided(projection_.narrow(1, offset, d), k, scores);
-                for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
-                ops::softmax_out(probabilities, scores);
-                auto out = mixed.narrow(0, offset, d).view({1, d});
-                matmul_strided(probabilities, v, out);
-            }
+        // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
+        for (std::int64_t r = 0; r < rows; ++r) {
+            auto mixed = normalized.narrow(0, r, 1).view({w.hidden_width()});
+            attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1);
         }
-        matmul_packed_simd(normalized_, layer.output, projection_);
-        ops::add_out(residual_, input_, projection_);
-        w.normalize(normalized_, residual_, layer.ffn_norm);
-        matmul_packed_simd(normalized_, layer.up, up_);
+        matmul_packed_simd(normalized, layer.output, projection);
+        ops::add_out(residual, input, projection);
+        w.normalize(normalized, residual, layer.ffn_norm);
+        matmul_packed_simd(normalized, layer.up, up);
         if (layer.gate) {
-            matmul_packed_simd(normalized_, *layer.gate, activated_);
-            ops::swiglu_out(activated_, activated_, up_);
+            matmul_packed_simd(normalized, *layer.gate, activated);
+            ops::swiglu_out(activated, activated, up);
         } else {
-            ops::relu_out(activated_, up_);
+            ops::relu_out(activated, up);
         }
-        matmul_packed_simd(activated_, layer.down, projection_);
-        ops::add_out(input_, residual_, projection_);
+        matmul_packed_simd(activated, layer.down, projection);
+        ops::add_out(input, residual, projection);
     }
-    w.normalize(normalized_, input_, w.norm);
 }
 
 Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
@@ -214,11 +232,17 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
         if (tokens[i] < 0 || tokens[i] >= weights_->embedding.shape()[0])
             throw std::invalid_argument("invalid decoder token");
 
-    for (std::size_t i = 0; i < count; ++i)
-        step(tokens[i], static_cast<std::int64_t>(length_ + i));
-
+    const auto limit = static_cast<std::size_t>(input_.shape()[0]);
+    std::size_t rows = 0;
+    for (std::size_t start = 0; start < count; start += rows) {
+        rows = std::min(limit, count - start);
+        forward_chunk(tokens + start, static_cast<std::int64_t>(length_ + start),
+                      static_cast<std::int64_t>(rows));
+    }
+    auto last = normalized_.narrow(0, 0, 1);
+    weights_->normalize(last, input_.narrow(0, static_cast<std::int64_t>(rows - 1), 1), weights_->norm);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
-    matmul_packed_simd(normalized_, weights_->head, row);
+    matmul_packed_simd(last, weights_->head, row);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)
         if (!std::isfinite(logits.at(i))) throw std::runtime_error("nonfinite decoder logits");

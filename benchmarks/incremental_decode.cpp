@@ -75,7 +75,8 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
     const auto kv_width = (h / config.heads) * config.kv_heads.value_or(config.heads);
     const auto kv = 2 * config.layers * (length + steps) * kv_width * sizeof(float);
     const auto scratch = count->bytes - kv;
-    if (scratch != (12 * h + 2 * (length + steps)) * sizeof(float))
+    const auto chunk = std::min<std::int64_t>(length + steps, cpu::DecoderPlan::default_chunk_size);
+    if (scratch != (12 * h * chunk + 2 * (length + steps)) * sizeof(float))
         throw std::runtime_error("unexpected workspace size");
     std::vector<std::int32_t> prompt(length);
     for (int i = 0; i < length; ++i) prompt[i] = i % 256;
