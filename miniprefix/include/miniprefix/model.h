@@ -1,26 +1,13 @@
 #pragma once
 #include "request.h"
 #include "kv_manager.h"
-#include "tinyinfer/core/tensor.h"
-#include <map>
+#include "tinyinfer/model/mpfx.h"
 #include <memory>
 #include <variant>
 
 namespace miniprefix {
-struct ModelConfig {
-    int layers=0, hidden=0, intermediate=0, heads=0, kv_heads=0, vocabulary=0, context=0, eos=0;
-    float rms_epsilon=0, rope_theta=0;
-    bool tied=true;
-    int head_dimension() const { return hidden / heads; }
-    int kv_width() const { return kv_heads * head_dimension(); }
-    void validate() const;
-};
-struct ModelWeights {
-    ModelConfig config;
-    std::map<std::string,tinyinfer::Tensor> tensors;
-    static std::shared_ptr<ModelWeights> load(const std::string& path);
-    const tinyinfer::Tensor& get(const std::string& name) const;
-};
+using tinyinfer::mpfx::ModelConfig;
+using tinyinfer::mpfx::ModelWeights;
 struct RunnerStats {
     std::size_t live_sequences=0, live_kv_bytes=0, peak_kv_bytes=0, forward_tokens=0;
     std::size_t device_weight_bytes=0, weight_uploaded_bytes=0, token_uploaded_bytes=0;

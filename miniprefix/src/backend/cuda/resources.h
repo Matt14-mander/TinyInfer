@@ -3,9 +3,10 @@
 #include <cublas_v2.h>
 #include <cstddef>
 
+namespace tinyinfer::mpfx { struct ModelConfig; }
 namespace miniprefix {
 struct RunnerStats;
-struct ModelConfig;
+using tinyinfer::mpfx::ModelConfig;
 namespace cuda_detail {
 void check(cudaError_t status,const char* what);
 void blas(cublasStatus_t status);

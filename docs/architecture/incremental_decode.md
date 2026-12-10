@@ -55,6 +55,30 @@ auto next = sequence.decode(0);
 
 测试以完整序列为参考，展开 KV 头并通过相对旋转 R(j−t) 计算位置 t 的 Query 与位置 j 的 Key 的点积。逐位置比较所有 prompt 切分的 logits，覆盖 MHA、GQA、MQA、非默认 theta 和 epsilon、失败后重试及 reset。
 
+## 加载 MPFX0001 权重
+
+TinyInfer 和 MiniPrefix 共用 `tinyinfer::mpfx::ModelWeights::load` 读取本地 FP32 文件。CPU 入口将已验证的权重移动到临时 Graph，按层映射投影和归一化参数，返回持有独立权重的计划。MPFX 投影已按 [输入, 输出] 排列。仅在 tied 模式下从 embedding 的转置视图打包 LM Head，该打包副本仍占用内存。
+
+```cpp
+#include "tinyinfer/backend/cpu/mpfx_decoder.h"
+
+auto model = tinyinfer::cpu::load_mpfx_decoder("model.mpf", 512);
+auto ctx = model.plan.create_context();
+auto logits = ctx.prefill({1, 123, 456});
+auto next = ctx.decode(198);
+```
+
+容量参数可省略，默认使用文件的上下文上限。显式容量须在 [1, model.config.context] 内，只限制计划的 KV 和工作区，返回的 config 保留文件元数据。调用方提供 token ID，并负责分词、采样和 EOS 判断。
+
+启用 TINYINFER_BUILD_EXAMPLES 后可用以下命令复现。示例从命令行读取 token ID，贪心生成最多 8 个 token，遇到 EOS 或上下文耗尽时停止。
+
+```sh
+cmake --build build-decode-native --target tinyinfer_mpfx_decode
+./build-decode-native/examples/tinyinfer_mpfx_decode build-miniprefix-models/smollm2-135m-instruct/model.mpf 1 123 456
+```
+
+本机 SmolLM2-135M-Instruct（revision 12fd25f77366fa6b3b4b768ec3050bf629380bac）的 30 层、49152 词表、8192 上下文模型输出 `198 198 712 216 33 30 6682 198`。该记录验证加载和生成链路，跨引擎完整 logits 对照另行进行。自动测试使用小型合成文件，无需下载模型。
+
 ## GQA 与紧凑 KV
 
 `DecoderConfig{8, 2, 2}` 指定 8 个 Query 头、2 层和 2 个 KV 头。省略第三项时 KV 头数等于 Query 头数（MHA），设为 1 时为 MQA。KV 头数必须为正且整除 Query 头数。权重必须匹配配置，不能仅修改头数来压缩已有 MHA 模型。

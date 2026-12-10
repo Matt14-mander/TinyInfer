@@ -4,6 +4,7 @@
 #include "tinyinfer/backend/cpu_backend.h"
 #include "tinyinfer/backend/cpu/execution_plan.h"
 #include "tinyinfer/backend/cpu/incremental_decode.h"
+#include "tinyinfer/backend/cpu/mpfx_decoder.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/operator_registry.h"
 #include "tinyinfer/core/dtype.h"
