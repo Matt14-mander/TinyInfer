@@ -38,6 +38,23 @@ auto next = ctx.decode(0); // length() == 4, projected_rows() == 8
 
 层号从 0 开始。层数和头数均须为正，所有层共享宽度 H、F。H 必须能被头数整除。每层按连续列切出宽度 D=H/heads 的头，以 1/√D 缩放点积，在当前可见前缀内独立执行 softmax。拼接各头后进行输出投影和残差相加，再执行预归一化 ReLU FFN 与残差相加。最后一层之后执行 final norm。
 
+## Llama 执行计划
+
+```cpp
+auto plan = tinyinfer::cpu::DecoderPlan::llama(
+    weights, tinyinfer::cpu::DecoderConfig{8, 2, 2},
+    tinyinfer::cpu::LlamaOptions{2048, 1e-5f, 10000.f});
+auto sequence = plan.create_context();
+auto first = sequence.prefill({1, 6, 3});
+auto next = sequence.decode(0);
+```
+
+这里的 weights 是提供 FP32 常量的 Graph。沿用上表的显式分层权重名和矩阵方向，省去 position 表，每层增加 layers.i.gate_weight [H,F]，要求显式提供 lm_head [H,V]。LlamaOptions 依次指定正整数容量 C、有限正数 RMS epsilon 和大于 1 的有限 RoPE theta。每头宽度 D 必须为偶数。此入口不负责解析外部模型文件。
+
+输入直接取 token 的 embedding。每层在注意力和 FFN 前使用 RMSNorm。Q 和新 K 按逻辑位置进行前后半区配对旋转，V 保持原值，历史 K 不重复旋转。FFN 使用 SiLU(gate) × up 后接 down 投影，复用原激活缓冲区。最后使用 RMSNorm 和 lm_head 输出 logits。工作区和 KV 大小与相同维度的普通配置一致。
+
+测试以完整序列为参考，展开 KV 头并通过相对旋转 R(j−t) 计算位置 t 的 Query 与位置 j 的 Key 的点积。逐位置比较所有 prompt 切分的 logits，覆盖 MHA、GQA、MQA、非默认 theta 和 epsilon、失败后重试及 reset。
+
 ## GQA 与紧凑 KV
 
 `DecoderConfig{8, 2, 2}` 指定 8 个 Query 头、2 层和 2 个 KV 头。省略第三项时 KV 头数等于 Query 头数（MHA），设为 1 时为 MQA。KV 头数必须为正且整除 Query 头数。权重必须匹配配置，不能仅修改头数来压缩已有 MHA 模型。
@@ -74,7 +91,7 @@ FP32 KV 合计占用 8 × layers × C × K 字节。运行 `tinyinfer_incrementa
 
 ## 执行与提交
 
-- 每层缓存已做 key/value 投影的向量。单头模型的 K、V 各为 [C, H]。调用入口只允许读取已提交区间 [0, L)。位置嵌入使用绝对位置，重置后从第 0 行重新开始。
+- 每层缓存已做 key/value 投影的向量。单头模型的 K、V 各为 [C, H]。调用入口只允许读取已提交区间 [0, L)。普通入口按位置查表，Llama 入口使用 RoPE，重置后均从逻辑位置 0 重新开始。
 - 一次输入 T 个 token 时，先检查 ID 和 T ≤ C − L，再在 [L, L+T) 暂存本次各层 K/V。第 j 个新 query 仅能看到位置 0 至 L+j（含自身）。未填充容量和较晚的新 token 均不参与 softmax 归一化。
 - 所有层和最终输出成功、返回值所需内存就绪后，一次提交 L+T。参数错误、容量不足、分配或计算失败均不交付 logits，L 及旧前缀内容保持原值。暂存尾部允许留有数据，重试必须覆盖本次将读到的尾部。prefill 失败后仍为空状态，可重新提交整个 prompt。
 - 首版按单序列、同步 CPU 执行设计。执行计划之间的权重替换需要新建上下文。跨请求缓存共享、分页、调度和采样位于本接口之外。

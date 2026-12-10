@@ -16,16 +16,24 @@ struct DecoderConfig {
     std::optional<std::int64_t> kv_heads = std::nullopt;
 };
 
-// Pre-norm ReLU decoder with learned absolute positions.
-// Infers vocabulary, hidden/FFN widths and capacity from named FP32 weights.
+struct LlamaOptions {
+    std::int64_t capacity = 0;
+    float rms_epsilon = 1e-5f;
+    float rope_theta = 10000.f;
+};
+
+// Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.
 class DecoderPlan {
 public:
     // Original single-block checkpoint with unprefixed weights and shared norm.
     explicit DecoderPlan(const Graph& weights);
     // Explicit checkpoints use layers.<index>.* weights and final_norm_scale.
     DecoderPlan(const Graph& weights, DecoderConfig config);
+    // Same layer names, plus gate_weight and no learned position table.
+    static DecoderPlan llama(const Graph& weights, DecoderConfig config, LlamaOptions options);
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator()) const;
 private:
+    explicit DecoderPlan(std::shared_ptr<const DecoderWeights> weights);
     std::shared_ptr<const DecoderWeights> weights_;
 };
 

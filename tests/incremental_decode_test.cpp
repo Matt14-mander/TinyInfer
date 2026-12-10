@@ -175,7 +175,7 @@ void check_model(const char* name) {
 }
 // Independent full-sequence reference: materialize the causal matrix per head
 // and finish every position of a layer before advancing to the next layer.
-void stacked(cpu::DecoderConfig config, int h = 6) {
+void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     constexpr int f = 11, v = 7, c = 5;
     const auto d = h / config.heads;
     const auto kv_heads = config.kv_heads.value_or(config.heads);
@@ -191,7 +191,7 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
         weights.emplace(name, std::move(t));
     };
     add("embedding", {v, h});
-    add("position", {c, h});
+    if (!llama) add("position", {c, h});
     add("final_norm_scale", {h});
     add("lm_head", {h, v});
     for (int i = 0; i < config.layers; ++i) {
@@ -200,6 +200,7 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
         add(p + "ffn_norm_scale", {h});
         for (auto name : {"query", "out"}) add(p + name + "_weight", {h, h});
         for (auto name : {"key", "value"}) add(p + name + "_weight", {h, kv_width});
+        if (llama) add(p + "gate_weight", {h, f});
         add(p + "up_weight", {h, f});
         add(p + "down_weight", {f, h});
     }
@@ -207,7 +208,21 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
     const Tokens ids{1, 6, 3, 0, 2};
     Tensor tokens({c, v});
     for (int t = 0; t < c; ++t) tokens.at({t, ids[t]}) = 1;
-    auto x = ops::add(ops::matmul(tokens, weights.at("embedding")), weights.at("position"));
+    auto x = ops::matmul(tokens, weights.at("embedding"));
+    if (!llama) x = ops::add(x, weights.at("position"));
+    const cpu::LlamaOptions options{c, 0.002f, 100.f};
+    auto normalize = [&](const Tensor& input, const Tensor& scale) {
+        if (!llama) return ops::layer_norm(input, scale);
+        Tensor result({c, h});
+        for (int t = 0; t < c; ++t) {
+            double sum = 0;
+            for (int a = 0; a < h; ++a) sum += std::pow(input.at({t, a}), 2);
+            for (int a = 0; a < h; ++a)
+                result.at({t, a}) = static_cast<float>(input.at({t, a}) * scale.at(a) /
+                                                       std::sqrt(sum / h + options.rms_epsilon));
+        }
+        return result;
+    };
     // Only the oracle materializes repeated heads, using full-sequence projections.
     auto expand = [&](const Tensor& compact) {
         Tensor result({c, h});
@@ -220,7 +235,7 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
     };
     for (int i = 0; i < config.layers; ++i) {
         const auto p = "layers." + std::to_string(i) + ".";
-        auto norm = ops::layer_norm(x, weights.at(p + "attention_norm_scale"));
+        auto norm = normalize(x, weights.at(p + "attention_norm_scale"));
         auto q = ops::matmul(norm, weights.at(p + "query_weight"));
         auto k = expand(ops::matmul(norm, weights.at(p + "key_weight")));
         auto value = expand(ops::matmul(norm, weights.at(p + "value_weight")));
@@ -230,8 +245,20 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
             for (int t = 0; t < c; ++t) {
                 for (int j = 0; j < c; ++j) {
                     float dot = 0;
-                    for (auto a = head*d; a < (head+1)*d; ++a)
-                        dot += q.at({t, a}) * k.at({j, a});
+                    if (llama) {
+                        // Relative rotation R(j-t) on K, independent of the cached absolute rotations.
+                        for (auto a = 0; a < d/2; ++a) {
+                            const auto lo = head*d + a, hi = lo + d/2;
+                            const double angle = (j-t) / std::pow(options.rope_theta, 2.0*a/d);
+                            const double cs = std::cos(angle), sn = std::sin(angle);
+                            const double u = k.at({j, lo}), vj = k.at({j, hi});
+                            dot += static_cast<float>(q.at({t, lo}) * (u*cs - vj*sn) +
+                                                      q.at({t, hi}) * (u*sn + vj*cs));
+                        }
+                    } else {
+                        for (auto a = head*d; a < (head+1)*d; ++a)
+                            dot += q.at({t, a}) * k.at({j, a});
+                    }
                     scores.at({t, j}) = j > t ? -1e9f : dot / std::sqrt(float(d));
                 }
             }
@@ -242,12 +269,31 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
                         mixed.at({t, a}) += probs.at({t, j}) * value.at({j, a});
         }
         auto residual = ops::add(x, ops::matmul(mixed, weights.at(p + "out_weight")));
-        auto ff = ops::layer_norm(residual, weights.at(p + "ffn_norm_scale"));
-        auto up = ops::relu(ops::matmul(ff, weights.at(p + "up_weight")));
+        auto ff = normalize(residual, weights.at(p + "ffn_norm_scale"));
+        auto up = ops::matmul(ff, weights.at(p + "up_weight"));
+        if (llama) {
+            const auto gate = ops::matmul(ff, weights.at(p + "gate_weight"));
+            for (std::size_t j = 0; j < up.numel(); ++j) {
+                const double g = gate.at(j);
+                up.at(j) *= static_cast<float>(g / (1 + std::exp(-g)));
+            }
+        } else {
+            up = ops::relu(up);
+        }
         x = ops::add(residual, ops::matmul(up, weights.at(p + "down_weight")));
     }
-    auto full = ops::matmul(ops::layer_norm(x, weights.at("final_norm_scale")), weights.at("lm_head"));
-    cpu::DecoderPlan plan(graph, config);
+    auto full = ops::matmul(normalize(x, weights.at("final_norm_scale")), weights.at("lm_head"));
+    auto make_plan = [&](cpu::DecoderConfig cfg) {
+        return llama ? cpu::DecoderPlan::llama(graph, cfg, options) : cpu::DecoderPlan(graph, cfg);
+    };
+    auto plan = make_plan(config);
+    if (llama) {
+        for (auto bad : {cpu::LlamaOptions{0}, {c, 0.f}, {c, 1e-5f, 1.f}})
+            rejects<std::invalid_argument>([&]{ cpu::DecoderPlan::llama(graph, config, bad); });
+        rejects<std::invalid_argument>([&]{ make_plan({h, config.layers}); });
+    } else if (d % 2 == 0) {
+        rejects<std::invalid_argument>([&]{ cpu::DecoderPlan::llama(graph, config, options); });
+    }
     splits(plan, ids, full, config.layers);
     auto alloc = std::make_shared<FailNextAllocation>();
     auto ctx = plan.create_context(alloc);
@@ -274,18 +320,21 @@ void stacked(cpu::DecoderConfig config, int h = 6) {
     if (config.heads > 1) {
         const auto wrong_width = kv_heads == 1 ? config.heads : 1;
         rejects<std::invalid_argument>([&]{
-            cpu::DecoderPlan invalid(graph, {config.heads, config.layers, wrong_width});
+            make_plan({config.heads, config.layers, wrong_width});
         });
     }
     for (auto bad : {cpu::DecoderConfig{0, 1}, {h + 1, 1}, {1, 0},
                      {config.heads, config.layers + 1, kv_heads},
                      {config.heads, config.layers, 0}, {config.heads, config.layers, -1},
                      {config.heads, config.layers, config.heads + 1}})
-        rejects<std::invalid_argument>([&]{ cpu::DecoderPlan invalid(graph, bad); });
+        rejects<std::invalid_argument>([&]{ make_plan(bad); });
 }
 }  // namespace
 
 int main() {
+    stacked({4, 2, 2}, 16, true);
+    stacked({4, 3, 1}, 8, true);
+    stacked({2, 1}, 12, true);
     stacked({2, 1});
     stacked({1, 3});
     stacked({3, 2});
