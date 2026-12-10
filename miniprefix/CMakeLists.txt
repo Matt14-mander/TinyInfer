@@ -41,6 +41,11 @@ if(TINYINFER_ENABLE_CUDA)
 endif()
 
 # Explicit native stress/profiling entry point; no model download or CTest dependency.
+if(TINYINFER_BUILD_BENCHMARKS)
+    add_executable(tinyinfer_mpfx_compare benchmarks/mpfx_compare.cpp)
+    target_link_libraries(tinyinfer_mpfx_compare PRIVATE MiniPrefix::engine)
+endif()
+
 add_executable(miniprefix_stress benchmarks/stress.cpp)
 target_link_libraries(miniprefix_stress PRIVATE MiniPrefix::engine)
 if(TINYINFER_ENABLE_CUDA)

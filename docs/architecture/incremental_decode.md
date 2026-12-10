@@ -77,7 +77,7 @@ cmake --build build-decode-native --target tinyinfer_mpfx_decode
 ./build-decode-native/examples/tinyinfer_mpfx_decode build-miniprefix-models/smollm2-135m-instruct/model.mpf 1 123 456
 ```
 
-本机 SmolLM2-135M-Instruct（revision 12fd25f77366fa6b3b4b768ec3050bf629380bac）的 30 层、49152 词表、8192 上下文模型输出 `198 198 712 216 33 30 6682 198`。该记录验证加载和生成链路，跨引擎完整 logits 对照另行进行。自动测试使用小型合成文件，无需下载模型。
+本机 SmolLM2-135M-Instruct（revision 12fd25f77366fa6b3b4b768ec3050bf629380bac）的 30 层、49152 词表、8192 上下文模型输出 `198 198 712 216 33 30 6682 198`。该记录验证加载和生成链路，完整 logits 对照见[双引擎 CPU 基线](../benchmarks/mpfx-cpu/README.md)。自动测试使用小型合成文件，无需下载模型。
 
 ## GQA 与紧凑 KV
 
@@ -129,4 +129,4 @@ FP32 KV 合计占用 8 × layers × C × K 字节。运行 `tinyinfer_incrementa
 3. 覆盖空 prompt、空状态 decode、重复 prefill、非法 ID、刚好满容量和超容量。验证失败后长度不动，再以有效输入重试，输出与干净上下文一致。
 4. 在写入暂存 K/V 后、提交前注入失败，对 prefill 和 decode 分别验证回滚。reset 后用不同 prompt 填入先前的位置，逐行对照参考，检查旧尾部没有参与 attention。
 
-未来与 MiniPrefix 做数值对照时，双方需使用相同权重、位置编码、归一化和 attention 语义。当前通用图的正确性参照为 ONNX ReferenceEvaluator。
+Llama 与 MiniPrefix 的对照使用相同权重、位置编码、归一化和 attention 语义。当前通用图的正确性参照为 ONNX ReferenceEvaluator。
