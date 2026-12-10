@@ -306,18 +306,30 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     const auto initial_calls = alloc->calls;
     auto other = plan.create_context();
     other.prefill({4, 5});
+    cpu::DecodeProfile profile;
+    profile.chunks = 99;
     alloc->armed = true;
-    rejects<std::bad_alloc>([&]{ ctx.prefill({4, 5, 6}); });
+    rejects<std::bad_alloc>([&]{ ctx.prefill({4, 5, 6}, &profile); });
+    require(profile.chunks == 99, "failed prefill published a partial profile");
     require(ctx.length() == 0 && ctx.projected_rows() == 3 * static_cast<std::size_t>(config.layers),
             "failed multi-chunk prefill did not stage all rows atomically");
     auto first = ctx.prefill({ids[0]});
     alloc->armed = true;
-    rejects<std::bad_alloc>([&]{ ctx.decode(0); });
+    rejects<std::bad_alloc>([&]{ ctx.decode(0, &profile); });
+    require(profile.chunks == 99, "failed decode published a partial profile");
     require(ctx.length() == 1, "failed stacked decode committed");
     other.decode(1);
-    for (int t = 1; t < c; ++t) check_row(ctx.decode(ids[t]), full, t);
+    for (int t = 1; t < c; ++t) {
+        check_row(ctx.decode(ids[t], &profile), full, t);
+        require(profile.chunks == 1 && profile.layer_batches == static_cast<std::size_t>(config.layers),
+                "decode profile must be per call");
+    }
     ctx.reset();
-    check_row(ctx.prefill(ids), full, c - 1);
+    check_row(ctx.prefill(ids, &profile), full, c - 1);
+    require(profile.chunks == 3 && profile.layer_batches == 3 * static_cast<std::size_t>(config.layers),
+            "missing tail chunk in profile");
+    require(profile.softmax_ns <= profile.attention_ns, "softmax outside attention");
+    if (!llama) require(profile.rope_ns == 0, "unexpected RoPE measurement");
     check_row(first, full, 0);
     require(alloc->calls == initial_calls + c + 1, "unexpected per-token allocations");
     require(alloc->live == scratch + kv + v * sizeof(float), "unexpected retained storage");

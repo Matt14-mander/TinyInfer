@@ -8,9 +8,27 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 namespace tinyinfer::cpu {
 namespace {
+// Consecutive boundaries avoid two clock reads per stage. No clock reads when disabled.
+class StageTimer {
+    using Clock = std::chrono::steady_clock;
+    DecodeProfile* profile_;
+    Clock::time_point last_;
+public:
+    explicit StageTimer(DecodeProfile* profile) : profile_(profile) {
+        if (profile_) last_ = Clock::now();
+    }
+    void finish(std::uint64_t DecodeProfile::* field) {
+        if (!profile_) return;
+        const auto now = Clock::now();
+        profile_->*field += std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count();
+        last_ = now;
+    }
+};
+
 // Unconstrained dimensions are inferred from the first weight that defines them.
 constexpr std::int64_t inferred = -1;
 
@@ -139,18 +157,18 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
     }
 }
 
-Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens) {
+Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {
     if (length_) throw std::logic_error("prefill requires an empty context");
-    return append(tokens.data(), tokens.size());
+    return append(tokens.data(), tokens.size(), profile);
 }
 
-Tensor DecodeContext::decode(std::int32_t token) {
+Tensor DecodeContext::decode(std::int32_t token, DecodeProfile* profile) {
     if (!length_) throw std::logic_error("decode requires a committed prefix");
-    return append(&token, 1);
+    return append(&token, 1, profile);
 }
 
 void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixed,
-                           std::int64_t visible) {
+                           std::int64_t visible, DecodeProfile* profile) {
     const auto& w = *weights_;
     const auto d = w.head_width;
     auto scores = scores_.narrow(0, 0, visible).view({1, visible});
@@ -166,14 +184,22 @@ void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixe
         for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
             matmul_strided(query.narrow(1, offset, d), k, scores);
             for (std::size_t j = 0; j < scores.numel(); ++j) scores.at(j) *= w.attention_scale;
+            StageTimer softmax(profile);
             ops::softmax_out(probabilities, scores);
+            softmax.finish(&DecodeProfile::softmax_ns);
             auto out = mixed.narrow(0, offset, d).view({1, d});
             matmul_strided(probabilities, v, out);
         }
     }
 }
 
-void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows) {
+void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
+                                  DecodeProfile* profile) {
+    StageTimer timer(profile);
+    if (profile) {
+        ++profile->chunks;
+        profile->layer_batches += weights_->layers.size();
+    }
     const auto& w = *weights_;
     const auto d = w.head_width;
     auto input = input_.narrow(0, 0, rows);
@@ -188,43 +214,55 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         if (w.position) ops::add_out(dst, embedding, w.position->narrow(0, pos + r, 1));
         else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
     }
+    timer.finish(&DecodeProfile::embedding_ns);
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
         const auto& layer = w.layers[i];
         auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
+        timer.finish(&DecodeProfile::norm_ns);
         matmul_packed_simd(normalized, layer.query, projection);
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
         matmul_packed_simd(normalized, layer.key, key_rows);
         matmul_packed_simd(normalized, layer.value, value_rows);
         projected_rows_ += rows;
+        timer.finish(&DecodeProfile::qkv_ns);
         if (w.llama) {
             // Rotate only the incoming keys. Cached rows already encode their positions.
             ops::rope_out(projection, projection, w.hidden_width() / d, pos, w.llama->rope_theta);
             ops::rope_out(key_rows, key_rows, w.kv_width / d, pos, w.llama->rope_theta);
+            timer.finish(&DecodeProfile::rope_ns);
         }
 
         // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
         for (std::int64_t r = 0; r < rows; ++r) {
             auto mixed = normalized.narrow(0, r, 1).view({w.hidden_width()});
-            attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1);
+            attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1, profile);
         }
+        timer.finish(&DecodeProfile::attention_ns);
         matmul_packed_simd(normalized, layer.output, projection);
+        timer.finish(&DecodeProfile::output_ns);
         ops::add_out(residual, input, projection);
+        timer.finish(&DecodeProfile::residual_ns);
         w.normalize(normalized, residual, layer.ffn_norm);
+        timer.finish(&DecodeProfile::norm_ns);
         matmul_packed_simd(normalized, layer.up, up);
+        if (layer.gate) matmul_packed_simd(normalized, *layer.gate, activated);
+        timer.finish(&DecodeProfile::up_gate_ns);
         if (layer.gate) {
-            matmul_packed_simd(normalized, *layer.gate, activated);
             ops::swiglu_out(activated, activated, up);
         } else {
             ops::relu_out(activated, up);
         }
+        timer.finish(&DecodeProfile::activation_ns);
         matmul_packed_simd(activated, layer.down, projection);
+        timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
+        timer.finish(&DecodeProfile::residual_ns);
     }
 }
 
-Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
+Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, DecodeProfile* profile) {
     if (!count) throw std::invalid_argument("empty decoder input");
     if (count > static_cast<std::size_t>(weights_->capacity) - length_)
         throw std::length_error("decoder context capacity exceeded");
@@ -232,20 +270,28 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count) {
         if (tokens[i] < 0 || tokens[i] >= weights_->embedding.shape()[0])
             throw std::invalid_argument("invalid decoder token");
 
+    DecodeProfile measured;
+    auto* active = profile ? &measured : nullptr;
     const auto limit = static_cast<std::size_t>(input_.shape()[0]);
     std::size_t rows = 0;
     for (std::size_t start = 0; start < count; start += rows) {
         rows = std::min(limit, count - start);
         forward_chunk(tokens + start, static_cast<std::int64_t>(length_ + start),
-                      static_cast<std::int64_t>(rows));
+                      static_cast<std::int64_t>(rows), active);
     }
+    StageTimer timer(active);
     auto last = normalized_.narrow(0, 0, 1);
     weights_->normalize(last, input_.narrow(0, static_cast<std::int64_t>(rows - 1), 1), weights_->norm);
+    timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
+    timer.finish(&DecodeProfile::logits_alloc_ns);
     matmul_packed_simd(last, weights_->head, row);
+    timer.finish(&DecodeProfile::head_ns);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)
         if (!std::isfinite(logits.at(i))) throw std::runtime_error("nonfinite decoder logits");
+    timer.finish(&DecodeProfile::validate_ns);
+    if (profile) *profile = measured;
     length_ += count;  // All throwing work precedes publication.
     return logits;
 }

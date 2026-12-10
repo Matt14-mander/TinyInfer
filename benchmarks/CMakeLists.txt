@@ -52,6 +52,9 @@ if(TINYINFER_ENABLE_CUDA AND WIN32)
         TINYINFER_NATIVE_ARCH=$<BOOL:${TINYINFER_ENABLE_NATIVE_ARCH}>)
 endif()
 
+add_executable(tinyinfer_mpfx_profile mpfx_profile.cpp)
+target_link_libraries(tinyinfer_mpfx_profile PRIVATE TinyInfer::tinyinfer)
+
 add_executable(tinyinfer_incremental_bench incremental_decode.cpp)
 target_link_libraries(tinyinfer_incremental_bench PRIVATE TinyInfer::tinyinfer)
 
