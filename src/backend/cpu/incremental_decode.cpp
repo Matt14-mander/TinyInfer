@@ -229,7 +229,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     }
     timer.finish(&DecodeProfile::embedding_ns);
     auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (rows == 1 && use_gemv_ && weights.layout() == WeightLayout::Panel64)
+        if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());

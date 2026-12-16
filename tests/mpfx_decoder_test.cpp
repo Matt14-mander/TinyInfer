@@ -73,6 +73,17 @@ int main() try {
         auto ctx = model.plan.create_context();
         check(ctx.prefill({0}), tied ? std::vector<float>{1, 0, 3} : std::vector<float>{5, 6, 7});
         check(ctx.decode(1), tied ? std::vector<float>{0, 2, 8} : std::vector<float>{16, 18, 20});
+        auto int8 = load_mpfx_decoder(path, 2, tinyinfer::cpu::WeightLayout::Int8Panel64);
+        auto quant = int8.plan.create_context();
+        const auto pref = quant.prefill({0});
+        const auto dec = quant.decode(1);
+        const std::vector<float> expected = tied ? std::vector<float>{1, 0, 3, 0, 2, 8}
+                                                 : std::vector<float>{5, 6, 7, 16, 18, 20};
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (!(std::abs(pref.at(i) - expected[i]) < 0.05f &&
+                  std::abs(dec.at(i) - expected[i + 3]) < 0.05f))
+                throw std::runtime_error("INT8 MPFX logits outside quantization tolerance");
+        }
         rejects<std::length_error>([&]{ ctx.decode(1); });
     }
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 0); });

@@ -1,6 +1,8 @@
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -50,6 +52,45 @@ void check(const Result& a, const Result& b) {
     }
 }
 
+void report_errors(const DecoderPlan& fp, const DecoderPlan& quant, int vocab, bool greedy) {
+    auto a = fp.create_context();
+    auto b = quant.create_context();
+    std::cout << "prompt,step,vocab,mae,rmse,max_abs,relative_l2,cosine,fp_top1,int8_top1\n";
+    for (int length : {1, 4, 15, 32, 33}) {
+        a.reset();
+        b.reset();
+        std::vector<std::int32_t> ids;
+        for (int i = 0; i < length; ++i)
+            ids.push_back((1 + 123*i + 17*i*i + (length == 32 ? 0 : length*73)) % vocab);
+        int next = 0;
+        for (int step = 0; step <= 8; ++step) {
+            const auto token = greedy ? next : ids[(step + length - 1) % length];
+            const auto x = step ? a.decode(token) : a.prefill(ids);
+            const auto y = step ? b.decode(token) : b.prefill(ids);
+            if (x.shape() != y.shape() || x.numel() != static_cast<std::size_t>(vocab))
+                throw std::runtime_error("logit shape mismatch");
+            double abs_sum = 0, sq = 0, peak = 0, xx = 0, yy = 0, xy = 0;
+            int top_x = 0, top_y = 0;
+            for (int i = 0; i < vocab; ++i) {
+                const double u = x.data<float>()[i], v = y.data<float>()[i];
+                if (!std::isfinite(u) || !std::isfinite(v)) throw std::runtime_error("nonfinite logits");
+                const double d = std::abs(u-v);
+                abs_sum += d;
+                sq += d*d;
+                peak = std::max(peak, d);
+                xx += u*u; yy += v*v; xy += u*v;
+                if (u > x.data<float>()[top_x]) top_x = i;
+                if (v > y.data<float>()[top_y]) top_y = i;
+            }
+            if (!xx || !yy) throw std::runtime_error("zero logit norm");
+            next = top_x;
+            std::cout << length << ',' << step << ',' << vocab << ',' << abs_sum/vocab << ','
+                      << std::sqrt(sq/vocab) << ',' << peak << ',' << std::sqrt(sq/xx) << ','
+                      << xy/std::sqrt(xx*yy) << ',' << top_x << ',' << top_y << '\n';
+        }
+    }
+}
+
 void pack_only(const std::string& path) {
     const auto source = mpfx::ModelWeights::load(path);
     const auto& c = source->config;
@@ -89,25 +130,42 @@ int main(int argc, char** argv) try {
         pack_only(argv[1]);
         return 0;
     }
-    const bool reverse = argc == 3 && std::string_view(argv[2]) == "--reverse";
-    if (argc != 2 && !reverse)
-        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only]");
+    const auto flag = argc == 3 ? std::string_view(argv[2]) : std::string_view{};
+    const bool reverse = flag == "--reverse" || flag == "--int8-reverse";
+    const bool greedy = flag == "--int8-greedy";
+    const bool errors = greedy || flag == "--int8-errors";
+    const bool quant = errors || flag == "--int8" || flag == "--int8-reverse";
+    if (argc != 2 && !reverse && !quant)
+        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy]");
+    const WeightLayout layouts[] = {quant ? WeightLayout::Panel64 : WeightLayout::RowMajor,
+                                    quant ? WeightLayout::Int8Panel64 : WeightLayout::Panel64};
     std::optional<MpfxDecoder> models[2];
     double load_ms[2]{};
     for (int slot : {0, 1}) {
         const int id = slot ^ reverse;
         const auto start = Clock::now();
-        models[id].emplace(load_mpfx_decoder(argv[1], 40, id ? WeightLayout::Panel64 : WeightLayout::RowMajor));
+        models[id].emplace(load_mpfx_decoder(argv[1], errors ? 41 : 40, layouts[id]));
         load_ms[id] = elapsed(start);
     }
-    const auto bytes = models[0]->plan.packed_weight_bytes();
-    if (bytes != models[1]->plan.packed_weight_bytes()) throw std::runtime_error("packed size mismatch");
+    if (!quant && models[0]->plan.packed_weight_bytes() != models[1]->plan.packed_weight_bytes())
+        throw std::runtime_error("packed size mismatch");
     const auto& config = models[0]->config;
+    if (errors) {
+        // MPFX retains one input embedding, two norms per layer, and the final norm.
+        const auto unquantized = sizeof(float) * config.hidden *
+                                 (std::size_t(config.vocabulary) + 2 * config.layers + 1);
+        std::cerr << "layers=" << config.layers << " embedding_and_norm_bytes=" << unquantized
+                  << " fp_weight_bytes=" << unquantized + models[0]->plan.packed_weight_bytes()
+                  << " int8_weight_bytes=" << unquantized + models[1]->plan.packed_weight_bytes() << '\n';
+        report_errors(models[0]->plan, models[1]->plan, config.vocabulary, greedy);
+        return 0;
+    }
     std::vector<std::int32_t> ids;
     for (int i = 0; i < 32; ++i) ids.push_back((1 + 123*i + 17*i*i) % config.vocabulary);
     auto baseline = models[0]->plan.create_context();
     auto panels = models[1]->plan.create_context();
     const auto serial = measure(baseline, ids);
+    const auto candidate = quant ? measure(panels, ids) : serial;
     std::cout << "threads,trial,layout,load_ms,packed_bytes,prefill_ms,decode_ms,qkvo_ms,ffn_ms,head_ms,effective_GB_s\n";
     for (int threads : {1, 16}) {
         std::shared_ptr<ThreadPool> pool;
@@ -118,10 +176,12 @@ int main(int argc, char** argv) try {
             for (int slot : {0, 1}) {
                 const int id = slot ^ ((trial + 2) % 2) ^ reverse;
                 const auto r = measure(id ? panels : baseline, ids);
-                check(serial, r);
+                check(id ? candidate : serial, r);
                 if (trial < 0) continue;
                 const auto projection_ms = r.attention_proj + r.ffn + r.head;
-                std::cout << threads << ',' << trial << ',' << (id ? "panel64" : "row") << ','
+                const auto bytes = models[id]->plan.packed_weight_bytes();
+                const char* label = quant ? (id ? "int8" : "panel64") : (id ? "panel64" : "row");
+                std::cout << threads << ',' << trial << ',' << label << ','
                           << load_ms[id] << ',' << bytes << ',' << r.prefill << ',' << r.decode << ','
                           << r.attention_proj << ',' << r.ffn << ',' << r.head << ','
                           << bytes / (projection_ms * 1e6) << '\n';

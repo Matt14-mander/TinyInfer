@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "tinyinfer/core/tensor.h"
@@ -15,9 +16,9 @@ struct MatMulBlockSize {
     std::size_t inner{32};
 };
 
-// Panel64 stores [N/64,K,64] without padding. Unsupported widths retain
-// [K,N]. data() exposes the actual physical layout reported by layout().
-enum class WeightLayout { RowMajor, Panel64 };
+// FP32 Panel64 falls back to [K,N] for unsupported widths. Int8Panel64
+// stores compact panels with an unpadded final panel and FP32 group scales.
+enum class WeightLayout { RowMajor, Panel64, Int8Panel64 };
 
 class PackedMatMulRhs {
 public:
@@ -27,20 +28,33 @@ public:
     std::size_t inner() const noexcept { return inner_; }
     std::size_t columns() const noexcept { return columns_; }
     WeightLayout layout() const noexcept { return layout_; }
-    std::size_t row_stride() const noexcept { return layout_ == WeightLayout::Panel64 ? 64 : columns_; }
+    static constexpr std::size_t quant_group = 128;
+    const std::int8_t* int8_data() const noexcept { return quantized_.data(); }
+    // [ceil(K/quant_group), N], one symmetric scale per output column.
+    const float* scales() const noexcept { return scales_.data(); }
+    // FP32 accessors are unavailable for quantized weights.
+    std::size_t row_stride() const noexcept {
+        if (layout_ == WeightLayout::Int8Panel64) return 0;
+        return layout_ == WeightLayout::Panel64 ? 64 : columns_;
+    }
     // Start of a column at k=0. Successive K values are row_stride() apart.
     const float* column_data(std::size_t col) const noexcept {
+        if (data_.empty()) return nullptr;
         if (layout_ == WeightLayout::RowMajor) return data() + col;
         return data() + (col / 64) * inner_ * 64 + col % 64;
     }
-    const float* data() const noexcept { return data_.data(); }
-    std::size_t size_bytes() const noexcept { return data_.size() * sizeof(float); }
+    const float* data() const noexcept { return data_.empty() ? nullptr : data_.data(); }
+    std::size_t size_bytes() const noexcept {
+        return (data_.size() + scales_.size()) * sizeof(float) + quantized_.size();
+    }
 
 private:
     std::size_t inner_{0};
     std::size_t columns_{0};
     WeightLayout layout_{WeightLayout::RowMajor};
     std::vector<float> data_;
+    std::vector<std::int8_t> quantized_;
+    std::vector<float> scales_;
 };
 
 // Clear correctness oracle. It deliberately uses Tensor's indexed API.

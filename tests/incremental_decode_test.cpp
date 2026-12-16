@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -646,7 +647,77 @@ void panel_weights() {
     require(y.at(127) == 0, "empty panel projection");
 }
 
+void int8_weights() {
+    using cpu::PackedMatMulRhs;
+    constexpr auto layout = cpu::WeightLayout::Int8Panel64;
+    cpu::ThreadPool pool(5, cpu::ThreadPolicy::Hybrid);
+    Tensor special({5, 1});
+    special.at(0) = 127.f;
+    special.at(1) = -127.f;
+    special.at(2) = 0.5f;
+    special.at(3) = -0.5f;
+    special.at(4) = 0.f;
+    PackedMatMulRhs rounded(special, false, layout);
+    const auto* q = rounded.int8_data();
+    require(q[0] == 127 && q[1] == -127 && q[2] == 1 && q[3] == -1 && q[4] == 0,
+            "INT8 rounding or signed range");
+    for (float invalid : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        special.at(0) = invalid;
+        rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(special, false, layout); });
+    }
+    for (int n : {1, 63, 64, 80, 129, 576}) {
+        constexpr int k = 259;
+        Tensor storage({n, 2*k}), dequant({k, n});
+        for (int c = 0; c < n; ++c)
+            for (int r = 0; r < k; ++r)
+                storage.data<float>()[c*2*k + 2*r] = c == 0 ? 0.f :
+                    ((r*29 + c*17) % 71 - 35) * (1 + r/128) / 73.f;
+        auto w = storage.slice(1, 0, 2*k, 2);
+        PackedMatMulRhs packed(w, true, layout);
+        require(packed.size_bytes() == n * (k + 3*sizeof(float)) && !packed.data() &&
+                !packed.column_data(0), "INT8 retained FP32 payload or padding");
+        // Build an independent dense oracle from the original, transposed source.
+        for (int c = 0; c < n; ++c) {
+            for (int start = 0; start < k; start += 128) {
+                const int end = std::min(start + 128, k);
+                float peak = 0;
+                for (int i = start; i < end; ++i)
+                    peak = std::max(peak, std::abs(storage.data<float>()[c*2*k + 2*i]));
+                const float scale = peak ? peak / 127.f : 1.f;
+                require(packed.scales()[start/128*n+c] == scale, "INT8 group scale");
+                for (int i = start; i < end; ++i)
+                    dequant.data<float>()[i*n+c] = std::round(storage.data<float>()[c*2*k + 2*i] / scale) * scale;
+            }
+        }
+        for (int m : {1, 3, 17}) {
+            Tensor input({m, 2*k}), ref({m, n}), buffer({m+2, n});
+            auto y = buffer.narrow(0, 1, m);
+            buffer.at(n-1) = buffer.at((m+1)*n) = 42.f;
+            for (std::size_t i = 0; i < input.numel(); ++i)
+                input.data<float>()[i] = (int(i % 19) - 9) / 16.f;
+            for (int step : {1, 2}) {
+                auto x = input.slice(1, 0, k*step, step);
+                cpu::matmul_strided(x, dequant, ref);
+                if (m == 1) cpu::gemv_packed_simd(x, packed, y, &pool);
+                else cpu::prefill_packed_simd(x, packed, y, true, &pool);
+                for (std::size_t i = 0; i < ref.numel(); ++i)
+                    require(std::abs(y.at(i) - ref.at(i)) < 1e-4f, "INT8 dense oracle mismatch");
+                cpu::GemmEpilogue epilogue(y.shape(), nullptr, 0.5f, 1.f, true);
+                cpu::matmul_packed_gemm(x, packed, y, epilogue);
+                for (std::size_t i = 0; i < ref.numel(); ++i)
+                    require(std::abs(y.at(i) - std::max(0.f, ref.at(i)*0.5f)) < 1e-4f, "INT8 epilogue");
+                require(buffer.at(n-1) == 42.f && buffer.at((m+1)*n) == 42.f, "INT8 guard rows");
+            }
+        }
+    }
+    Tensor empty({1, 0}), y({1, 65});
+    y.at(64) = 1;
+    cpu::gemv_packed_simd(empty, PackedMatMulRhs(Tensor({0, 65}), false, layout), y);
+    require(y.at(64) == 0, "INT8 zero depth");
+}
+
 int main() {
+    int8_weights();
     panel_weights();
     thread_pool_contract(cpu::ThreadPolicy::Fixed);
     thread_pool_contract(cpu::ThreadPolicy::Adaptive);

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #if defined(__AVX2__) || defined(__SSE2__)
@@ -177,10 +179,42 @@ PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout
     }
     inner_ = static_cast<std::size_t>(rhs.shape()[transpose ? 1 : 0]);
     columns_ = static_cast<std::size_t>(rhs.shape()[transpose ? 0 : 1]);
-    data_.resize(inner_ * columns_);
     const auto* source = rhs.data<float>();
     const auto inner_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 1 : 0]);
     const auto column_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 0 : 1]);
+    if (layout == WeightLayout::Int8Panel64) {
+        layout_ = layout;
+        if (!inner_ || !columns_) return;
+        quantized_.resize(inner_ * columns_);
+        scales_.resize((1 + (inner_ - 1) / quant_group) * columns_);
+        for (std::size_t j = 0; j < columns_; j += 64) {
+            const auto width = std::min<std::size_t>(64, columns_ - j);
+            for (std::size_t k = 0; k < inner_; k += quant_group) {
+                const auto depth = std::min(quant_group, inner_ - k);
+                auto* scale = scales_.data() + k / quant_group * columns_ + j;
+                auto* dst = quantized_.data() + j * inner_ + k * width;
+                const auto* src = source + k * inner_stride + j * column_stride;
+                for (std::size_t r = 0; r < depth; ++r) {
+                    for (std::size_t c = 0; c < width; ++c) {
+                        const float value = src[r * inner_stride + c * column_stride];
+                        if (!std::isfinite(value)) throw std::invalid_argument("non-finite INT8 weight");
+                        scale[c] = std::max(scale[c], std::abs(value));
+                    }
+                }
+                for (std::size_t c = 0; c < width; ++c)
+                    scale[c] = scale[c] == 0 ? 1.f :
+                        std::max(scale[c] / 127.f, std::numeric_limits<float>::denorm_min());
+                for (std::size_t r = 0; r < depth; ++r) {
+                    for (std::size_t c = 0; c < width; ++c) {
+                        const auto q = std::round(src[r * inner_stride + c * column_stride] / scale[c]);
+                        dst[r * width + c] = static_cast<std::int8_t>(std::clamp(q, -127.f, 127.f));
+                    }
+                }
+            }
+        }
+        return;
+    }
+    data_.resize(inner_ * columns_);
     if (layout == WeightLayout::Panel64 && inner_ && columns_ && columns_ % 64 == 0) {
         layout_ = layout;
         for (std::size_t j = 0; j < columns_; j += 64) {
@@ -326,7 +360,8 @@ void split_columns(ThreadPool* pool, std::size_t rows, const PackedMatMulRhs& rh
     const auto n = rhs.columns();
     if (!pool || pool->size() == 1 || n <= tile) return fn(0, n);
     const auto tiles = 1 + (n - 1) / tile;
-    const auto team = projection_threads(*pool, rows, rhs.size_bytes(), tiles);
+    // INT8 reduces traffic but still performs the full FP32 MAC count.
+    const auto team = projection_threads(*pool, rows, rhs.inner() * n * sizeof(float), tiles);
     if (team == 1) return fn(0, n);
     // Claim independent tiles on demand so faster cores can take extra
     // columns. No reduction crosses a worker boundary.
@@ -346,6 +381,8 @@ void split_columns(ThreadPool* pool, std::size_t rows, const PackedMatMulRhs& rh
     }, team);
 }
 
+void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool);
+
 template <bool Fused>
 void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
                 Tensor& output, MatMulBlockSize block_size, const GemmEpilogue* epilogue,
@@ -362,6 +399,11 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
     const auto lhs_row_stride = static_cast<std::size_t>(lhs.strides()[0]);
     const auto lhs_inner_stride = static_cast<std::size_t>(lhs.strides()[1]);
     const auto* lhs_data = lhs.data<float>();
+    if (rhs.layout() == WeightLayout::Int8Panel64) {
+        project_int8(lhs, rhs, output, pool);
+        if constexpr (Fused) apply_gemm_epilogue(output, *epilogue);
+        return;
+    }
     const auto pitch = rhs.row_stride();
     auto* output_data = output.data<float>();
     if (output.numel() > 0) {
@@ -449,13 +491,29 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
 
 #if defined(__AVX2__)
 namespace {
+inline __m256 load_weights(const float* w) { return _mm256_loadu_ps(w); }
+inline __m256 load_weights(const std::int8_t* w) {
+    const auto bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(w));
+    return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(bytes));
+}
+
+// Only rescale once per K group, keeping partial sums in output storage.
+inline void store_group(float* out, __m256 sum, const float* scales, bool first) {
+    if (scales) {
+        sum = _mm256_mul_ps(sum, _mm256_loadu_ps(scales));
+        if (!first) sum = _mm256_add_ps(_mm256_loadu_ps(out), sum);
+    }
+    _mm256_storeu_ps(out, sum);
+}
+
 // One pair of weight vectors feeds up to four rows. Keep each dot product
 // independent so register blocking never changes the reduction order.
-template <int Rows>
-void prefill_tile(const float* x, std::size_t stride, const float* w,
-                  std::size_t pitch, float* y, std::size_t n, std::size_t depth, bool first) {
-    auto load = [first](const float* p) {
-        return first ? _mm256_setzero_ps() : _mm256_loadu_ps(p);
+template <int Rows, class Weight>
+void prefill_tile(const float* x, std::size_t stride, const Weight* w,
+                  std::size_t pitch, float* y, std::size_t n, std::size_t depth, bool first,
+                  const float* scales = nullptr) {
+    auto load = [first, scales](const float* p) {
+        return first || scales ? _mm256_setzero_ps() : _mm256_loadu_ps(p);
     };
     auto a0 = load(y), a1 = load(y + 8);
     __m256 b0, b1, c0, c1, d0, d1;
@@ -463,8 +521,8 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
     if constexpr (Rows >= 3) { c0 = load(y + 2*n); c1 = load(y + 2*n + 8); }
     if constexpr (Rows >= 4) { d0 = load(y + 3*n); d1 = load(y + 3*n + 8); }
     for (std::size_t k = 0; k < depth; ++k) {
-        const auto lo = _mm256_loadu_ps(w + k*pitch);
-        const auto hi = _mm256_loadu_ps(w + k*pitch + 8);
+        const auto lo = load_weights(w + k*pitch);
+        const auto hi = load_weights(w + k*pitch + 8);
         auto update = [&](float scalar, __m256& left, __m256& right) {
             const auto v = _mm256_set1_ps(scalar);
 #if defined(__FMA__)
@@ -480,9 +538,9 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
         if constexpr (Rows >= 3) update(x[2*stride + k], c0, c1);
         if constexpr (Rows >= 4) update(x[3*stride + k], d0, d1);
     }
-    auto store = [](float* p, __m256 lo, __m256 hi) {
-        _mm256_storeu_ps(p, lo);
-        _mm256_storeu_ps(p + 8, hi);
+    auto store = [scales, first](float* p, __m256 lo, __m256 hi) {
+        store_group(p, lo, scales, first);
+        store_group(p + 8, hi, scales ? scales + 8 : nullptr, first);
     };
     store(y, a0, a1);
     if constexpr (Rows >= 2) store(y + n, b0, b1);
@@ -494,6 +552,10 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
 
 void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
                          bool optimize_short, ThreadPool* pool) {
+    if (rhs.layout() == WeightLayout::Int8Panel64) {
+        validate_packed_matmul(lhs, rhs, output);
+        return project_int8(lhs, rhs, output, pool);
+    }
 #if defined(__AVX2__)
     validate_packed_matmul(lhs, rhs, output);
     const auto m = static_cast<std::size_t>(lhs.shape()[0]);
@@ -545,14 +607,15 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
 namespace {
 // Consume one contiguous panel per worker. Eight independent accumulators
 // keep the output in registers until the entire K dimension is complete.
-void gemv_panel64(const float* x, std::size_t stride, const float* w,
-                  std::size_t inner, float* y) {
+template<class Weight>
+void gemv_panel64(const float* x, std::size_t stride, const Weight* w,
+                  std::size_t inner, float* y, const float* scales = nullptr, bool first = true) {
     auto a = _mm256_setzero_ps();
     auto b = a, c = a, d = a, e = a, f = a, g = a, h = a;
     for (std::size_t k = 0; k < inner; ++k, w += 64) {
         const auto v = _mm256_set1_ps(x[k * stride]);
-        auto update = [v](__m256 sum, const float* weights) {
-            const auto values = _mm256_loadu_ps(weights);
+        auto update = [v](__m256 sum, const Weight* weights) {
+            const auto values = load_weights(weights);
 #if defined(__FMA__)
             return _mm256_fmadd_ps(v, values, sum);
 #else
@@ -564,18 +627,77 @@ void gemv_panel64(const float* x, std::size_t stride, const float* w,
         e = update(e, w + 32); f = update(f, w + 40);
         g = update(g, w + 48); h = update(h, w + 56);
     }
-    _mm256_storeu_ps(y, a);      _mm256_storeu_ps(y + 8, b);
-    _mm256_storeu_ps(y + 16, c); _mm256_storeu_ps(y + 24, d);
-    _mm256_storeu_ps(y + 32, e); _mm256_storeu_ps(y + 40, f);
-    _mm256_storeu_ps(y + 48, g); _mm256_storeu_ps(y + 56, h);
+    auto store = [&](int offset, __m256 sum) {
+        store_group(y + offset, sum, scales ? scales + offset : nullptr, first);
+    };
+    store(0, a);  store(8, b);
+    store(16, c); store(24, d);
+    store(32, e); store(40, f);
+    store(48, g); store(56, h);
 }
 }  // namespace
 #endif
+
+namespace {
+void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool) {
+    constexpr auto group = PackedMatMulRhs::quant_group;
+    const auto m = static_cast<std::size_t>(lhs.shape()[0]);
+    const auto n = rhs.columns(), inner = rhs.inner();
+    if (!m || !n) return;
+    auto* y = output.data<float>();
+    if (!inner) {
+        std::fill_n(y, output.numel(), 0.f);
+        return;
+    }
+    const auto* x = lhs.data<float>();
+    const auto stride = static_cast<std::size_t>(lhs.strides()[0]);
+    const auto step = static_cast<std::size_t>(lhs.strides()[1]);
+    const std::size_t tile = m == 1 ? 64 : 16;
+    split_columns(pool, m, rhs, tile, [&](std::size_t first, std::size_t last) {
+        for (auto j = first; j < last; j += tile) {
+            const auto panel = j / 64 * 64;
+            const auto pitch = std::min<std::size_t>(64, n - panel);
+            const auto width = std::min(tile, last - j);
+            for (std::size_t k = 0; k < inner; k += group) {
+                const auto depth = std::min(group, inner - k);
+                const auto* w = rhs.int8_data() + panel * inner + k * pitch + (j - panel);
+                const auto* scale = rhs.scales() + (k / group) * n + j;
+                const auto* input = x + k * step;
+#if defined(__AVX2__)
+                if (m == 1 && width == 64) {
+                    gemv_panel64(input, step, w, depth, y + j, scale, k == 0);
+                    continue;
+                }
+                if (width == 16 && step == 1) {
+                    std::size_t r = 0;
+                    for (; r + 4 <= m; r += 4)
+                        prefill_tile<4>(input + r*stride, stride, w, pitch, y + r*n + j, n, depth, k == 0, scale);
+                    for (; r < m; ++r)
+                        prefill_tile<1>(input + r*stride, stride, w, pitch, y + r*n + j, n, depth, k == 0, scale);
+                    continue;
+                }
+#endif
+                // Compact column tail, strided input, or portable build.
+                for (std::size_t r = 0; r < m; ++r) {
+                    for (std::size_t c = 0; c < width; ++c) {
+                        float sum = 0;
+                        for (std::size_t t = 0; t < depth; ++t)
+                            sum += input[r * stride + t * step] * w[t * pitch + c];
+                        auto& out = y[r*n + j + c];
+                        out = (k ? out : 0.f) + sum * scale[c];
+                    }
+                }
+            }
+        }
+    });
+}
+}  // namespace
 
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
                       ThreadPool* pool) {
     validate_packed_matmul(lhs, rhs, output);
     if (lhs.shape()[0] != 1) throw std::invalid_argument("GEMV requires one input row");
+    if (rhs.layout() == WeightLayout::Int8Panel64) return project_int8(lhs, rhs, output, pool);
 #if defined(__AVX2__)
     const auto n = rhs.columns();
     if (n >= 8 && rhs.inner() > 0) {
