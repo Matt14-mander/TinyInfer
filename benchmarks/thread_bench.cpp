@@ -35,12 +35,14 @@ struct Projection {
             t.data<float>()[i] = (int(i % 37) - 18) / 31.f;
         return t;
     }
-    Projection(int m, int n) : input(values(m, 576)), output({m, n}),
-        reference({m, n}), weights(values(576, n)) {
+    Projection(int m, int n, bool generic = false) : input(values(m, 576)), output({m, n}),
+        reference({m, n}), weights(values(576, n)), generic_gemm(generic) {
         run(reference, nullptr);
     }
+    bool generic_gemm;
     void run(Tensor& y, cpu::ThreadPool* pool) {
-        if (input.shape()[0] == 1) cpu::gemv_packed_simd(input, weights, y, pool);
+        if (generic_gemm) cpu::matmul_packed_simd(input, weights, y, {}, pool);
+        else if (input.shape()[0] == 1) cpu::gemv_packed_simd(input, weights, y, pool);
         else cpu::prefill_packed_simd(input, weights, y, true, pool);
     }
     double measure(cpu::ThreadPool* pool, int repeats) {
@@ -51,14 +53,59 @@ struct Projection {
         return ms / repeats;
     }
 };
+
+void compare_adaptive(const cpu::DecoderPlan& plan, const std::vector<std::int32_t>& ids) {
+    using cpu::ThreadPool;
+    const std::shared_ptr<ThreadPool> pools[] = {
+        std::make_shared<ThreadPool>(4), std::make_shared<ThreadPool>(16),
+        std::make_shared<ThreadPool>(16, cpu::ThreadPolicy::Adaptive)};
+    const char* names[] = {"fixed4", "fixed16", "adaptive16"};
+    const int order[][3] = {{0,1,2}, {2,1,0}, {1,2,0}, {0,2,1}, {2,0,1}, {1,0,2}};
+    Projection query(1, 576, true), ffn(1, 1536);
+    std::cout << "prompt,trial,slot,policy,query_us,ffn_us,prefill_ms,decode_ms\n";
+    for (int length : {4, 32}) {
+        const std::vector<std::int32_t> prompt(ids.begin(), ids.begin() + length);
+        auto serial = plan.create_context();
+        std::vector<Tensor> expected;
+        expected.push_back(serial.prefill(prompt));
+        for (int i = 0; i < 4; ++i) expected.push_back(serial.decode(ids[i]));
+        auto context = plan.create_context();
+        for (int trial = -1; trial < 6; ++trial) {
+            int slot = 0;
+            for (int id : order[(trial + 6) % 6]) {
+                context.reset();
+                context.set_thread_pool(pools[id]);
+                const auto q = query.measure(pools[id].get(), 24);
+                const auto up = ffn.measure(pools[id].get(), 16);
+                Tensor y;
+                const auto prefill = time_ms([&] { y = context.prefill(prompt); });
+                check(y, expected[0]);
+                double decode = 0;
+                for (int i = 0; i < 4; ++i) {
+                    decode += time_ms([&] { y = context.decode(ids[i]); });
+                    check(y, expected[i+1]);
+                }
+                if (trial >= 0)
+                    std::cout << length << ',' << trial << ',' << slot << ',' << names[id] << ','
+                              << q * 1000 << ',' << up * 1000 << ',' << prefill << ',' << decode / 4 << '\n';
+                ++slot;
+            }
+        }
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--reverse"))
-        throw std::invalid_argument("usage: tinyinfer_thread_bench model.mpf [--reverse]");
+    const bool adaptive = argc == 3 && std::string_view(argv[2]) == "--compare-adaptive";
+    if (argc != 2 && !adaptive && !(argc == 3 && std::string_view(argv[2]) == "--reverse"))
+        throw std::invalid_argument("usage: tinyinfer_thread_bench model.mpf [--reverse|--compare-adaptive]");
     const auto model = cpu::load_mpfx_decoder(argv[1], 36);
     std::vector<std::int32_t> ids;
     for (int i = 0; i < 32; ++i) ids.push_back((1 + 123*i + 17*i*i) % model.config.vocabulary);
+    if (adaptive) {
+        compare_adaptive(model.plan, ids);
+        return 0;
+    }
     auto serial = model.plan.create_context();
     std::vector<Tensor> expected;
     expected.push_back(serial.prefill(ids));

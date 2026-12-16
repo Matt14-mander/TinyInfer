@@ -41,6 +41,10 @@ void matmul_strided(const Tensor& lhs, const Tensor& rhs, Tensor& output);
 void matmul_blocked(const Tensor& lhs, const Tensor& rhs, Tensor& output,
                     MatMulBlockSize block_size = {});
 
+// Number of participants including the caller, before nested-call fallback.
+std::size_t projection_threads(const ThreadPool& pool, std::size_t rows,
+                               std::size_t weight_bytes, std::size_t column_tiles) noexcept;
+
 // Uses reusable contiguous RHS packing and a platform SIMD micro-kernel.
 void matmul_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs,
                         Tensor& output, MatMulBlockSize block_size = {}, ThreadPool* pool = nullptr);

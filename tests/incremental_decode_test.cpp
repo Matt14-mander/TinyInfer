@@ -424,9 +424,9 @@ void short_prefill_shapes() {
     }
 }
 
-void thread_pool_contract() {
+void thread_pool_contract(cpu::ThreadPolicy policy) {
     rejects<std::invalid_argument>([] { cpu::ThreadPool pool(0); });
-    cpu::ThreadPool pool(4);
+    cpu::ThreadPool pool(4, policy);
     require(pool.size() == 4, "pool size excludes caller");
     pool.parallel_for(0, [](auto, auto) { throw std::runtime_error("empty range ran"); });
     const auto caller = std::this_thread::get_id();
@@ -450,7 +450,7 @@ void thread_pool_contract() {
         for (int i = 1; i <= 32; ++i)
             pool.parallel_for(i, [&](auto first, auto last) {
                 pool.parallel_for(last - first, [&](auto a, auto b) { total += int(b - a); });
-            });
+            }, i % 5);
     };
     std::thread second(submit);
     submit();
@@ -461,9 +461,39 @@ void thread_pool_contract() {
     });
 }
 
+void adaptive_teams() {
+    cpu::ThreadPool pool(16, cpu::ThreadPolicy::Adaptive), fixed(5);
+    constexpr std::size_t q = 576 * 576 * sizeof(float);
+    constexpr std::size_t up = 576 * 1536 * sizeof(float);
+    require(cpu::projection_threads(fixed, 1, q, 18) == 5, "fixed policy changed");
+    require(cpu::projection_threads(pool, 32, 512 * 1024 - 1, 12) == 1, "small K/V");
+    require(cpu::projection_threads(pool, 1, 512 * 1024, 12) == 1, "small decode");
+    require(cpu::projection_threads(pool, 1, q, 18) == 2, "decode Q/O");
+    require(cpu::projection_threads(pool, 1, up, 96) == 4, "decode FFN");
+    require(cpu::projection_threads(pool, 1, 108 * 1024 * 1024, 3072) == 12, "head");
+    require(cpu::projection_threads(pool, 4, up, 96) == 4, "short prompt");
+    require(cpu::projection_threads(pool, 32, up, 96) == 16, "full chunk");
+    require(cpu::projection_threads(pool, 32, up, 3) == 3, "tile cap");
+    for (int limit : {16, 1, 3, 12, 2, 4, 8, 1, 16, 40}) {
+        std::atomic<int> calls{0};
+        std::atomic<int> visits[37]{};
+        pool.parallel_for(37, [&](auto begin, auto end) {
+            ++calls;
+            for (auto i = begin; i < end; ++i) ++visits[i];
+        }, limit);
+        require(calls == (limit > 16 ? 16 : limit), "team did not resize");
+        for (auto& v : visits) require(v == 1, "range missed or repeated");
+        rejects<std::runtime_error>([&] {
+            pool.parallel_for(37, [](auto, auto end) {
+                if (end == 37) throw std::runtime_error("last range failed");
+            }, limit);
+        });
+    }
+}
+
 void parallel_projections() {
-    cpu::ThreadPool team(3), single(1);
-    for (int n : {17, 528, 533, 4113}) {
+    cpu::ThreadPool team(3), single(1), adaptive(6, cpu::ThreadPolicy::Adaptive);
+    for (int n : {17, 528, 533, 1536, 4113}) {
         const int k = n > 4096 ? 37 : 259;
         Tensor weight({k, n});
         for (std::size_t i = 0; i < weight.numel(); ++i)
@@ -482,13 +512,15 @@ void parallel_projections() {
                     else cpu::prefill_packed_simd(x, packed, out, true, pool);
                 };
                 run(reference, nullptr);
-                for (auto* pool : {&single, &team}) {
+                for (auto* pool : {&single, &team, &adaptive}) {
                     run(y, pool);
                     require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "parallel projection changed bits");
                 }
                 cpu::matmul_packed_simd(x, packed, reference, {3, 37, 19});
-                cpu::matmul_packed_simd(x, packed, y, {3, 37, 19}, &team);
-                require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "parallel packed GEMM mismatch");
+                for (auto* pool : {&team, &adaptive}) {
+                    cpu::matmul_packed_simd(x, packed, y, {3, 37, 19}, pool);
+                    require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "parallel packed GEMM mismatch");
+                }
                 require(storage.at(n - 1) == 42.f && storage.at((m + 1) * n) == 42.f, "guard row changed");
             }
         }
@@ -496,7 +528,9 @@ void parallel_projections() {
 }
 
 int main() {
-    thread_pool_contract();
+    thread_pool_contract(cpu::ThreadPolicy::Fixed);
+    thread_pool_contract(cpu::ThreadPolicy::Adaptive);
+    adaptive_teams();
     parallel_projections();
     short_prefill_shapes();
     prefill_shapes();

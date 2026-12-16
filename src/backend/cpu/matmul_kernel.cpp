@@ -285,18 +285,34 @@ void matmul_blocked(const Tensor& lhs, const Tensor& rhs, Tensor& output,
     }
 }
 
+std::size_t projection_threads(const ThreadPool& pool, std::size_t rows,
+                               std::size_t weight_bytes, std::size_t column_tiles) noexcept {
+    constexpr std::size_t grain = 512 * 1024;
+    if (!rows || weight_bytes < grain || column_tiles < 2) return 1;
+    const auto available = std::min(pool.size(), column_tiles);
+    if (pool.policy() == ThreadPolicy::Fixed) return available;
+
+    // P9.5: large vocabulary GEMV saturates later than decode FFN.
+    // Work per weight increases with prompt rows. Cap the multiplier
+    // before computing the grain to keep the arithmetic bounded.
+    const std::size_t limit = rows == 1 ? (weight_bytes >= 32 * 1024 * 1024 ? 12 : 4)
+                                        : (rows <= 4 ? 4 : 16);
+    const auto bytes_per_thread = grain / std::min<std::size_t>(rows, 8);
+    return std::min({available, limit, weight_bytes / bytes_per_thread});
+}
+
 namespace {
-// Partition whole column tiles. Keep small weight sets local to avoid
-// a team wakeup for every narrow projection.
 template <class Fn>
-void split_columns(ThreadPool* pool, const PackedMatMulRhs& rhs, std::size_t tile, Fn fn) {
+void split_columns(ThreadPool* pool, std::size_t rows, const PackedMatMulRhs& rhs,
+                   std::size_t tile, Fn fn) {
     const auto n = rhs.columns();
-    if (!pool || pool->size() == 1 || rhs.size_bytes() < 512 * 1024 || n <= tile)
-        return fn(0, n);
+    if (!pool || pool->size() == 1 || n <= tile) return fn(0, n);
     const auto tiles = 1 + (n - 1) / tile;
+    const auto team = projection_threads(*pool, rows, rhs.size_bytes(), tiles);
+    if (team == 1) return fn(0, n);
     pool->parallel_for(tiles, [&](std::size_t begin, std::size_t end) {
         fn(begin * tile, end == tiles ? n : end * tile);
-    });
+    }, team);
 }
 
 template <bool Fused>
@@ -326,7 +342,7 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
         return;
     }
 
-    split_columns(pool, rhs, block_size.columns, [&](std::size_t first, std::size_t last) {
+    split_columns(pool, rows, rhs, block_size.columns, [&](std::size_t first, std::size_t last) {
         for (std::size_t row_block = 0; row_block < rows;
              row_block += block_size.rows) {
             const auto row_end = std::min(row_block + block_size.rows, rows);
@@ -455,7 +471,7 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
         const bool short_chunk = optimize_short && m <= 4 && n >= 512 && n <= 1536;
         const std::size_t nc = short_chunk ? n : 64;
         const std::size_t kc = short_chunk ? 16 : 64;
-        split_columns(pool, rhs, 16, [&](std::size_t first, std::size_t last) {
+        split_columns(pool, m, rhs, 16, [&](std::size_t first, std::size_t last) {
             for (std::size_t j = first; j < last; j += nc) {
                 for (std::size_t k = 0; k < inner; k += kc) {
                     const auto depth = std::min(kc, inner - k);
@@ -497,7 +513,7 @@ void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& out
         // Stream adjacent weights while keeping up to 16 KiB of partial sums hot.
         // Each output follows the packed GEMM's K order and FMA policy.
         constexpr std::size_t tile = 4096;
-        split_columns(pool, rhs, 16, [&](std::size_t first, std::size_t last) {
+        split_columns(pool, 1, rhs, 16, [&](std::size_t first, std::size_t last) {
             for (std::size_t begin = first; begin < last; begin += tile) {
                 const auto end = std::min(last, begin + tile);
                 std::fill(y + begin, y + end, 0.f);
