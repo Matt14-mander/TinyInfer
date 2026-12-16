@@ -10,6 +10,13 @@
 #include <cmath>
 #include <filesystem>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace tinyinfer;
 
 namespace {
@@ -491,15 +498,68 @@ void adaptive_teams() {
     }
 }
 
+void hybrid_teams() {
+    using cpu::CoreAffinity;
+    using cpu::ThreadPolicy;
+    using cpu::ThreadPool;
+    ThreadPool pool(16, ThreadPolicy::Hybrid);
+    constexpr std::size_t kv = 576 * 192 * sizeof(float);
+    require(cpu::projection_threads(pool, 15, kv, 12) == 1, "short KV changed");
+    require(cpu::projection_threads(pool, 16, kv, 12) == 6, "long KV stayed serial");
+    require(cpu::projection_threads(pool, 32, kv, 3) == 3, "KV exceeded tile count");
+    require(cpu::projection_threads(pool, 32, 128 * 1024, 16) == 1, "tiny weights");
+    auto p = cpu::core_cpus(CoreAffinity::Performance);
+    auto e = cpu::core_cpus(CoreAffinity::Efficiency);
+    auto all = cpu::core_cpus(CoreAffinity::PerformanceFirst);
+    p.insert(p.end(), e.begin(), e.end());
+    require(p == all, "hybrid core order");
+    rejects<std::invalid_argument>([&] {
+        ThreadPool too_many(all.size() + 1, ThreadPolicy::Hybrid, CoreAffinity::PerformanceFirst);
+    });
+#ifdef _WIN32
+    if (all.empty()) return;
+    auto mask = [] {
+        GROUP_AFFINITY group{};
+        require(GetThreadGroupAffinity(GetCurrentThread(), &group) != 0, "read affinity");
+        return group.Mask;
+    };
+    const auto original = mask();
+    for (auto affinity : {CoreAffinity::Performance, CoreAffinity::Efficiency, CoreAffinity::PerformanceFirst}) {
+        const auto cpus = cpu::core_cpus(affinity);
+        if (cpus.empty()) continue;
+        ThreadPool pinned(cpus.size(), ThreadPolicy::Hybrid, affinity);
+        {
+            ThreadPool::CallerBinding outer(&pinned);
+            const auto target = KAFFINITY{1} << cpus.front();
+            require(mask() == target, "binding did not pin caller");
+            pinned.parallel_for(cpus.size(), [](auto, auto) {});
+            require(mask() == target, "inner submission removed outer binding");
+        }
+        require(mask() == original, "scoped binding leaked");
+        pinned.parallel_for(cpus.size(), [&](auto id, auto) {
+            require(mask() == (KAFFINITY{1} << cpus[id]), "thread on wrong core");
+        });
+        require(mask() == original, "caller affinity leaked");
+        rejects<std::runtime_error>([&] {
+            pinned.parallel_for(cpus.size(), [](auto, auto end) {
+                if (end == 1) throw std::runtime_error("pinned task failed");
+            });
+        });
+        require(mask() == original, "exception leaked caller affinity");
+    }
+#endif
+}
+
 void parallel_projections() {
     cpu::ThreadPool team(3), single(1), adaptive(6, cpu::ThreadPolicy::Adaptive);
-    for (int n : {17, 528, 533, 1536, 4113}) {
-        const int k = n > 4096 ? 37 : 259;
+    cpu::ThreadPool hybrid(8, cpu::ThreadPolicy::Hybrid);
+    for (int n : {17, 192, 528, 533, 1536, 4113}) {
+        const int k = n == 192 ? 576 : (n > 4096 ? 37 : 259);
         Tensor weight({k, n});
         for (std::size_t i = 0; i < weight.numel(); ++i)
             weight.data<float>()[i] = (int(i % 29) - 14) / 17.f;
         cpu::PackedMatMulRhs packed(weight);
-        for (int m : {1, 3, 7}) {
+        for (int m : {1, 3, 7, 16, 31, 32}) {
             Tensor input({m, k * 2}), reference({m, n}), storage({m + 2, n});
             for (std::size_t i = 0; i < input.numel(); ++i)
                 input.data<float>()[i] = (int(i % 11) - 5) / 7.f;
@@ -512,12 +572,12 @@ void parallel_projections() {
                     else cpu::prefill_packed_simd(x, packed, out, true, pool);
                 };
                 run(reference, nullptr);
-                for (auto* pool : {&single, &team, &adaptive}) {
+                for (auto* pool : {&single, &team, &adaptive, &hybrid}) {
                     run(y, pool);
                     require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "parallel projection changed bits");
                 }
                 cpu::matmul_packed_simd(x, packed, reference, {3, 37, 19});
-                for (auto* pool : {&team, &adaptive}) {
+                for (auto* pool : {&team, &adaptive, &hybrid}) {
                     cpu::matmul_packed_simd(x, packed, y, {3, 37, 19}, pool);
                     require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "parallel packed GEMM mismatch");
                 }
@@ -530,6 +590,8 @@ void parallel_projections() {
 int main() {
     thread_pool_contract(cpu::ThreadPolicy::Fixed);
     thread_pool_contract(cpu::ThreadPolicy::Adaptive);
+    thread_pool_contract(cpu::ThreadPolicy::Hybrid);
+    hybrid_teams();
     adaptive_teams();
     parallel_projections();
     short_prefill_shapes();

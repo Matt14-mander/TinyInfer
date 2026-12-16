@@ -278,6 +278,7 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
         if (tokens[i] < 0 || tokens[i] >= weights_->embedding.shape()[0])
             throw std::invalid_argument("invalid decoder token");
 
+    ThreadPool::CallerBinding caller(pool_.get());
     DecodeProfile measured;
     auto* active = profile ? &measured : nullptr;
     const auto limit = static_cast<std::size_t>(input_.shape()[0]);

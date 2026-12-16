@@ -54,6 +54,76 @@ struct Projection {
     }
 };
 
+void compare_hybrid(const cpu::DecoderPlan& plan, const std::vector<std::int32_t>& ids) {
+    using namespace cpu;
+    struct Case {
+        const char* name;
+        std::shared_ptr<ThreadPool> pool;
+    };
+    std::vector<Case> cases;
+    auto add = [&](const char* name, unsigned count, ThreadPolicy mode,
+                   CoreAffinity affinity = CoreAffinity::Unbound) {
+        const auto cpus = core_cpus(affinity);
+        if (affinity != CoreAffinity::Unbound && cpus.size() < count) return;
+        cases.push_back({name, std::make_shared<ThreadPool>(count, mode, affinity)});
+        std::cerr << name;
+        for (std::size_t i = 0; i < count && i < cpus.size(); ++i) std::cerr << ' ' << cpus[i];
+        std::cerr << '\n';
+    };
+    add("adaptive16", 16, ThreadPolicy::Adaptive);
+    add("fixed16", 16, ThreadPolicy::Fixed);
+    add("hybrid16", 16, ThreadPolicy::Hybrid);
+    add("p8", 8, ThreadPolicy::Hybrid, CoreAffinity::Performance);
+    add("e8", 8, ThreadPolicy::Hybrid, CoreAffinity::Efficiency);
+    add("mixed16", 16, ThreadPolicy::Hybrid, CoreAffinity::PerformanceFirst);
+    std::cout << "prompt,trial,slot,policy,dispatch_us,idle_us,prefill_ms,decode_ms,bind_us\n";
+    for (int length : {32, 64}) {
+        const std::vector<std::int32_t> prompt(ids.begin(), ids.begin() + length);
+        auto serial = plan.create_context();
+        std::vector<Tensor> expected;
+        expected.push_back(serial.prefill(prompt));
+        for (int i = 0; i < 4; ++i) expected.push_back(serial.decode(ids[i]));
+        auto context = plan.create_context();
+        const int count = static_cast<int>(cases.size());
+        // Balance slot and predecessor effects with a rotated zigzag.
+        for (int trial = -1; trial < count; ++trial) {
+            for (int slot = 0; slot < count; ++slot) {
+                const int offset = slot % 2 ? (slot + 1) / 2 : -slot / 2;
+                const auto& c = cases[(count + trial + offset) % count];
+                context.reset();
+                context.set_thread_pool(c.pool);
+                auto empty = [&] { c.pool->parallel_for(c.pool->size(), [](auto, auto) {}); };
+                const double bind = time_ms([&] {
+                    for (int i = 0; i < 16; ++i) {
+                        ThreadPool::CallerBinding binding(c.pool.get());
+                    }
+                }) * 1000 / 16;
+                double idle, dispatch;
+                {
+                    ThreadPool::CallerBinding binding(c.pool.get());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    idle = time_ms(empty) * 1000;
+                    dispatch = time_ms([&] {
+                        for (int i = 0; i < 64; ++i) empty();
+                    }) * 1000 / 64;
+                }
+                Tensor y;
+                const double prefill = time_ms([&] { y = context.prefill(prompt); });
+                check(y, expected[0]);
+                double decode = 0;
+                for (int i = 0; i < 4; ++i) {
+                    decode += time_ms([&] { y = context.decode(ids[i]); });
+                    check(y, expected[i+1]);
+                }
+                if (trial >= 0)
+                    std::cout << length << ',' << trial << ',' << slot << ',' << c.name << ','
+                              << dispatch << ',' << idle << ',' << prefill << ',' << decode / 4 << ','
+                              << bind << std::endl;
+            }
+        }
+    }
+}
+
 void compare_adaptive(const cpu::DecoderPlan& plan, const std::vector<std::int32_t>& ids) {
     using cpu::ThreadPool;
     const std::shared_ptr<ThreadPool> pools[] = {
@@ -97,11 +167,16 @@ void compare_adaptive(const cpu::DecoderPlan& plan, const std::vector<std::int32
 
 int main(int argc, char** argv) try {
     const bool adaptive = argc == 3 && std::string_view(argv[2]) == "--compare-adaptive";
-    if (argc != 2 && !adaptive && !(argc == 3 && std::string_view(argv[2]) == "--reverse"))
-        throw std::invalid_argument("usage: tinyinfer_thread_bench model.mpf [--reverse|--compare-adaptive]");
-    const auto model = cpu::load_mpfx_decoder(argv[1], 36);
+    const bool hybrid = argc == 3 && std::string_view(argv[2]) == "--compare-hybrid";
+    if (argc != 2 && !adaptive && !hybrid && !(argc == 3 && std::string_view(argv[2]) == "--reverse"))
+        throw std::invalid_argument("usage: tinyinfer_thread_bench model.mpf [--reverse|--compare-adaptive|--compare-hybrid]");
+    const auto model = cpu::load_mpfx_decoder(argv[1], hybrid ? 68 : 36);
     std::vector<std::int32_t> ids;
-    for (int i = 0; i < 32; ++i) ids.push_back((1 + 123*i + 17*i*i) % model.config.vocabulary);
+    for (int i = 0; i < (hybrid ? 64 : 32); ++i) ids.push_back((1 + 123*i + 17*i*i) % model.config.vocabulary);
+    if (hybrid) {
+        compare_hybrid(model.plan, ids);
+        return 0;
+    }
     if (adaptive) {
         compare_adaptive(model.plan, ids);
         return 0;

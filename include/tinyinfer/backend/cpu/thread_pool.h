@@ -1,23 +1,44 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace tinyinfer::cpu {
 
-enum class ThreadPolicy { Fixed, Adaptive };
+enum class ThreadPolicy { Fixed, Adaptive, Hybrid };
+enum class CoreAffinity { Unbound, Performance, Efficiency, PerformanceFirst };
+
+// One allowed logical CPU per physical core, without SMT siblings.
+// Empty if the OS does not expose distinct classes in a single group.
+std::vector<unsigned> core_cpus(CoreAffinity affinity);
 
 // A synchronous team including the submitting thread. Concurrent submissions
 // serialize. Nested calls execute inline. The callback must be thread-safe.
 class ThreadPool {
 public:
     explicit ThreadPool(std::size_t threads, ThreadPolicy policy = ThreadPolicy::Fixed);
+    // Explicit pinning requires enough distinct cores. The submitting
+    // thread's previous mask is restored before parallel_for returns.
+    ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity);
     ~ThreadPool();
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
     std::size_t size() const noexcept;
     ThreadPolicy policy() const noexcept;
+    // Hold the caller on its assigned core across several submissions.
+    // Construct and destroy on the same thread, in stack order.
+    class CallerBinding {
+    public:
+        explicit CallerBinding(const ThreadPool* pool);
+        ~CallerBinding();
+        CallerBinding(const CallerBinding&) = delete;
+        CallerBinding& operator=(const CallerBinding&) = delete;
+    private:
+        std::uintptr_t previous_ = 0, outer_ = 0;
+    };
     // One contiguous [begin,end) range per participant. Joins all ranges
     // before propagating an exception to the caller.
     void parallel_for(std::size_t count,

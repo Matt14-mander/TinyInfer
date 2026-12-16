@@ -1,6 +1,7 @@
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 
 #if defined(__AVX2__) || defined(__SSE2__)
@@ -288,8 +289,13 @@ void matmul_blocked(const Tensor& lhs, const Tensor& rhs, Tensor& output,
 std::size_t projection_threads(const ThreadPool& pool, std::size_t rows,
                                std::size_t weight_bytes, std::size_t column_tiles) noexcept {
     constexpr std::size_t grain = 512 * 1024;
-    if (!rows || weight_bytes < grain || column_tiles < 2) return 1;
+    if (!rows || column_tiles < 2) return 1;
     const auto available = std::min(pool.size(), column_tiles);
+    // Long prompts reuse each weight many times. Even a narrow KV
+    // projection can amortize a dispatch at this point.
+    if (pool.policy() == ThreadPolicy::Hybrid && rows >= 16 && weight_bytes >= grain / 2)
+        return std::min({available, std::size_t{16}, weight_bytes / (grain / 8)});
+    if (weight_bytes < grain) return 1;
     if (pool.policy() == ThreadPolicy::Fixed) return available;
 
     // P9.5: large vocabulary GEMV saturates later than decode FFN.
@@ -310,6 +316,19 @@ void split_columns(ThreadPool* pool, std::size_t rows, const PackedMatMulRhs& rh
     const auto tiles = 1 + (n - 1) / tile;
     const auto team = projection_threads(*pool, rows, rhs.size_bytes(), tiles);
     if (team == 1) return fn(0, n);
+    // Claim independent tiles on demand so faster cores can take extra
+    // columns. No reduction crosses a worker boundary.
+    if (pool->policy() == ThreadPolicy::Hybrid && rows >= 16) {
+        std::atomic<std::size_t> next{0};
+        pool->parallel_for(team, [&](std::size_t, std::size_t) {
+            for (;;) {
+                const auto index = next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= tiles) break;
+                fn(index * tile, index + 1 == tiles ? n : (index + 1) * tile);
+            }
+        }, team);
+        return;
+    }
     pool->parallel_for(tiles, [&](std::size_t begin, std::size_t end) {
         fn(begin * tile, end == tiles ? n : end * tile);
     }, team);
