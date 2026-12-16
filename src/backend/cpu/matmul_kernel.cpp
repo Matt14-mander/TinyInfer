@@ -378,6 +378,44 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
     run_packed<true>(lhs, rhs, output, block_size, &epilogue);
 }
 
+void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output) {
+    validate_packed_matmul(lhs, rhs, output);
+    if (lhs.shape()[0] != 1) throw std::invalid_argument("GEMV requires one input row");
+#if defined(__AVX2__)
+    const auto n = rhs.columns();
+    if (n >= 8 && rhs.inner() > 0) {
+        const auto* x = lhs.data<float>();
+        const auto stride = static_cast<std::size_t>(lhs.strides()[1]);
+        auto* y = output.data<float>();
+        std::fill_n(y, n, 0.f);
+        // Stream adjacent weights while keeping up to 16 KiB of partial sums hot.
+        // Each output follows the packed GEMM's K order and FMA policy.
+        constexpr std::size_t tile = 4096;
+        for (std::size_t begin = 0; begin < n; begin += tile) {
+            const auto end = std::min(n, begin + tile);
+            for (std::size_t k = 0; k < rhs.inner(); ++k) {
+                const auto* w = rhs.data() + k * n;
+                const float scalar = x[k * stride];
+                const auto a = _mm256_set1_ps(scalar);
+                auto j = begin;
+                for (; j + 8 <= end; j += 8) {
+                    const auto b = _mm256_loadu_ps(w + j);
+                    const auto sum = _mm256_loadu_ps(y + j);
+#if defined(__FMA__)
+                    _mm256_storeu_ps(y + j, _mm256_fmadd_ps(a, b, sum));
+#else
+                    _mm256_storeu_ps(y + j, _mm256_add_ps(sum, _mm256_mul_ps(a, b)));
+#endif
+                }
+                for (; j < end; ++j) y[j] += scalar * w[j];
+            }
+        }
+        return;
+    }
+#endif
+    matmul_packed_simd(lhs, rhs, output);
+}
+
 std::size_t matmul_simd_width() noexcept {
     return simd_width();
 }

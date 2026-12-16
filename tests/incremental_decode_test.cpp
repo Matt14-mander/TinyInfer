@@ -1,4 +1,5 @@
 #include "tinyinfer/tinyinfer.h"
+#include "tinyinfer/backend/cpu/matmul_kernel.h"
 
 #include <fstream>
 #include <random>
@@ -347,7 +348,30 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
 }
 }  // namespace
 
+void gemv_shapes() {
+    for (int n : {1, 7, 8, 13, 32, 576, 1536, 4099, 49152}) {
+        Tensor input({1, 70}), weight({35, n}), buffer({2, n});
+        for (std::size_t i = 0; i < input.numel(); ++i) input.at(i) = (int(i % 7) - 3) / 8.f;
+        for (std::size_t i = 0; i < weight.numel(); ++i) weight.at(i) = (int(i % 17) - 8) / 16.f;
+        auto x = input.slice(1, 0, 70, 2);
+        auto y = buffer.narrow(0, 1, 1);
+        cpu::PackedMatMulRhs packed(weight);
+        Tensor reference({1, n});
+        cpu::matmul_strided(x, weight, reference);
+        for (int pass = 0; pass < 2; ++pass) {
+            cpu::gemv_packed_simd(x, packed, y);
+            for (int i = 0; i < n; ++i) require(y.at(i) == reference.at(i), "GEMV mismatch");
+        }
+        rejects<std::invalid_argument>([&]{ cpu::gemv_packed_simd(Tensor({2, 35}), packed, buffer); });
+    }
+    Tensor empty({1, 0}), output({1, 9});
+    output.at(0) = 5;
+    cpu::gemv_packed_simd(empty, cpu::PackedMatMulRhs(Tensor({0, 9})), output);
+    require(output.at(0) == 0, "zero K did not clear output");
+}
+
 int main() {
+    gemv_shapes();
     stacked({4, 2, 2}, 16, true);
     stacked({4, 3, 1}, 8, true);
     stacked({2, 1}, 12, true);

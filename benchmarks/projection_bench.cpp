@@ -28,12 +28,15 @@ void run(const char* name, int k, int n, bool last_row_only) {
         Tensor x({m, k}), y({m, n});
         for (std::size_t i = 0; i < x.numel(); ++i) x.data<float>()[i] = (int(i % 13) - 6) / 8.f;
         for (auto count : {std::size_t{1}, copies}) {
-            for (int tile : {32, 256}) {
+            for (int tile : {32, 256, 0}) {
+                if (!tile && m != 1) continue;
                 const cpu::MatMulBlockSize block{32, static_cast<std::size_t>(tile), 32};
                 auto sweep = [&] {
                     const auto start = Clock::now();
-                    for (std::size_t j = 0; j < count; ++j)
-                        cpu::matmul_packed_simd(x, packed[j], y, block);
+                    for (std::size_t j = 0; j < count; ++j) {
+                        if (tile) cpu::matmul_packed_simd(x, packed[j], y, block);
+                        else cpu::gemv_packed_simd(x, packed[j], y);
+                    }
                     return std::chrono::duration<double, std::micro>(Clock::now() - start).count() / count;
                 };
                 sweep();

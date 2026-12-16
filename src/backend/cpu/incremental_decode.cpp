@@ -246,8 +246,12 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         timer.finish(&DecodeProfile::residual_ns);
         w.normalize(normalized, residual, layer.ffn_norm);
         timer.finish(&DecodeProfile::norm_ns);
-        matmul_packed_simd(normalized, layer.up, up);
-        if (layer.gate) matmul_packed_simd(normalized, *layer.gate, activated);
+        auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
+            if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out);
+            else matmul_packed_simd(x, weights, out);
+        };
+        project(normalized, layer.up, up);
+        if (layer.gate) project(normalized, *layer.gate, activated);
         timer.finish(&DecodeProfile::up_gate_ns);
         if (layer.gate) {
             ops::swiglu_out(activated, activated, up);
@@ -255,7 +259,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             ops::relu_out(activated, up);
         }
         timer.finish(&DecodeProfile::activation_ns);
-        matmul_packed_simd(activated, layer.down, projection);
+        project(activated, layer.down, projection);
         timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
         timer.finish(&DecodeProfile::residual_ns);
@@ -285,7 +289,8 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
-    matmul_packed_simd(last, weights_->head, row);
+    if (use_gemv_) gemv_packed_simd(last, weights_->head, row);
+    else matmul_packed_simd(last, weights_->head, row);
     timer.finish(&DecodeProfile::head_ns);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)
