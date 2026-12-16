@@ -55,6 +55,8 @@ endif()
 add_executable(tinyinfer_projection_bench projection_bench.cpp)
 add_executable(tinyinfer_thread_bench thread_bench.cpp)
 target_link_libraries(tinyinfer_thread_bench PRIVATE TinyInfer::tinyinfer)
+add_executable(tinyinfer_packing_bench packing_bench.cpp)
+target_link_libraries(tinyinfer_packing_bench PRIVATE TinyInfer::tinyinfer)
 target_link_libraries(tinyinfer_projection_bench PRIVATE TinyInfer::tinyinfer)
 
 add_executable(tinyinfer_mpfx_profile mpfx_profile.cpp)

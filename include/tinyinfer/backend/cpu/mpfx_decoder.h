@@ -12,6 +12,7 @@ struct MpfxDecoder {
 
 // Omit capacity to use the model limit. A smaller limit reduces per-context KV.
 MpfxDecoder load_mpfx_decoder(const std::string& path,
-                              std::optional<std::int64_t> capacity = std::nullopt);
+                              std::optional<std::int64_t> capacity = std::nullopt,
+                              WeightLayout layout = WeightLayout::RowMajor);
 
 }  // namespace tinyinfer::cpu

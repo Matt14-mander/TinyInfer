@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tinyinfer/model/model.h"
+#include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/thread_pool.h"
 
 #include <optional>
@@ -21,6 +22,7 @@ struct LlamaOptions {
     std::int64_t capacity = 0;
     float rms_epsilon = 1e-5f;
     float rope_theta = 10000.f;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 // Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.
@@ -34,6 +36,7 @@ public:
     static DecoderPlan llama(const Graph& weights, DecoderConfig config, LlamaOptions options);
     // Maximum prompt rows per projection. Use 1 for the serial baseline.
     static constexpr std::int64_t default_chunk_size = 32;
+    std::size_t packed_weight_bytes() const noexcept;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:

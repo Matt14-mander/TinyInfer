@@ -170,7 +170,7 @@ void accumulate_simd_dot(float* output, const float* lhs_row,
 PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs)
     : PackedMatMulRhs(rhs, false) {}
 
-PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose) {
+PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout) {
     if (rhs.dtype() != DataType::Float32 || rhs.rank() != 2) {
         throw std::invalid_argument(
             "PackedMatMulRhs expects a rank-2 float32 tensor");
@@ -181,6 +181,18 @@ PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose) {
     const auto* source = rhs.data<float>();
     const auto inner_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 1 : 0]);
     const auto column_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 0 : 1]);
+    if (layout == WeightLayout::Panel64 && inner_ && columns_ && columns_ % 64 == 0) {
+        layout_ = layout;
+        for (std::size_t j = 0; j < columns_; j += 64) {
+            for (std::size_t k = 0; k < inner_; ++k) {
+                const auto* src = source + k * inner_stride + j * column_stride;
+                auto* dst = data_.data() + j * inner_ + k * 64;
+                if (column_stride == 1) std::copy_n(src, 64, dst);
+                else for (std::size_t i = 0; i < 64; ++i) dst[i] = src[i * column_stride];
+            }
+        }
+        return;
+    }
     for (std::size_t inner = 0; inner < inner_; ++inner) {
         for (std::size_t column = 0; column < columns_; ++column) {
             data_[inner * columns_ + column] =
@@ -350,7 +362,7 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
     const auto lhs_row_stride = static_cast<std::size_t>(lhs.strides()[0]);
     const auto lhs_inner_stride = static_cast<std::size_t>(lhs.strides()[1]);
     const auto* lhs_data = lhs.data<float>();
-    const auto* rhs_data = rhs.data();
+    const auto pitch = rhs.row_stride();
     auto* output_data = output.data<float>();
     if (output.numel() > 0) {
         std::fill(output_data, output_data + output.numel(), 0.0F);
@@ -365,10 +377,15 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
         for (std::size_t row_block = 0; row_block < rows;
              row_block += block_size.rows) {
             const auto row_end = std::min(row_block + block_size.rows, rows);
-            for (std::size_t column_block = first; column_block < last;
-                 column_block += block_size.columns) {
-                const auto column_end =
-                    std::min(column_block + block_size.columns, last);
+            for (std::size_t column_block = first; column_block < last;) {
+                // A user-defined block may straddle two physical panels.
+                auto column_end = column_block + std::min(block_size.columns, last - column_block);
+                const auto* rhs_data = rhs.data();
+                if (rhs.layout() == WeightLayout::Panel64) {
+                    // accumulate_simd_dot adds the logical column offset.
+                    rhs_data = rhs.column_data(column_block) - column_block;
+                    column_end = std::min(column_end, column_block / 64 * 64 + 64);
+                }
                 for (std::size_t inner_block = 0; inner_block < inner;
                      inner_block += block_size.inner) {
                     const auto inner_end =
@@ -382,7 +399,7 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
                             for (; column + width <= column_end; column += width) {
                                 accumulate_simd_dot<Fused>(
                                     output_row, lhs_row, lhs_inner_stride,
-                                    rhs_data, columns, column, inner_block,
+                                    rhs_data, pitch, column, inner_block,
                                     inner_end, epilogue, row, inner_end == inner);
                             }
                         }
@@ -390,7 +407,7 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
                             auto sum = output_row[column];
                             for (std::size_t k = inner_block; k < inner_end; ++k) {
                                 sum += lhs_row[k * lhs_inner_stride] *
-                                       rhs_data[k * columns + column];
+                                       rhs_data[k * pitch + column];
                             }
                             if constexpr (Fused) {
                                 if (inner_end == inner) sum = epilogue->finish(sum, row, column);
@@ -399,6 +416,7 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
                         }
                     }
                 }
+                column_block = column_end;
             }
         }
     });
@@ -435,7 +453,7 @@ namespace {
 // independent so register blocking never changes the reduction order.
 template <int Rows>
 void prefill_tile(const float* x, std::size_t stride, const float* w,
-                  float* y, std::size_t n, std::size_t depth, bool first) {
+                  std::size_t pitch, float* y, std::size_t n, std::size_t depth, bool first) {
     auto load = [first](const float* p) {
         return first ? _mm256_setzero_ps() : _mm256_loadu_ps(p);
     };
@@ -445,8 +463,8 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
     if constexpr (Rows >= 3) { c0 = load(y + 2*n); c1 = load(y + 2*n + 8); }
     if constexpr (Rows >= 4) { d0 = load(y + 3*n); d1 = load(y + 3*n + 8); }
     for (std::size_t k = 0; k < depth; ++k) {
-        const auto lo = _mm256_loadu_ps(w + k*n);
-        const auto hi = _mm256_loadu_ps(w + k*n + 8);
+        const auto lo = _mm256_loadu_ps(w + k*pitch);
+        const auto hi = _mm256_loadu_ps(w + k*pitch + 8);
         auto update = [&](float scalar, __m256& left, __m256& right) {
             const auto v = _mm256_set1_ps(scalar);
 #if defined(__FMA__)
@@ -490,22 +508,26 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
         const bool short_chunk = optimize_short && m <= 4 && n >= 512 && n <= 1536;
         const std::size_t nc = short_chunk ? n : 64;
         const std::size_t kc = short_chunk ? 16 : 64;
-        split_columns(pool, m, rhs, 16, [&](std::size_t first, std::size_t last) {
+        // Give each worker adjacent vectors on wide panels so it consumes
+        // both halves of adjacent cache lines before handing off work.
+        const std::size_t tile = rhs.layout() == WeightLayout::Panel64 && n >= 1024 ? 32 : 16;
+        split_columns(pool, m, rhs, tile, [&](std::size_t first, std::size_t last) {
             for (std::size_t j = first; j < last; j += nc) {
                 for (std::size_t k = 0; k < inner; k += kc) {
                     const auto depth = std::min(kc, inner - k);
                     for (auto col = j; col < std::min(j + nc, last); col += 16) {
-                        const auto* w = rhs.data() + k*n + col;
+                        const auto pitch = rhs.row_stride();
+                        const auto* w = rhs.column_data(col) + k*pitch;
                         std::size_t row = 0;
                         for (; row + 4 <= m; row += 4)
-                            prefill_tile<4>(x + row*stride + k, stride, w, y + row*n + col, n, depth, k == 0);
+                            prefill_tile<4>(x + row*stride + k, stride, w, pitch, y + row*n + col, n, depth, k == 0);
                         if (row == m) continue;
                         const auto* tail = x + row*stride + k;
                         auto* dst = y + row*n + col;
                         switch (m - row) {
-                            case 1: prefill_tile<1>(tail, stride, w, dst, n, depth, k == 0); break;
-                            case 2: prefill_tile<2>(tail, stride, w, dst, n, depth, k == 0); break;
-                            case 3: prefill_tile<3>(tail, stride, w, dst, n, depth, k == 0); break;
+                            case 1: prefill_tile<1>(tail, stride, w, pitch, dst, n, depth, k == 0); break;
+                            case 2: prefill_tile<2>(tail, stride, w, pitch, dst, n, depth, k == 0); break;
+                            case 3: prefill_tile<3>(tail, stride, w, pitch, dst, n, depth, k == 0); break;
                         }
                     }
                 }
@@ -519,6 +541,37 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
     matmul_packed_simd(lhs, rhs, output, {}, pool);
 }
 
+#if defined(__AVX2__)
+namespace {
+// Consume one contiguous panel per worker. Eight independent accumulators
+// keep the output in registers until the entire K dimension is complete.
+void gemv_panel64(const float* x, std::size_t stride, const float* w,
+                  std::size_t inner, float* y) {
+    auto a = _mm256_setzero_ps();
+    auto b = a, c = a, d = a, e = a, f = a, g = a, h = a;
+    for (std::size_t k = 0; k < inner; ++k, w += 64) {
+        const auto v = _mm256_set1_ps(x[k * stride]);
+        auto update = [v](__m256 sum, const float* weights) {
+            const auto values = _mm256_loadu_ps(weights);
+#if defined(__FMA__)
+            return _mm256_fmadd_ps(v, values, sum);
+#else
+            return _mm256_add_ps(sum, _mm256_mul_ps(v, values));
+#endif
+        };
+        a = update(a, w);      b = update(b, w + 8);
+        c = update(c, w + 16); d = update(d, w + 24);
+        e = update(e, w + 32); f = update(f, w + 40);
+        g = update(g, w + 48); h = update(h, w + 56);
+    }
+    _mm256_storeu_ps(y, a);      _mm256_storeu_ps(y + 8, b);
+    _mm256_storeu_ps(y + 16, c); _mm256_storeu_ps(y + 24, d);
+    _mm256_storeu_ps(y + 32, e); _mm256_storeu_ps(y + 40, f);
+    _mm256_storeu_ps(y + 48, g); _mm256_storeu_ps(y + 56, h);
+}
+}  // namespace
+#endif
+
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
                       ThreadPool* pool) {
     validate_packed_matmul(lhs, rhs, output);
@@ -529,6 +582,13 @@ void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& out
         const auto* x = lhs.data<float>();
         const auto stride = static_cast<std::size_t>(lhs.strides()[1]);
         auto* y = output.data<float>();
+        if (rhs.layout() == WeightLayout::Panel64) {
+            split_columns(pool, 1, rhs, 64, [&](std::size_t first, std::size_t last) {
+                for (auto j = first; j < last; j += 64)
+                    gemv_panel64(x, stride, rhs.column_data(j), rhs.inner(), y + j);
+            });
+            return;
+        }
         // Stream adjacent weights while keeping up to 16 KiB of partial sums hot.
         // Each output follows the packed GEMM's K order and FMA policy.
         constexpr std::size_t tile = 4096;

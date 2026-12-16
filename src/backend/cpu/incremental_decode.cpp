@@ -55,17 +55,18 @@ struct DecoderLayer {
     std::optional<PackedMatMulRhs> gate;
 
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
-                 std::int64_t kv_width, std::int64_t f, bool gated)
+                 std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout)
         : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
           ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
-          query(parameter(g, prefix + "query_weight", {h, h})),
-          key(parameter(g, prefix + "key_weight", {h, kv_width})),
-          value(parameter(g, prefix + "value_weight", {h, kv_width})),
-          output(parameter(g, prefix + "out_weight", {h, h})),
-          up(parameter(g, prefix + "up_weight", {h, f})),
-          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h})) {
+          query(parameter(g, prefix + "query_weight", {h, h}), false, layout),
+          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, layout),
+          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, layout),
+          output(parameter(g, prefix + "out_weight", {h, h}), false, layout),
+          up(parameter(g, prefix + "up_weight", {h, f}), false, layout),
+          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false, layout) {
         if (gated)
-            gate.emplace(parameter(g, prefix + "gate_weight", {h, static_cast<std::int64_t>(up.columns())}));
+            gate.emplace(parameter(g, prefix + "gate_weight", {h, static_cast<std::int64_t>(up.columns())}),
+                         false, layout);
     }
 };
 
@@ -84,7 +85,8 @@ struct DecoderWeights {
         : embedding(parameter(g, "embedding", {inferred, inferred})),
           norm(parameter(g, legacy ? "norm_scale" : "final_norm_scale", {hidden_width()})),
           llama(options),
-          head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]})) {
+          head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]}), false,
+               options ? options->layout : WeightLayout::RowMajor) {
         if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
             throw std::invalid_argument("invalid decoder layer count or attention heads");
         const auto kv_heads = config.kv_heads.value_or(config.heads);
@@ -107,7 +109,8 @@ struct DecoderWeights {
         std::int64_t f = inferred;
         for (std::int64_t i = 0; i < config.layers; ++i) {
             const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
-            layers.emplace_back(g, prefix, hidden_width(), kv_width, f, llama.has_value());
+            layers.emplace_back(g, prefix, hidden_width(), kv_width, f, llama.has_value(),
+                                llama ? llama->layout : WeightLayout::RowMajor);
             f = static_cast<std::int64_t>(layers.back().up.columns());
         }
     }
@@ -130,6 +133,16 @@ DecoderPlan::DecoderPlan(std::shared_ptr<const DecoderWeights> weights) : weight
 
 DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOptions options) {
     return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
+}
+
+std::size_t DecoderPlan::packed_weight_bytes() const noexcept {
+    auto bytes = weights_->head.size_bytes();
+    for (const auto& layer : weights_->layers) {
+        bytes += layer.query.size_bytes() + layer.key.size_bytes() + layer.value.size_bytes()
+               + layer.output.size_bytes() + layer.up.size_bytes() + layer.down.size_bytes();
+        if (layer.gate) bytes += layer.gate->size_bytes();
+    }
+    return bytes;
 }
 
 DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator,
@@ -216,7 +229,9 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     }
     timer.finish(&DecodeProfile::embedding_ns);
     auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
+        if (rows == 1 && use_gemv_ && weights.layout() == WeightLayout::Panel64)
+            gemv_packed_simd(x, weights, out, pool_.get());
+        else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
     auto project_ffn = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {

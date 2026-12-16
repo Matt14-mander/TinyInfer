@@ -300,6 +300,17 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     };
     auto plan = make_plan(config);
     if (llama) {
+        auto panel_options = options;
+        panel_options.layout = cpu::WeightLayout::Panel64;
+        auto panels = cpu::DecoderPlan::llama(graph, config, panel_options);
+        require(panels.packed_weight_bytes() == plan.packed_weight_bytes(), "plan packing bytes");
+        auto row_ctx = plan.create_context();
+        auto panel_ctx = panels.create_context();
+        for (int t = 0; t < c; ++t) {
+            auto a = t ? row_ctx.decode(ids[t]) : row_ctx.prefill({ids[0]});
+            auto b = t ? panel_ctx.decode(ids[t]) : panel_ctx.prefill({ids[0]});
+            require(!std::memcmp(a.data(), b.data(), a.size_bytes()), "decoder panel logits mismatch");
+        }
         for (auto bad : {cpu::LlamaOptions{0}, {c, 0.f}, {c, 1e-5f, 1.f}})
             rejects<std::invalid_argument>([&]{ cpu::DecoderPlan::llama(graph, config, bad); });
         rejects<std::invalid_argument>([&]{ make_plan({h, config.layers}); });
@@ -587,7 +598,56 @@ void parallel_projections() {
     }
 }
 
+void panel_weights() {
+    using cpu::PackedMatMulRhs;
+    using cpu::WeightLayout;
+    cpu::ThreadPool pool(5, cpu::ThreadPolicy::Hybrid);
+    for (int n : {63, 64, 128, 192, 576, 1536, 1601}) {
+        constexpr int k = 263;
+        Tensor storage({n, k * 2});
+        for (std::size_t i = 0; i < storage.numel(); ++i)
+            storage.data<float>()[i] = (int((i * 17 + i / k) % 43) - 21) / 19.f;
+        auto w = storage.slice(1, 0, k * 2, 2);
+        PackedMatMulRhs old(w, true), panels(w, true, WeightLayout::Panel64);
+        require(panels.layout() == (n % 64 ? WeightLayout::RowMajor : WeightLayout::Panel64),
+                "unexpected panel fallback");
+        require(panels.size_bytes() == old.size_bytes(), "weight storage grew");
+        for (int col = 0; col < n; ++col)
+            for (int i = 0; i < k; ++i)
+                require(panels.column_data(col)[i * panels.row_stride()] == old.data()[i * n + col],
+                        "transposed strided packing");
+        for (int m : {1, 2, 7, 32}) {
+            Tensor input({m, 2*k}), reference({m, n}), output({m + 2, n});
+            for (std::size_t i = 0; i < input.numel(); ++i)
+                input.data<float>()[i] = (int(i % 17) - 8) / 21.f;
+            auto y = output.narrow(0, 1, m);
+            output.at(n - 1) = output.at((m + 1) * n) = 42.f;
+            for (int step : {1, 2}) {
+                auto x = input.slice(1, 0, k * step, step);
+                auto run = [&](const PackedMatMulRhs& weight, Tensor& out, cpu::ThreadPool* team) {
+                    if (m == 1) cpu::gemv_packed_simd(x, weight, out, team);
+                    else cpu::prefill_packed_simd(x, weight, out, true, team);
+                };
+                run(old, reference, nullptr);
+                run(panels, y, &pool);
+                require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "panel projection changed bits");
+                require(output.at(n - 1) == 42 && output.at((m + 1) * n) == 42, "panel output overflow");
+            }
+            auto x = input.narrow(1, 0, k);
+            cpu::GemmEpilogue epilogue(y.shape(), nullptr, 0.5f, 1.f, true);
+            cpu::matmul_packed_gemm(x, old, reference, epilogue, {3, 96, 31});
+            cpu::matmul_packed_gemm(x, panels, y, epilogue, {3, 96, 31});
+            require(!std::memcmp(y.data(), reference.data(), y.size_bytes()), "panel epilogue mismatch");
+        }
+    }
+    Tensor x({1, 0}), y({1, 128});
+    y.at(127) = 1;
+    cpu::gemv_packed_simd(x, PackedMatMulRhs(Tensor({0, 128}), false, WeightLayout::Panel64), y);
+    require(y.at(127) == 0, "empty panel projection");
+}
+
 int main() {
+    panel_weights();
     thread_pool_contract(cpu::ThreadPolicy::Fixed);
     thread_pool_contract(cpu::ThreadPolicy::Adaptive);
     thread_pool_contract(cpu::ThreadPolicy::Hybrid);
@@ -595,6 +655,7 @@ int main() {
     adaptive_teams();
     parallel_projections();
     short_prefill_shapes();
+    stacked({4, 2, 2}, 64, true);
     prefill_shapes();
     gemv_shapes();
     stacked({4, 2, 2}, 16, true);

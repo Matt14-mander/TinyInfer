@@ -15,19 +15,31 @@ struct MatMulBlockSize {
     std::size_t inner{32};
 };
 
+// Panel64 stores [N/64,K,64] without padding. Unsupported widths retain
+// [K,N]. data() exposes the actual physical layout reported by layout().
+enum class WeightLayout { RowMajor, Panel64 };
+
 class PackedMatMulRhs {
 public:
     explicit PackedMatMulRhs(const Tensor& rhs);
-    PackedMatMulRhs(const Tensor& rhs, bool transpose);
+    PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout = WeightLayout::RowMajor);
 
     std::size_t inner() const noexcept { return inner_; }
     std::size_t columns() const noexcept { return columns_; }
+    WeightLayout layout() const noexcept { return layout_; }
+    std::size_t row_stride() const noexcept { return layout_ == WeightLayout::Panel64 ? 64 : columns_; }
+    // Start of a column at k=0. Successive K values are row_stride() apart.
+    const float* column_data(std::size_t col) const noexcept {
+        if (layout_ == WeightLayout::RowMajor) return data() + col;
+        return data() + (col / 64) * inner_ * 64 + col % 64;
+    }
     const float* data() const noexcept { return data_.data(); }
     std::size_t size_bytes() const noexcept { return data_.size() * sizeof(float); }
 
 private:
     std::size_t inner_{0};
     std::size_t columns_{0};
+    WeightLayout layout_{WeightLayout::RowMajor};
     std::vector<float> data_;
 };
 
