@@ -56,6 +56,7 @@ public:
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
+    void enable_short_prefill(bool enabled) noexcept { use_short_prefill_ = enabled; }
     DecodeContext(const DecodeContext&) = delete;
     DecodeContext& operator=(const DecodeContext&) = delete;
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
@@ -83,6 +84,7 @@ private:
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
+    bool use_short_prefill_ = true;
 };
 
 }  // namespace tinyinfer::cpu

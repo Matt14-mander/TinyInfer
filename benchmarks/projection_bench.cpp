@@ -4,13 +4,41 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
 using namespace tinyinfer;
 using Clock = std::chrono::steady_clock;
 
-void run(const char* name, int k, int n, bool last_row_only) {
+void compare_short(const char* name, int k, int n, const std::vector<cpu::PackedMatMulRhs>& packed) {
+    for (int m : {2, 3, 4}) {
+        Tensor x({m, k}), baseline({m, n}), wide({m, n}), candidate({m, n});
+        for (std::size_t i = 0; i < x.numel(); ++i) x.data<float>()[i] = (int(i % 13) - 6) / 8.f;
+        Tensor* outputs[] = {&baseline, &wide, &candidate};
+        // Each variant occupies every timing slot twice per six sweeps.
+        constexpr int order[][3] = {{0,1,2}, {2,1,0}, {1,2,0}, {0,2,1}, {2,0,1}, {1,0,2}};
+        for (int trial = -1; trial < 12; ++trial) {
+            double us[3]{};
+            for (int id : order[(trial + 6) % 6]) {
+                const auto start = Clock::now();
+                for (const auto& weight : packed) {
+                    if (id == 1) cpu::matmul_packed_simd(x, weight, wide, {32, 256, 32});
+                    else cpu::prefill_packed_simd(x, weight, *outputs[id], id == 2);
+                }
+                us[id] = std::chrono::duration<double, std::micro>(Clock::now() - start).count() / packed.size();
+            }
+            for (std::size_t i = 0; i < baseline.numel(); ++i)
+                if (candidate.at(i) != baseline.at(i) || wide.at(i) != baseline.at(i))
+                    throw std::runtime_error("short projection mismatch");
+            if (trial >= 0)
+                std::cout << name << ',' << m << ',' << k << ',' << n << ',' << packed.size()
+                          << ',' << trial << ',' << us[0] << ',' << us[1] << ',' << us[2] << '\n';
+        }
+    }
+}
+
+void run(const char* name, int k, int n, bool last_row_only, bool short_only) {
     // Rotate at least 64 MiB of packed weights to approximate cross-layer reuse distance.
     // A single LM head already exceeds that budget.
     const std::size_t bytes = sizeof(float) * std::size_t(k) * n;
@@ -22,6 +50,7 @@ void run(const char* name, int k, int n, bool last_row_only) {
     std::vector<cpu::PackedMatMulRhs> packed;
     packed.reserve(copies);
     for (std::size_t i = 0; i < copies; ++i) packed.emplace_back(w);
+    if (short_only) return compare_short(name, k, n, packed);
 
     for (int m : {1, 4, 15, 32}) {
         if (last_row_only && m != 1) continue;
@@ -63,11 +92,17 @@ void run(const char* name, int k, int n, bool last_row_only) {
 }
 }  // namespace
 
-int main() {
-    std::cout << "projection,m,k,n,weight_copies,column_tile,simd_lanes,us,gflops,weight_gb_s\n";
-    run("q_o", 576, 576, false);
-    run("k_v", 576, 192, false);
-    run("up_gate", 576, 1536, false);
-    run("down", 1536, 576, false);
-    run("lm_head", 576, 49152, true);
+int main(int argc, char** argv) {
+    const bool short_only = argc == 2 && std::string_view(argv[1]) == "--compare-short";
+    if (argc != 1 && !short_only) {
+        std::cerr << "usage: tinyinfer_projection_bench [--compare-short]\n";
+        return 1;
+    }
+    if (short_only) std::cout << "projection,m,k,n,weight_copies,trial,p93_us,wide_us,new_us\n";
+    else std::cout << "projection,m,k,n,weight_copies,column_tile,simd_lanes,us,gflops,weight_gb_s\n";
+    run("q_o", 576, 576, false, short_only);
+    run("k_v", 576, 192, false, short_only);
+    run("up_gate", 576, 1536, false, short_only);
+    run("down", 1536, 576, false, short_only);
+    if (!short_only) run("lm_head", 576, 49152, true, false);
 }

@@ -423,7 +423,8 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
 }  // namespace
 #endif
 
-void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output) {
+void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
+                         bool optimize_short) {
 #if defined(__AVX2__)
     validate_packed_matmul(lhs, rhs, output);
     const auto m = static_cast<std::size_t>(lhs.shape()[0]);
@@ -432,8 +433,12 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
         const auto stride = static_cast<std::size_t>(lhs.strides()[0]);
         const auto* x = lhs.data<float>();
         auto* y = output.data<float>();
-        // Reuse a 16 KiB weight panel across the prompt chunk.
-        constexpr std::size_t nc = 64, kc = 64;
+        // With a single row tile, stream adjacent columns of fewer weight
+        // rows while the partial output fits in 24 KiB. Larger chunks reuse
+        // the original 64 x 64 panel across multiple row tiles.
+        const bool short_chunk = optimize_short && m <= 4 && n >= 512 && n <= 1536;
+        const std::size_t nc = short_chunk ? n : 64;
+        const std::size_t kc = short_chunk ? 16 : 64;
         for (std::size_t j = 0; j < n; j += nc) {
             for (std::size_t k = 0; k < inner; k += kc) {
                 const auto depth = std::min(kc, inner - k);
@@ -455,6 +460,8 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
         }
         return;
     }
+#else
+    (void)optimize_short;
 #endif
     matmul_packed_simd(lhs, rhs, output);
 }

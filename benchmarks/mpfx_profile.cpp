@@ -10,13 +10,14 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Tokens = std::vector<std::int32_t>;
 
-enum class Mode { Profile, Gemv, Prefill };
+enum class Mode { Profile, Gemv, Prefill, Short };
 
 void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int trial, Mode mode) {
     const bool compare = mode != Mode::Profile;
     auto plain = plan.create_context();
     plain.enable_gemv(mode != Mode::Gemv);
     plain.enable_prefill_gemm(mode != Mode::Prefill);
+    plain.enable_short_prefill(mode != Mode::Short);
     auto measured = plan.create_context();
     Tokens tokens;
     for (int i = 0; i < prompt + 8; ++i)
@@ -44,7 +45,7 @@ void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int tri
         if (compare) {
             std::cout << prompt << ',' << trial << ',' << step << ',' << off << ',' << on << ','
                       << baseline.up_gate_ns + baseline.down_ns << ',' << p.up_gate_ns + p.down_ns;
-            if (mode == Mode::Prefill)
+            if (mode == Mode::Prefill || mode == Mode::Short)
                 std::cout << ',' << baseline.qkv_ns + baseline.output_ns << ',' << p.qkv_ns + p.output_ns << '\n';
             else std::cout << ',' << baseline.head_ns << ',' << p.head_ns << '\n';
             continue;
@@ -63,17 +64,19 @@ int main(int argc, char** argv) try {
     Mode mode = Mode::Profile;
     if (argc == 3 && std::string_view(argv[2]) == "--compare-gemv") mode = Mode::Gemv;
     else if (argc == 3 && std::string_view(argv[2]) == "--compare-prefill") mode = Mode::Prefill;
+    else if (argc == 3 && std::string_view(argv[2]) == "--compare-short") mode = Mode::Short;
     else if (argc != 2)
-        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf [--compare-gemv|--compare-prefill]");
+        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf [--compare-gemv|--compare-prefill|--compare-short]");
     auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1], 72);
-    if (mode == Mode::Prefill)
+    if (mode == Mode::Prefill || mode == Mode::Short)
         std::cout << "prompt,trial,step,old_ns,new_ns,ffn_old_ns,ffn_new_ns,attn_proj_old_ns,attn_proj_new_ns\n";
     else if (mode == Mode::Gemv)
         std::cout << "prompt,trial,step,gemm_ns,gemv_ns,ffn_old_ns,ffn_new_ns,head_old_ns,head_new_ns\n";
     else std::cout << "prompt,trial,step,off_ns,on_ns,chunks,layer_batches,embedding_ns,norm_ns,qkv_ns,"
                  "rope_ns,attention_ns,softmax_ns,output_ns,residual_ns,up_gate_ns,activation_ns,"
                  "down_ns,logits_alloc_ns,head_ns,validate_ns\n";
-    for (int prompt : {1, 15, 64})
+    const Tokens prompts = mode == Mode::Short ? Tokens{2, 3, 4, 36} : Tokens{1, 15, 64};
+    for (int prompt : prompts)
         for (int trial = -1; trial < 4; ++trial)
             run(model.plan, model.config.vocabulary, prompt, trial, mode);
     return 0;

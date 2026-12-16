@@ -296,7 +296,7 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     } else if (d % 2 == 0) {
         rejects<std::invalid_argument>([&]{ cpu::DecoderPlan::llama(graph, config, options); });
     }
-    for (int chunk : {1, 2, 3, 5, 32}) splits(plan, ids, full, config.layers, chunk);
+    for (int chunk : {1, 2, 3, 4, 5, 32}) splits(plan, ids, full, config.layers, chunk);
     rejects<std::invalid_argument>([&]{ plan.create_context(default_allocator(), 0); });
     rejects<std::invalid_argument>([&]{ plan.create_context(default_allocator(), -1); });
     auto alloc = std::make_shared<FailNextAllocation>();
@@ -399,7 +399,30 @@ void prefill_shapes() {
     rejects<std::invalid_argument>([&]{ cpu::prefill_packed_simd(Tensor({4, 1}), packed, output); });
 }
 
+void short_prefill_shapes() {
+    for (int n : {496, 512, 576, 1536, 1552}) {
+        for (int k : {15, 16, 17, 67}) {
+            Tensor weight({k, n}), input({5, k}), buffer({5, n}), reference({5, n});
+            for (std::size_t i = 0; i < weight.numel(); ++i)
+                weight.data<float>()[i] = (int(i % 29) - 14) / 17.f;
+            for (std::size_t i = 0; i < input.numel(); ++i)
+                input.data<float>()[i] = (int(i % 11) - 5) / 7.f;
+            cpu::PackedMatMulRhs packed(weight);
+            for (int m : {2, 3, 4, 5}) {
+                auto x = input.narrow(0, 0, m);
+                auto y = buffer.narrow(0, 5 - m, m);
+                auto old = reference.narrow(0, 0, m);
+                cpu::prefill_packed_simd(x, packed, old, false);
+                cpu::prefill_packed_simd(x, packed, y);
+                for (std::size_t i = 0; i < y.numel(); ++i)
+                    require(y.data<float>()[i] == old.data<float>()[i], "short prefill mismatch");
+            }
+        }
+    }
+}
+
 int main() {
+    short_prefill_shapes();
     prefill_shapes();
     gemv_shapes();
     stacked({4, 2, 2}, 16, true);
