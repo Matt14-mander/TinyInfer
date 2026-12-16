@@ -10,9 +10,13 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Tokens = std::vector<std::int32_t>;
 
-void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int trial, bool compare) {
+enum class Mode { Profile, Gemv, Prefill };
+
+void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int trial, Mode mode) {
+    const bool compare = mode != Mode::Profile;
     auto plain = plan.create_context();
-    plain.enable_gemv(!compare);
+    plain.enable_gemv(mode != Mode::Gemv);
+    plain.enable_prefill_gemm(mode != Mode::Prefill);
     auto measured = plan.create_context();
     Tokens tokens;
     for (int i = 0; i < prompt + 8; ++i)
@@ -39,8 +43,10 @@ void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int tri
         if (trial < 0) continue;
         if (compare) {
             std::cout << prompt << ',' << trial << ',' << step << ',' << off << ',' << on << ','
-                      << baseline.up_gate_ns + baseline.down_ns << ',' << p.up_gate_ns + p.down_ns
-                      << ',' << baseline.head_ns << ',' << p.head_ns << '\n';
+                      << baseline.up_gate_ns + baseline.down_ns << ',' << p.up_gate_ns + p.down_ns;
+            if (mode == Mode::Prefill)
+                std::cout << ',' << baseline.qkv_ns + baseline.output_ns << ',' << p.qkv_ns + p.output_ns << '\n';
+            else std::cout << ',' << baseline.head_ns << ',' << p.head_ns << '\n';
             continue;
         }
         std::cout << prompt << ',' << trial << ',' << step << ',' << off << ',' << on << ','
@@ -54,18 +60,22 @@ void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int tri
 }  // namespace
 
 int main(int argc, char** argv) try {
-    const bool compare = argc == 3 && std::string_view(argv[2]) == "--compare-gemv";
-    if (argc != 2 && !compare)
-        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf [--compare-gemv]");
+    Mode mode = Mode::Profile;
+    if (argc == 3 && std::string_view(argv[2]) == "--compare-gemv") mode = Mode::Gemv;
+    else if (argc == 3 && std::string_view(argv[2]) == "--compare-prefill") mode = Mode::Prefill;
+    else if (argc != 2)
+        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf [--compare-gemv|--compare-prefill]");
     auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1], 72);
-    if (compare)
+    if (mode == Mode::Prefill)
+        std::cout << "prompt,trial,step,old_ns,new_ns,ffn_old_ns,ffn_new_ns,attn_proj_old_ns,attn_proj_new_ns\n";
+    else if (mode == Mode::Gemv)
         std::cout << "prompt,trial,step,gemm_ns,gemv_ns,ffn_old_ns,ffn_new_ns,head_old_ns,head_new_ns\n";
     else std::cout << "prompt,trial,step,off_ns,on_ns,chunks,layer_batches,embedding_ns,norm_ns,qkv_ns,"
                  "rope_ns,attention_ns,softmax_ns,output_ns,residual_ns,up_gate_ns,activation_ns,"
                  "down_ns,logits_alloc_ns,head_ns,validate_ns\n";
     for (int prompt : {1, 15, 64})
         for (int trial = -1; trial < 4; ++trial)
-            run(model.plan, model.config.vocabulary, prompt, trial, compare);
+            run(model.plan, model.config.vocabulary, prompt, trial, mode);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

@@ -370,7 +370,37 @@ void gemv_shapes() {
     require(output.at(0) == 0, "zero K did not clear output");
 }
 
+void prefill_shapes() {
+    for (int m : {1, 2, 3, 4, 5, 6, 15, 32}) {
+        for (int n : {7, 16, 31, 64, 80}) {
+            constexpr int k = 131;
+            Tensor input({m, k * 2}), weight({k, n}), buffer({m + 2, n}), reference({m, n});
+            for (std::size_t i = 0; i < input.numel(); ++i) input.at(i) = (int(i % 19) - 9) / 8.f;
+            for (std::size_t i = 0; i < weight.numel(); ++i) weight.at(i) = (int(i % 23) - 11) / 16.f;
+            cpu::PackedMatMulRhs packed(weight);
+            auto y = buffer.narrow(0, 1, m);
+            buffer.at(n - 1) = buffer.at((m + 1) * n) = 42.f;
+            for (int step : {2, 1}) {
+                auto x = input.slice(1, 0, k * step, step);
+                cpu::matmul_strided(x, weight, reference);
+                cpu::prefill_packed_simd(x, packed, y);
+                for (std::size_t i = 0; i < y.numel(); ++i)
+                    require(y.at(i) == reference.at(i), "prefill GEMM mismatch");
+                require(buffer.at(n - 1) == 42.f && buffer.at((m + 1) * n) == 42.f,
+                        "prefill GEMM overwrote adjacent rows");
+            }
+        }
+    }
+    Tensor empty({4, 0}), output({4, 16});
+    cpu::PackedMatMulRhs packed(Tensor({0, 16}));
+    output.at(63) = 5;
+    cpu::prefill_packed_simd(empty, packed, output);
+    require(output.at(63) == 0, "zero K did not clear prefill output");
+    rejects<std::invalid_argument>([&]{ cpu::prefill_packed_simd(Tensor({4, 1}), packed, output); });
+}
+
 int main() {
+    prefill_shapes();
     gemv_shapes();
     stacked({4, 2, 2}, 16, true);
     stacked({4, 3, 1}, 8, true);

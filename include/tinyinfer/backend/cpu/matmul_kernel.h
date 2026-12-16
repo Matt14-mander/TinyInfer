@@ -53,6 +53,9 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
 // Single-row FP32 projection [1,K] x [K,N]. Output must be disjoint from lhs.
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output);
 
+// Multi-row projections. Uses the same packing and K order as matmul_packed_simd.
+void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output);
+
 std::size_t matmul_simd_width() noexcept;
 
 // Conservative measured policy, not a claim that every supported fusion is faster.

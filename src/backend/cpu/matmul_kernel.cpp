@@ -378,6 +378,87 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
     run_packed<true>(lhs, rhs, output, block_size, &epilogue);
 }
 
+#if defined(__AVX2__)
+namespace {
+// One pair of weight vectors feeds up to four rows. Keep each dot product
+// independent so register blocking never changes the reduction order.
+template <int Rows>
+void prefill_tile(const float* x, std::size_t stride, const float* w,
+                  float* y, std::size_t n, std::size_t depth, bool first) {
+    auto load = [first](const float* p) {
+        return first ? _mm256_setzero_ps() : _mm256_loadu_ps(p);
+    };
+    auto a0 = load(y), a1 = load(y + 8);
+    __m256 b0, b1, c0, c1, d0, d1;
+    if constexpr (Rows >= 2) { b0 = load(y + n); b1 = load(y + n + 8); }
+    if constexpr (Rows >= 3) { c0 = load(y + 2*n); c1 = load(y + 2*n + 8); }
+    if constexpr (Rows >= 4) { d0 = load(y + 3*n); d1 = load(y + 3*n + 8); }
+    for (std::size_t k = 0; k < depth; ++k) {
+        const auto lo = _mm256_loadu_ps(w + k*n);
+        const auto hi = _mm256_loadu_ps(w + k*n + 8);
+        auto update = [&](float scalar, __m256& left, __m256& right) {
+            const auto v = _mm256_set1_ps(scalar);
+#if defined(__FMA__)
+            left = _mm256_fmadd_ps(v, lo, left);
+            right = _mm256_fmadd_ps(v, hi, right);
+#else
+            left = _mm256_add_ps(left, _mm256_mul_ps(v, lo));
+            right = _mm256_add_ps(right, _mm256_mul_ps(v, hi));
+#endif
+        };
+        update(x[k], a0, a1);
+        if constexpr (Rows >= 2) update(x[stride + k], b0, b1);
+        if constexpr (Rows >= 3) update(x[2*stride + k], c0, c1);
+        if constexpr (Rows >= 4) update(x[3*stride + k], d0, d1);
+    }
+    auto store = [](float* p, __m256 lo, __m256 hi) {
+        _mm256_storeu_ps(p, lo);
+        _mm256_storeu_ps(p + 8, hi);
+    };
+    store(y, a0, a1);
+    if constexpr (Rows >= 2) store(y + n, b0, b1);
+    if constexpr (Rows >= 3) store(y + 2*n, c0, c1);
+    if constexpr (Rows >= 4) store(y + 3*n, d0, d1);
+}
+}  // namespace
+#endif
+
+void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output) {
+#if defined(__AVX2__)
+    validate_packed_matmul(lhs, rhs, output);
+    const auto m = static_cast<std::size_t>(lhs.shape()[0]);
+    const auto n = rhs.columns(), inner = rhs.inner();
+    if (m >= 2 && n && n % 16 == 0 && inner && lhs.strides()[1] == 1) {
+        const auto stride = static_cast<std::size_t>(lhs.strides()[0]);
+        const auto* x = lhs.data<float>();
+        auto* y = output.data<float>();
+        // Reuse a 16 KiB weight panel across the prompt chunk.
+        constexpr std::size_t nc = 64, kc = 64;
+        for (std::size_t j = 0; j < n; j += nc) {
+            for (std::size_t k = 0; k < inner; k += kc) {
+                const auto depth = std::min(kc, inner - k);
+                for (auto col = j; col < std::min(j + nc, n); col += 16) {
+                    const auto* w = rhs.data() + k*n + col;
+                    std::size_t row = 0;
+                    for (; row + 4 <= m; row += 4)
+                        prefill_tile<4>(x + row*stride + k, stride, w, y + row*n + col, n, depth, k == 0);
+                    if (row == m) continue;
+                    const auto* tail = x + row*stride + k;
+                    auto* dst = y + row*n + col;
+                    switch (m - row) {
+                        case 1: prefill_tile<1>(tail, stride, w, dst, n, depth, k == 0); break;
+                        case 2: prefill_tile<2>(tail, stride, w, dst, n, depth, k == 0); break;
+                        case 3: prefill_tile<3>(tail, stride, w, dst, n, depth, k == 0); break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+#endif
+    matmul_packed_simd(lhs, rhs, output);
+}
+
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output) {
     validate_packed_matmul(lhs, rhs, output);
     if (lhs.shape()[0] != 1) throw std::invalid_argument("GEMV requires one input row");

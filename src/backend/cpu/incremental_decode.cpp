@@ -215,16 +215,24 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
     }
     timer.finish(&DecodeProfile::embedding_ns);
+    auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
+        if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out);
+        else matmul_packed_simd(x, weights, out);
+    };
+    auto project_ffn = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
+        if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out);
+        else project(x, weights, out);
+    };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
         const auto& layer = w.layers[i];
         auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
-        matmul_packed_simd(normalized, layer.query, projection);
+        project(normalized, layer.query, projection);
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
-        matmul_packed_simd(normalized, layer.key, key_rows);
-        matmul_packed_simd(normalized, layer.value, value_rows);
+        project(normalized, layer.key, key_rows);
+        project(normalized, layer.value, value_rows);
         projected_rows_ += rows;
         timer.finish(&DecodeProfile::qkv_ns);
         if (w.llama) {
@@ -240,18 +248,14 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1, profile);
         }
         timer.finish(&DecodeProfile::attention_ns);
-        matmul_packed_simd(normalized, layer.output, projection);
+        project(normalized, layer.output, projection);
         timer.finish(&DecodeProfile::output_ns);
         ops::add_out(residual, input, projection);
         timer.finish(&DecodeProfile::residual_ns);
         w.normalize(normalized, residual, layer.ffn_norm);
         timer.finish(&DecodeProfile::norm_ns);
-        auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-            if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out);
-            else matmul_packed_simd(x, weights, out);
-        };
-        project(normalized, layer.up, up);
-        if (layer.gate) project(normalized, *layer.gate, activated);
+        project_ffn(normalized, layer.up, up);
+        if (layer.gate) project_ffn(normalized, *layer.gate, activated);
         timer.finish(&DecodeProfile::up_gate_ns);
         if (layer.gate) {
             ops::swiglu_out(activated, activated, up);
@@ -259,7 +263,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             ops::relu_out(activated, up);
         }
         timer.finish(&DecodeProfile::activation_ns);
-        project(activated, layer.down, projection);
+        project_ffn(activated, layer.down, projection);
         timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
         timer.finish(&DecodeProfile::residual_ns);
