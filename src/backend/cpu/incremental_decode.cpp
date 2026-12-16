@@ -216,11 +216,11 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     }
     timer.finish(&DecodeProfile::embedding_ns);
     auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_);
-        else matmul_packed_simd(x, weights, out);
+        if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
+        else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
     auto project_ffn = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out);
+        if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
@@ -293,8 +293,8 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
-    if (use_gemv_) gemv_packed_simd(last, weights_->head, row);
-    else matmul_packed_simd(last, weights_->head, row);
+    if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
+    else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);
     auto logits = row.view({row.shape()[1]});
     for (std::size_t i = 0; i < logits.numel(); ++i)

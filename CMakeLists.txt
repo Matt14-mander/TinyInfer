@@ -57,7 +57,10 @@ add_library(tinyinfer
     src/backend/cpu/gemm_epilogue.cpp
     src/backend/cpu/operator_registry.cpp
     src/backend/cpu/matmul_kernel.cpp
+    src/backend/cpu/thread_pool.cpp
 )
+find_package(Threads REQUIRED)
+target_link_libraries(tinyinfer PUBLIC Threads::Threads)
 add_library(TinyInfer::tinyinfer ALIAS tinyinfer)
 target_compile_features(tinyinfer PUBLIC cxx_std_17)
 target_include_directories(tinyinfer PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

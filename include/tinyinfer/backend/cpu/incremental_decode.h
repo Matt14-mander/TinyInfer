@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tinyinfer/model/model.h"
+#include "tinyinfer/backend/cpu/thread_pool.h"
 
 #include <optional>
 
@@ -53,6 +54,8 @@ struct DecodeProfile {
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
 class DecodeContext {
 public:
+    // Set between calls. A null pool preserves single-thread execution.
+    void set_thread_pool(std::shared_ptr<ThreadPool> pool) { pool_ = std::move(pool); }
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
@@ -85,6 +88,7 @@ private:
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
     bool use_short_prefill_ = true;
+    std::shared_ptr<ThreadPool> pool_;
 };
 
 }  // namespace tinyinfer::cpu

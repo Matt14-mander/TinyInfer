@@ -286,9 +286,23 @@ void matmul_blocked(const Tensor& lhs, const Tensor& rhs, Tensor& output,
 }
 
 namespace {
+// Partition whole column tiles. Keep small weight sets local to avoid
+// a team wakeup for every narrow projection.
+template <class Fn>
+void split_columns(ThreadPool* pool, const PackedMatMulRhs& rhs, std::size_t tile, Fn fn) {
+    const auto n = rhs.columns();
+    if (!pool || pool->size() == 1 || rhs.size_bytes() < 512 * 1024 || n <= tile)
+        return fn(0, n);
+    const auto tiles = 1 + (n - 1) / tile;
+    pool->parallel_for(tiles, [&](std::size_t begin, std::size_t end) {
+        fn(begin * tile, end == tiles ? n : end * tile);
+    });
+}
+
 template <bool Fused>
 void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
-                Tensor& output, MatMulBlockSize block_size, const GemmEpilogue* epilogue) {
+                Tensor& output, MatMulBlockSize block_size, const GemmEpilogue* epilogue,
+                ThreadPool* pool = nullptr) {
     validate_packed_matmul(lhs, rhs, output);
     if (block_size.rows == 0 || block_size.columns == 0 ||
         block_size.inner == 0) {
@@ -312,52 +326,54 @@ void run_packed(const Tensor& lhs, const PackedMatMulRhs& rhs,
         return;
     }
 
-    for (std::size_t row_block = 0; row_block < rows;
-         row_block += block_size.rows) {
-        const auto row_end = std::min(row_block + block_size.rows, rows);
-        for (std::size_t column_block = 0; column_block < columns;
-             column_block += block_size.columns) {
-            const auto column_end =
-                std::min(column_block + block_size.columns, columns);
-            for (std::size_t inner_block = 0; inner_block < inner;
-                 inner_block += block_size.inner) {
-                const auto inner_end =
-                    std::min(inner_block + block_size.inner, inner);
-                for (std::size_t row = row_block; row < row_end; ++row) {
-                    const auto* lhs_row = lhs_data + row * lhs_row_stride;
-                    auto* output_row = output_data + row * columns;
-                    auto column = column_block;
-                    const auto width = simd_width();
-                    if (width > 1) {
-                        for (; column + width <= column_end; column += width) {
-                            accumulate_simd_dot<Fused>(
-                                output_row, lhs_row, lhs_inner_stride,
-                                rhs_data, columns, column, inner_block,
-                                inner_end, epilogue, row, inner_end == inner);
+    split_columns(pool, rhs, block_size.columns, [&](std::size_t first, std::size_t last) {
+        for (std::size_t row_block = 0; row_block < rows;
+             row_block += block_size.rows) {
+            const auto row_end = std::min(row_block + block_size.rows, rows);
+            for (std::size_t column_block = first; column_block < last;
+                 column_block += block_size.columns) {
+                const auto column_end =
+                    std::min(column_block + block_size.columns, last);
+                for (std::size_t inner_block = 0; inner_block < inner;
+                     inner_block += block_size.inner) {
+                    const auto inner_end =
+                        std::min(inner_block + block_size.inner, inner);
+                    for (std::size_t row = row_block; row < row_end; ++row) {
+                        const auto* lhs_row = lhs_data + row * lhs_row_stride;
+                        auto* output_row = output_data + row * columns;
+                        auto column = column_block;
+                        const auto width = simd_width();
+                        if (width > 1) {
+                            for (; column + width <= column_end; column += width) {
+                                accumulate_simd_dot<Fused>(
+                                    output_row, lhs_row, lhs_inner_stride,
+                                    rhs_data, columns, column, inner_block,
+                                    inner_end, epilogue, row, inner_end == inner);
+                            }
                         }
-                    }
-                    for (; column < column_end; ++column) {
-                        auto sum = output_row[column];
-                        for (std::size_t k = inner_block; k < inner_end; ++k) {
-                            sum += lhs_row[k * lhs_inner_stride] *
-                                   rhs_data[k * columns + column];
+                        for (; column < column_end; ++column) {
+                            auto sum = output_row[column];
+                            for (std::size_t k = inner_block; k < inner_end; ++k) {
+                                sum += lhs_row[k * lhs_inner_stride] *
+                                       rhs_data[k * columns + column];
+                            }
+                            if constexpr (Fused) {
+                                if (inner_end == inner) sum = epilogue->finish(sum, row, column);
+                            }
+                            output_row[column] = sum;
                         }
-                        if constexpr (Fused) {
-                            if (inner_end == inner) sum = epilogue->finish(sum, row, column);
-                        }
-                        output_row[column] = sum;
                     }
                 }
             }
         }
-    }
+    });
 }
 
 } // namespace
 
 void matmul_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs,
-                        Tensor& output, MatMulBlockSize block_size) {
-    run_packed<false>(lhs, rhs, output, block_size, nullptr);
+                        Tensor& output, MatMulBlockSize block_size, ThreadPool* pool) {
+    run_packed<false>(lhs, rhs, output, block_size, nullptr, pool);
 }
 
 void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
@@ -424,7 +440,7 @@ void prefill_tile(const float* x, std::size_t stride, const float* w,
 #endif
 
 void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
-                         bool optimize_short) {
+                         bool optimize_short, ThreadPool* pool) {
 #if defined(__AVX2__)
     validate_packed_matmul(lhs, rhs, output);
     const auto m = static_cast<std::size_t>(lhs.shape()[0]);
@@ -439,34 +455,37 @@ void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& 
         const bool short_chunk = optimize_short && m <= 4 && n >= 512 && n <= 1536;
         const std::size_t nc = short_chunk ? n : 64;
         const std::size_t kc = short_chunk ? 16 : 64;
-        for (std::size_t j = 0; j < n; j += nc) {
-            for (std::size_t k = 0; k < inner; k += kc) {
-                const auto depth = std::min(kc, inner - k);
-                for (auto col = j; col < std::min(j + nc, n); col += 16) {
-                    const auto* w = rhs.data() + k*n + col;
-                    std::size_t row = 0;
-                    for (; row + 4 <= m; row += 4)
-                        prefill_tile<4>(x + row*stride + k, stride, w, y + row*n + col, n, depth, k == 0);
-                    if (row == m) continue;
-                    const auto* tail = x + row*stride + k;
-                    auto* dst = y + row*n + col;
-                    switch (m - row) {
-                        case 1: prefill_tile<1>(tail, stride, w, dst, n, depth, k == 0); break;
-                        case 2: prefill_tile<2>(tail, stride, w, dst, n, depth, k == 0); break;
-                        case 3: prefill_tile<3>(tail, stride, w, dst, n, depth, k == 0); break;
+        split_columns(pool, rhs, 16, [&](std::size_t first, std::size_t last) {
+            for (std::size_t j = first; j < last; j += nc) {
+                for (std::size_t k = 0; k < inner; k += kc) {
+                    const auto depth = std::min(kc, inner - k);
+                    for (auto col = j; col < std::min(j + nc, last); col += 16) {
+                        const auto* w = rhs.data() + k*n + col;
+                        std::size_t row = 0;
+                        for (; row + 4 <= m; row += 4)
+                            prefill_tile<4>(x + row*stride + k, stride, w, y + row*n + col, n, depth, k == 0);
+                        if (row == m) continue;
+                        const auto* tail = x + row*stride + k;
+                        auto* dst = y + row*n + col;
+                        switch (m - row) {
+                            case 1: prefill_tile<1>(tail, stride, w, dst, n, depth, k == 0); break;
+                            case 2: prefill_tile<2>(tail, stride, w, dst, n, depth, k == 0); break;
+                            case 3: prefill_tile<3>(tail, stride, w, dst, n, depth, k == 0); break;
+                        }
                     }
                 }
             }
-        }
+        });
         return;
     }
 #else
     (void)optimize_short;
 #endif
-    matmul_packed_simd(lhs, rhs, output);
+    matmul_packed_simd(lhs, rhs, output, {}, pool);
 }
 
-void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output) {
+void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
+                      ThreadPool* pool) {
     validate_packed_matmul(lhs, rhs, output);
     if (lhs.shape()[0] != 1) throw std::invalid_argument("GEMV requires one input row");
 #if defined(__AVX2__)
@@ -475,33 +494,35 @@ void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& out
         const auto* x = lhs.data<float>();
         const auto stride = static_cast<std::size_t>(lhs.strides()[1]);
         auto* y = output.data<float>();
-        std::fill_n(y, n, 0.f);
         // Stream adjacent weights while keeping up to 16 KiB of partial sums hot.
         // Each output follows the packed GEMM's K order and FMA policy.
         constexpr std::size_t tile = 4096;
-        for (std::size_t begin = 0; begin < n; begin += tile) {
-            const auto end = std::min(n, begin + tile);
-            for (std::size_t k = 0; k < rhs.inner(); ++k) {
-                const auto* w = rhs.data() + k * n;
-                const float scalar = x[k * stride];
-                const auto a = _mm256_set1_ps(scalar);
-                auto j = begin;
-                for (; j + 8 <= end; j += 8) {
-                    const auto b = _mm256_loadu_ps(w + j);
-                    const auto sum = _mm256_loadu_ps(y + j);
+        split_columns(pool, rhs, 16, [&](std::size_t first, std::size_t last) {
+            for (std::size_t begin = first; begin < last; begin += tile) {
+                const auto end = std::min(last, begin + tile);
+                std::fill(y + begin, y + end, 0.f);
+                for (std::size_t k = 0; k < rhs.inner(); ++k) {
+                    const auto* w = rhs.data() + k * n;
+                    const float scalar = x[k * stride];
+                    const auto a = _mm256_set1_ps(scalar);
+                    auto j = begin;
+                    for (; j + 8 <= end; j += 8) {
+                        const auto b = _mm256_loadu_ps(w + j);
+                        const auto sum = _mm256_loadu_ps(y + j);
 #if defined(__FMA__)
-                    _mm256_storeu_ps(y + j, _mm256_fmadd_ps(a, b, sum));
+                        _mm256_storeu_ps(y + j, _mm256_fmadd_ps(a, b, sum));
 #else
-                    _mm256_storeu_ps(y + j, _mm256_add_ps(sum, _mm256_mul_ps(a, b)));
+                        _mm256_storeu_ps(y + j, _mm256_add_ps(sum, _mm256_mul_ps(a, b)));
 #endif
+                    }
+                    for (; j < end; ++j) y[j] += scalar * w[j];
                 }
-                for (; j < end; ++j) y[j] += scalar * w[j];
             }
-        }
+        });
         return;
     }
 #endif
-    matmul_packed_simd(lhs, rhs, output);
+    matmul_packed_simd(lhs, rhs, output, {}, pool);
 }
 
 std::size_t matmul_simd_width() noexcept {

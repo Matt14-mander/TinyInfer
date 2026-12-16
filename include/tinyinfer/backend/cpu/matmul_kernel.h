@@ -5,6 +5,7 @@
 
 #include "tinyinfer/core/tensor.h"
 #include "tinyinfer/backend/cpu/gemm_epilogue.h"
+#include "tinyinfer/backend/cpu/thread_pool.h"
 
 namespace tinyinfer::cpu {
 
@@ -42,7 +43,7 @@ void matmul_blocked(const Tensor& lhs, const Tensor& rhs, Tensor& output,
 
 // Uses reusable contiguous RHS packing and a platform SIMD micro-kernel.
 void matmul_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs,
-                        Tensor& output, MatMulBlockSize block_size = {});
+                        Tensor& output, MatMulBlockSize block_size = {}, ThreadPool* pool = nullptr);
 
 // Applies affine/ReLU before the final K-block store. Strided columns use a
 // separate direct epilogue fallback; zero-K products still apply the epilogue.
@@ -51,11 +52,12 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
                         MatMulBlockSize block_size = {});
 
 // Single-row FP32 projection [1,K] x [K,N]. Output must be disjoint from lhs.
-void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output);
+void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
+                      ThreadPool* pool = nullptr);
 
 // Multi-row projections. Uses the same packing and K order as matmul_packed_simd.
 void prefill_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
-                         bool optimize_short = true);
+                         bool optimize_short = true, ThreadPool* pool = nullptr);
 
 std::size_t matmul_simd_width() noexcept;
 
