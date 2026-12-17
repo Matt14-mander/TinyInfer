@@ -275,6 +275,19 @@ void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixe
     }
 }
 
+void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& weights,
+                                  Tensor& output, DecodeProfile* profile) {
+    const auto index = static_cast<std::size_t>(projection);
+    // Only decode has a committed prefix, even for the last short chunk of a prefill.
+    const auto team = length_ ? decode_teams_[index] : 0;
+    using Clock = std::chrono::steady_clock;
+    const auto start = profile ? Clock::now() : Clock::time_point{};
+    w8a8_->project(weights, output, pool_.get(), team);
+    if (profile)
+        profile->projection_ns[index] +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+}
+
 void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
                                   DecodeProfile* profile) {
     StageTimer timer(profile);
@@ -304,16 +317,16 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         quantization.finish(&DecodeProfile::quantize_ns);
         if (profile) ++profile->activation_quantizations;
     };
-    auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (w8a8_) w8a8_->project(weights, out, pool_.get());
+    auto project = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
+        if (w8a8_) project_w8a8(kind, weights, out, profile);
         else if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
-    auto project_ffn = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
+    auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
         if (!w8a8_ && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
-        else project(x, weights, out);
+        else project(kind, x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
         const auto& layer = w.layers[i];
@@ -321,11 +334,11 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
-        project(normalized, layer.query, projection);
+        project(Projection::Query, normalized, layer.query, projection);
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
-        project(normalized, layer.key, key_rows);
-        project(normalized, layer.value, value_rows);
+        project(Projection::Key, normalized, layer.key, key_rows);
+        project(Projection::Value, normalized, layer.value, value_rows);
         projected_rows_ += rows;
         timer.finish(&DecodeProfile::qkv_ns);
         if (w.llama) {
@@ -342,15 +355,15 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         }
         timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
-        project(normalized, layer.output, projection);
+        project(Projection::Output, normalized, layer.output, projection);
         timer.finish(&DecodeProfile::output_ns);
         ops::add_out(residual, input, projection);
         timer.finish(&DecodeProfile::residual_ns);
         w.normalize(normalized, residual, layer.ffn_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Up and Gate.
-        project_ffn(normalized, layer.up, up);
-        if (layer.gate) project_ffn(normalized, *layer.gate, activated);
+        project_ffn(Projection::Up, normalized, layer.up, up);
+        if (layer.gate) project_ffn(Projection::Gate, normalized, *layer.gate, activated);
         timer.finish(&DecodeProfile::up_gate_ns);
         if (layer.gate) {
             ops::swiglu_out(activated, activated, up);
@@ -359,7 +372,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         }
         timer.finish(&DecodeProfile::activation_ns);
         prepare(activated);
-        project_ffn(activated, layer.down, projection);
+        project_ffn(Projection::Down, activated, layer.down, projection);
         timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
         timer.finish(&DecodeProfile::residual_ns);
@@ -395,7 +408,7 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
         w8a8_->quantize(last);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (active) ++active->activation_quantizations;
-        w8a8_->project(weights_->head, row, pool_.get());
+        project_w8a8(Projection::Head, weights_->head, row, active);
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);

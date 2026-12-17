@@ -109,8 +109,12 @@ void offline_roundtrip(bool tied) {
             auto check_quantize_time = [&] {
                 const auto projections = profile.qkv_ns + profile.output_ns + profile.up_gate_ns +
                                          profile.down_ns + profile.head_ns;
-                if (profile.quantize_ns > projections)
+                auto accounted = profile.quantize_ns;
+                for (auto ns : profile.projection_ns) accounted += ns;
+                if (accounted > projections)
                     throw std::runtime_error("quantization time exceeds projection time");
+                if (mixed && profile.projection_ns[static_cast<std::size_t>(Projection::Head)])
+                    throw std::runtime_error("FP32 head counted as integer projection");
             };
             check_quantize_time();
             equal(a.decode(2), b.decode(2, &profile));
@@ -125,7 +129,10 @@ void offline_roundtrip(bool tied) {
             b.enable_w8a8(false);
             auto baseline = offline.plan.create_context();
             profile.quantize_ns = 42;
+            profile.projection_ns.fill(42);
             equal(b.prefill({0, 1}, &profile), baseline.prefill({0, 1}));
+            for (auto ns : profile.projection_ns)
+                if (ns) throw std::runtime_error("stale integer projection profile");
             if (profile.activation_quantizations || profile.quantize_ns)
                 throw std::runtime_error("stale activation profile after disabling W8A8");
             if (!mixed && group == 128) {

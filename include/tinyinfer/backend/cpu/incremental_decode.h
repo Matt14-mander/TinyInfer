@@ -4,6 +4,7 @@
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/thread_pool.h"
 
+#include <array>
 #include <optional>
 
 namespace tinyinfer::cpu {
@@ -57,6 +58,9 @@ private:
     std::shared_ptr<DecoderWeights> weights_;
 };
 
+enum class Projection : std::size_t { Query, Key, Value, Output, Up, Gate, Down, Head, Count };
+using DecodeTeams = std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>;
+
 // Per-call CPU wall time in nanoseconds. softmax_ns is included in attention_ns.
 // Pass an output pointer to enable measurement. Published only on success.
 struct DecodeProfile {
@@ -67,6 +71,8 @@ struct DecodeProfile {
     std::size_t chunks = 0, layer_batches = 0;
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
+    // W8A8 projection calls only, including dispatch but excluding activation conversion.
+    std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};
 };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
@@ -74,6 +80,8 @@ class DecodeContext {
 public:
     // Set between calls. A null pool preserves single-thread execution.
     void set_thread_pool(std::shared_ptr<ThreadPool> pool) { pool_ = std::move(pool); }
+    // W8A8 decode only. Zero entries keep the original scheduling heuristic.
+    void set_decode_teams(DecodeTeams teams) noexcept { decode_teams_ = teams; }
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
@@ -110,6 +118,9 @@ private:
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
     std::optional<W8A8Workspace> w8a8_;
+    DecodeTeams decode_teams_{};
+    void project_w8a8(Projection projection, const PackedMatMulRhs& weights, Tensor& output,
+                      DecodeProfile* profile);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;

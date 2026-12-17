@@ -334,6 +334,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     }
                     prepared.preinterleave_w8a8();
                     auto fast = prepared.create_context(default_allocator(), 2);
+                    fast.set_thread_pool(std::make_shared<cpu::ThreadPool>(3, cpu::ThreadPolicy::Hybrid));
+                    fast.set_decode_teams({3,1,1,2,3,2,3,16});
                     prepared.preinterleave_w8a8();
                     require(prepared.preinterleaved() && fast.w8a8_kernel() == cpu::default_w8a8_kernel() &&
                             prepared.packed_weight_bytes() == mixed.packed_weight_bytes(), "prepared plan");
@@ -902,6 +904,10 @@ void dynamic_int8(int group) {
     packed.preinterleave_w8a8();
     scratch.project(packed, parallel, &pool);
     require(!std::memcmp(result.data(), parallel.data(), result.size_bytes()), "parallel K4 mismatch");
+    for (auto team : {1u,2u,3u,8u}) {
+        scratch.project(packed, parallel, &pool, team);
+        require(!std::memcmp(result.data(), parallel.data(), result.size_bytes()), "explicit team mismatch");
+    }
     // Independent dense reference, with no access to packed bytes or stored scales.
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < n; ++c) {

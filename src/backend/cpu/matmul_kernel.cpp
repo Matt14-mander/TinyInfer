@@ -365,12 +365,13 @@ std::size_t projection_threads(const ThreadPool& pool, std::size_t rows,
 namespace {
 template <class Fn>
 void split_columns(ThreadPool* pool, std::size_t rows, const PackedMatMulRhs& rhs,
-                   std::size_t tile, Fn fn) {
+                   std::size_t tile, Fn fn, std::size_t requested = 0) {
     const auto n = rhs.columns();
     if (!pool || pool->size() == 1 || n <= tile) return fn(0, n);
     const auto tiles = 1 + (n - 1) / tile;
     // INT8 reduces traffic but still performs the full FP32 MAC count.
-    const auto team = projection_threads(*pool, rows, rhs.inner() * n * sizeof(float), tiles);
+    const auto team = requested ? std::min({requested, pool->size(), tiles}) :
+        projection_threads(*pool, rows, rhs.inner() * n * sizeof(float), tiles);
     if (team == 1) return fn(0, n);
     // Claim independent tiles on demand so faster cores can take extra
     // columns. No reduction crosses a worker boundary.
@@ -842,7 +843,8 @@ void W8A8Workspace::quantize(const Tensor& input) {
     rows_ = static_cast<std::size_t>(input.shape()[0]);
 }
 
-void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool) const {
+void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool,
+                            std::size_t team) const {
     if (!rows_) throw std::logic_error("W8A8 requires a quantized input");
     const auto n = rhs.columns();
     if (rhs.layout() != WeightLayout::Int8Panel64 || rhs.inner() != width_ ||
@@ -913,7 +915,7 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
                 }
             }
         }
-    });
+    }, team);
 }
 
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,

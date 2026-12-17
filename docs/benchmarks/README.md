@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.5.3 SmolLM2 W8A8 Decode](decode-scaling/README.md) covers projection
+  scheduling, worker latency, LLC counters and read throughput.
+
 - [ROG CUDA Phase 5.4](rog-cuda-phase5.4.md): six-process fixed-target E2E gates
   passed, tiny-model CPU controls, preparation/transfer/resident timing and
   Windows process/device-wide memory snapshots with explicit limitations.

@@ -79,7 +79,9 @@ public:
                   W8A8Kernel kernel = W8A8Kernel::Auto);
     W8A8Kernel kernel() const noexcept { return kernel_; }
     void quantize(const Tensor& input);
-    void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr) const;
+    // Zero uses the pool policy. Explicit teams are bounded by pool and tile count.
+    void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr,
+                 std::size_t team = 0) const;
     std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
 private:
     W8A8Kernel kernel_;
