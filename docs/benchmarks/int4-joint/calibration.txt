@@ -1,0 +1,24 @@
+When the rain finally stopped, the children went
+A recipe for bread usually begins with flour and
+The museum opens at nine every
+If a train travels fifty miles in one hour, then
+We left a note on the kitchen table so that
+To find the area of a circle, multiply
+A compass needle points towards the
+Please list two differences between a river and a
+The old bridge was closed because
+A library card allows a reader to
+When a battery runs out of power, it needs to be
+She opened the envelope and found
+def absolute(x):
+while index < len(values):
+from collections import
+if __name__ ==
+SELECT name FROM users WHERE
+for key, value in data.items():
+雨停了，窗外出现了
+一年有十二个
+北京的冬天比较
+为了节约用水，我们可以
+这段程序的运行时间取决于
+太阳从东方升起，在

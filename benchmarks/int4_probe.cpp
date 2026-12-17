@@ -21,7 +21,7 @@ double log_partition(const Tensor& logits) {
     return top + std::log(z);
 }
 
-void measure(const Tensor& ref, const Tensor& test) {
+std::pair<double,double> measure(const Tensor& ref, const Tensor& test) {
     const auto* a = ref.data<float>();
     const auto* b = test.data<float>();
     const auto za = log_partition(ref), zb = log_partition(test);
@@ -32,12 +32,13 @@ void measure(const Tensor& ref, const Tensor& test) {
         sq += d*d;
     }
     if (!std::isfinite(kl) || kl < -1e-8) throw std::runtime_error("invalid KL divergence");
-    std::cout << ',' << std::max(0.,kl) << ',' << std::sqrt(sq/ref.numel()) << '\n';
+    return {std::max(0.,kl), std::sqrt(sq/ref.numel())};
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 4) throw std::invalid_argument("expected model.mpf calibration.txt group");
+    const bool joint = argc == 5 && std::string(argv[4]) == "joint";
+    if (argc != 4 && !joint) throw std::invalid_argument("expected model.mpf calibration.txt group [joint]");
     const auto group = std::stoul(argv[3]);
     std::ifstream input(argv[2]);
     std::vector<Tokens> probes;
@@ -55,8 +56,8 @@ int main(int argc, char** argv) try {
     const auto total = a.plan.packed_weight_bytes();
     const auto base = b.plan.packed_weight_bytes();
     auto pool = std::make_shared<ThreadPool>(16,ThreadPolicy::Hybrid,CoreAffinity::Unbound,40);
-    auto forward = [&] {
-        auto ctx = a.plan.create_context();
+    auto forward = [&](DecoderPlan& plan) {
+        auto ctx = plan.create_context();
         ctx.set_thread_pool(pool);
         std::vector<Tensor> logits;
         for (const auto& ids : probes) {
@@ -65,7 +66,30 @@ int main(int argc, char** argv) try {
         }
         return logits;
     };
-    const auto reference = forward();
+    const auto reference = forward(a.plan);
+    if (joint) {
+        // One complete mask per line. Keep both plans resident across search rounds.
+        // The last bit denotes the output head. Only exchange changed matrices.
+        const std::size_t count = 7 * a.config.layers;
+        std::string active(count + 1, '0');
+        for (std::string mask; std::getline(std::cin, mask);) {
+            if (mask.size() != active.size() || mask.find_first_not_of("01") != std::string::npos)
+                throw std::invalid_argument("invalid joint calibration mask");
+            for (std::size_t i = 0; i <= count; ++i) {
+                if (active[i] != mask[i])
+                    Int4Probe::exchange(a.plan, b.plan, i / 7,
+                                        i == count ? Projection::Head : static_cast<Projection>(i % 7));
+            }
+            active = mask;
+            const auto results = forward(b.plan);
+            double loss = 0;
+            for (std::size_t i = 0; i < probes.size(); ++i)
+                loss += measure(reference[i], results[i]).first;
+            std::cout << b.plan.packed_weight_bytes() << ' ' << std::setprecision(15)
+                      << loss / probes.size() << std::endl;
+        }
+        return 0;
+    }
     std::cout << std::setprecision(12)
               << "group,base_bytes,layer,projection,extra_bytes,sample,kl,rmse\n";
     const char* names[] = {"q","k","v","o","up","gate","down","head","layer"};
@@ -78,11 +102,12 @@ int main(int argc, char** argv) try {
         };
         toggle();
         const auto cost = total - a.plan.packed_weight_bytes();
-        const auto results = forward();
+        const auto results = forward(a.plan);
         toggle();
         for (std::size_t i = 0; i < probes.size(); ++i) {
             std::cout << group << ',' << base << ',' << layer << ',' << names[kind] << ',' << cost << ',' << i;
-            measure(reference[i],results[i]);
+            const auto [kl, rmse] = measure(reference[i],results[i]);
+            std::cout << ',' << kl << ',' << rmse << '\n';
         }
         std::cout.flush();
     };
@@ -91,7 +116,7 @@ int main(int argc, char** argv) try {
         for (int i = 0; i < 7; ++i) probe(layer,i);
         probe(layer,8);
     }
-    const auto replay = forward();
+    const auto replay = forward(a.plan);
     for (std::size_t i = 0; i < probes.size(); ++i)
         if (!std::equal(reference[i].data<float>(),reference[i].data<float>()+reference[i].numel(),
                         replay[i].data<float>())) throw std::runtime_error("reference not restored");

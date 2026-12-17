@@ -1,0 +1,9 @@
+mode,fresh_targets,fresh_ppl,fresh_top1,contains_answer,prompts
+w8a8,726,9.540377864389525,390,8,capital extract planet color opposite sum fruit german
+g64_head,726,13.413382200839267,254,6,capital extract math animal opposite german
+static_low,726,12.081809358840399,297,5,capital extract animal opposite fruit
+joint_low,726,11.591009048343533,297,7,capital extract planet animal opposite fruit german
+static_mid,726,10.987712294938946,301,8,capital extract math translate animal opposite fruit german
+joint_mid,726,11.053697754030605,302,6,capital extract animal opposite fruit german
+static_high,726,10.409827531201332,312,8,capital extract translate animal opposite sum fruit german
+joint_high,726,10.559455100070437,312,6,capital extract animal opposite fruit german

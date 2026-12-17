@@ -1,0 +1,22 @@
+{
+  "texts": {
+    "garden": "On Saturday morning, Clara took a basket and walked to the community garden. The tomatoes had finally turned red, and the beans were growing faster than anyone expected. She picked only what she needed for dinner and left the rest for the other families. At the gate she met a neighbor who was carrying a box of fresh herbs. They decided to trade a handful of basil for two large tomatoes. That evening, Clara made a simple soup and shared it with the people who had helped her plant the seeds in April.",
+    "science": "Sound travels through air as a series of changes in pressure. When a guitar string moves back and forth, it pushes and pulls on the air around it. The disturbance spreads outward from the instrument until it reaches the listener. The rate of vibration determines the pitch of the note, while the size of the movement affects its loudness. Tightening a string changes its tension and usually makes the pitch higher. A musician can also shorten the vibrating part of the string by pressing it against a fret on the neck of the guitar.",
+    "notice": "Dear team,\n\nWe will move the weekly design review to Thursday afternoon because several colleagues are attending a workshop on Wednesday. Please send your draft to the project owner before noon and include a short list of decisions that still need discussion. We will spend the first ten minutes reviewing last week's action items. The rest of the meeting will be reserved for questions and feedback. If you cannot attend, please leave a comment in the shared document and ask a colleague to present your proposal. Thank you for making time for this change.",
+    "market": "周六清晨，小镇的集市刚刚开门。卖水果的老人把苹果和梨分开放好，在每个篮子旁边写上价格。小林买了几样新鲜蔬菜，又去街角的面包店给家人带了一份早餐。回家的路上，她看见几个孩子正坐在树下画画。",
+    "sorting": "def group_by_length(words):\n    \"\"\"Return a mapping from word length to sorted unique words.\"\"\"\n    groups = {}\n    for word in words:\n        word = word.strip().lower()\n        if not word:\n            continue\n        groups.setdefault(len(word), set()).add(word)\n    return {size: sorted(group) for size, group in groups.items()}\n\n\nif __name__ == '__main__':\n    words = ['red', 'green', 'blue', 'RED']\n    print(group_by_length(words))\n",
+    "sql": "CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY,\n    customer_id INTEGER NOT NULL,\n    amount DECIMAL(10, 2) NOT NULL,\n    created_at DATE NOT NULL\n);\n\nSELECT customer_id, COUNT(*) AS order_count,\n       SUM(amount) AS total_amount\nFROM orders\nWHERE created_at >= '2025-01-01'\nGROUP BY customer_id\nHAVING COUNT(*) > 1\nORDER BY total_amount DESC, customer_id ASC\nLIMIT 10;\n"
+  },
+  "chats": {
+    "planet": ["Which planet is known as the Red Planet? Give only its name.", "Mars"],
+    "animal": ["Choose cat or dog. Which animal usually barks? Answer with one word.", "dog"],
+    "color": ["The green box contains a book. The blue box contains a pen. What color is the box with the pen? One word only.", "blue"],
+    "opposite": ["Give the opposite of hot in one English word.", "cold"],
+    "sum": ["What is 3 plus 5? Answer with only the number.", "8"],
+    "fruit": ["Which is a fruit, a pear or a chair? Reply with the noun alone.", "pear"],
+    "python_len": ["In Python, what does len([1, 2, 3]) return? Give only the digit.", "3"],
+    "german": ["Translate the word 'water' into German. Give only the translation.", "Wasser"],
+    "reason": ["Why does a wet towel dry more quickly in a breeze? Give one short sentence.", null],
+    "story": ["Write one sentence about a fox finding a lost key.", null]
+  }
+}

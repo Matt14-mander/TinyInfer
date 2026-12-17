@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.3 SmolLM2 joint INT8 recovery](int4-joint/README.md) compares iterative
+  and additive selection at three weight budgets on an expanded evaluation set.
+
 - [P10.6.2 SmolLM2 selective INT8](int4-selective/README.md) measures layer
   and projection sensitivity and compares selective recovery at a fixed weight budget.
 
