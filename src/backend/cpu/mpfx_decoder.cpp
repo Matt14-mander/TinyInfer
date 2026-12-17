@@ -1,6 +1,30 @@
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
+#include <fstream>
+
 namespace tinyinfer::cpu {
+
+Int4Plan read_int4_plan(const std::string& path) {
+    std::ifstream file(path);
+    Int4Plan plan;
+    auto& overrides = plan.overrides;
+    auto& group = plan.quantization.group_size;
+    std::int64_t layers, budget;
+    if (!(file >> group >> layers >> budget >> overrides.int8_head) ||
+        (group != 32 && group != 64 && group != 128) || layers < 1 || layers > 128 ||
+        budget <= 0 || static_cast<std::uint64_t>(budget) > SIZE_MAX)
+        throw std::invalid_argument("invalid mixed precision plan");
+    overrides.int8_layers.resize(static_cast<std::size_t>(layers));
+    overrides.max_packed_bytes = static_cast<std::size_t>(budget);
+    for (file >> std::ws; !file.eof(); file >> std::ws) {
+        std::size_t layer, kind;
+        if (!(file >> layer >> kind) || layer >= overrides.int8_layers.size() ||
+            kind >= LayerPrecision{}.size() || overrides.int8_layers[layer][kind])
+            throw std::invalid_argument("invalid or repeated projection");
+        overrides.int8_layers[layer][kind] = true;
+    }
+    return plan;
+}
 
 MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity,
                               WeightLayout layout, Int8Options int8, Int4Overrides int4) {

@@ -8,10 +8,11 @@ namespace tinyinfer::cpu {
 // Single-pass MPFQ reader. The validated header determines all tensor shapes.
 class PackedCheckpoint {
 public:
-    explicit PackedCheckpoint(std::ifstream&& after_magic, std::optional<std::int64_t> capacity);
+    explicit PackedCheckpoint(std::ifstream&& after_magic, std::optional<std::int64_t> capacity,
+                              bool k4);
     MpfxDecoder load();
     Tensor tensor(const Shape& shape);
-    PackedMatMulRhs matrix(std::size_t k, std::size_t n, bool fp32 = false);
+    PackedMatMulRhs matrix(std::size_t k, std::size_t n, Projection kind, std::size_t layer = 0);
 
     mpfx::ModelConfig config;
     LlamaOptions options;

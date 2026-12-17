@@ -16,15 +16,18 @@ void write(std::ofstream& out, T value) {
 }
 
 // Zero residual branches isolate embedding lookup, final RMS and head orientation.
-void fixture(bool tied, float scale = 1.f, bool dense = false) {
+void fixture(bool tied, float scale = 1.f, bool dense = false, bool wide = false) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.write("MPFX0001", 8);
-    for (std::int32_t n : {1, 2, 3, 1, 1, 3, 4, 2}) write(out, n);
+    const int layers = wide ? 2 : 1;
+    const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? 128 : 3;
+    const int heads = wide ? 2 : 1;
+    for (std::int32_t n : {layers, h, f, heads, 1, vocab, 4, 2}) write(out, n);
     write(out, 0.5f);
     write(out, 100.f);
     write<std::uint32_t>(out, tied);
-    write<std::uint32_t>(out, tied ? 11 : 12);
+    write<std::uint32_t>(out, 9*layers + (tied ? 2 : 3));
     auto tensor = [&](const std::string& name, std::initializer_list<int> shape,
                       std::vector<float> values = {}) {
         write<std::uint32_t>(out, static_cast<std::uint32_t>(name.size()));
@@ -43,16 +46,25 @@ void fixture(bool tied, float scale = 1.f, bool dense = false) {
         values.resize(n);
         for (float value : values) write(out, value);
     };
-    tensor("model.embed_tokens.weight", {3, 2}, {1, 0, 0, 1, 3, 4});
-    tensor("model.norm.weight", {2}, {scale, 2});
-    if (!tied) tensor("lm_head.weight", {2, 3}, {5, 6, 7, 8, 9, 10});
-    const std::string p = "model.layers.0.";
-    tensor(p + "input_layernorm.weight", {2}, {1, 1});
-    tensor(p + "post_attention_layernorm.weight", {2}, {1, 1});
-    for (auto proj : {"q", "k", "v", "o"}) tensor(p + "self_attn." + proj + "_proj.weight", {2, 2});
-    tensor(p + "mlp.gate_proj.weight", {2, 3});
-    tensor(p + "mlp.up_proj.weight", {2, 3});
-    tensor(p + "mlp.down_proj.weight", {3, 2});
+    if (wide) {
+        tensor("model.embed_tokens.weight", {vocab, h});
+        tensor("model.norm.weight", {h});
+        if (!tied) tensor("lm_head.weight", {h, vocab});
+    } else {
+        tensor("model.embed_tokens.weight", {3, 2}, {1, 0, 0, 1, 3, 4});
+        tensor("model.norm.weight", {2}, {scale, 2});
+        if (!tied) tensor("lm_head.weight", {2, 3}, {5, 6, 7, 8, 9, 10});
+    }
+    for (int layer = 0; layer < layers; ++layer) {
+        const std::string p = "model.layers." + std::to_string(layer) + ".";
+        tensor(p + "input_layernorm.weight", {h}, {1, 1});
+        tensor(p + "post_attention_layernorm.weight", {h}, {1, 1});
+        for (auto proj : {"q", "o"}) tensor(p + "self_attn." + proj + "_proj.weight", {h, h});
+        for (auto proj : {"k", "v"}) tensor(p + "self_attn." + proj + "_proj.weight", {h, h/heads});
+        tensor(p + "mlp.gate_proj.weight", {h, f});
+        tensor(p + "mlp.up_proj.weight", {h, f});
+        tensor(p + "mlp.down_proj.weight", {f, h});
+    }
 }
 
 template<class Error, class F>
@@ -159,10 +171,120 @@ void offline_roundtrip(bool tied) {
         }
     }
 }
+void mixed_roundtrip(bool tied) {
+    using namespace tinyinfer::cpu;
+    const std::string file = std::string(path) + "q";
+    rejects<std::invalid_argument>([&] { export_int4_mpfx(path, file); }); // unaligned fixture
+    fixture(tied, 1.f, true, true);
+    Int4Plan selection;
+    selection.overrides.int8_layers.resize(1);
+    rejects<std::invalid_argument>([&] { export_int4_mpfx(path, file, selection); });
+    selection.overrides.int8_layers.resize(2);
+    selection.overrides.int8_head = selection.quantization.fp32_head = true;
+    rejects<std::invalid_argument>([&] { export_int4_mpfx(path, file, selection); });
+    selection.overrides.max_packed_bytes = 1;
+    selection.quantization.fp32_head = false;
+    rejects<std::length_error>([&] { export_int4_mpfx(path, file, selection); });
+    if (std::filesystem::exists(file)) throw std::runtime_error("failed export left a file");
+
+    for (std::size_t group : {32, 64, 128}) {
+        for (int mode : {0, 1, 2}) {
+            Int4Plan plan;
+            plan.quantization = {group, mode == 2};
+            auto& overrides = plan.overrides;
+            overrides.int8_head = mode == 1;
+            overrides.int8_attention = mode == 2;
+            overrides.int8_layers.resize(2);
+            if (mode) {
+                overrides.int8_layers[0][static_cast<unsigned>(Projection::Query)] = true;
+                overrides.int8_layers[0][static_cast<unsigned>(Projection::Gate)] = true;
+                overrides.int8_layers[1][static_cast<unsigned>(Projection::Down)] = true;
+            }
+            auto online = load_mpfx_decoder(path, 3, WeightLayout::Int4K4, plan.quantization, overrides);
+            const auto bytes = online.plan.packed_weight_bytes();
+            overrides.max_packed_bytes = bytes;
+            export_int4_mpfx(path, file, plan);
+            rejects<std::runtime_error>([&] { export_int4_mpfx(path, file, plan); });
+            auto offline = load_mpfx_decoder(file, 3);
+            if (!offline.plan.preinterleaved() || offline.plan.int8_options() ||
+                offline.config.tied != tied || offline.plan.packed_weight_bytes() != bytes ||
+                std::filesystem::file_size(file) != 56 + 2 + 4*128*(128+5) + bytes + 8)
+                throw std::runtime_error("wrong MPFQ0002 size or layout");
+            rejects<std::invalid_argument>([&] { load_mpfx_decoder(file, 5); });
+            if (mode == 1 && group == 64) {
+                std::ifstream input(file, std::ios::binary);
+                const std::string original((std::istreambuf_iterator<char>(input)), {});
+                input.close();
+                if (original.substr(0,8) != "MPFQ0002" || original[56] != 33 || original[57] != 64)
+                    throw std::runtime_error("wrong mask order");
+                auto malformed = [&](std::string data) {
+                    std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), data.size());
+                    rejects<std::exception>([&] { load_mpfx_decoder(file); });
+                };
+                malformed(original.substr(0,57));
+                malformed(original + "x");
+                auto damaged = original;
+                damaged.back() ^= 1;
+                malformed(damaged);
+                // Recompute FNV so the semantic checks must reject the payload.
+                auto corrupt = [&](std::size_t at, unsigned char value) {
+                    auto data = original;
+                    data[at] = static_cast<char>(value);
+                    std::uint64_t hash = 14695981039346656037ULL;
+                    for (std::size_t i = 8; i < data.size()-8; ++i) {
+                        hash ^= static_cast<unsigned char>(data[i]);
+                        hash *= 1099511628211ULL;
+                    }
+                    std::memcpy(data.data()+data.size()-8, &hash, 8);
+                    malformed(data);
+                };
+                corrupt(48, 6);  // conflicting head flags
+                corrupt(56, 128);
+                corrupt(52, 7);
+                constexpr std::size_t head = 58 + 4*128*129;
+                corrupt(head, 128); // forbidden -128
+                corrupt(head + 128*128 + 3, 255); // negative or nonfinite scale
+                constexpr auto key = head + 2*(128*128 + 2*128*4) + 2*128*4;
+                corrupt(key, 0x80);
+                corrupt(key, 0x08);
+            }
+            std::filesystem::remove(file);
+            auto a = online.plan.create_context();
+            auto b = offline.plan.create_context();
+            auto equal = [](const tinyinfer::Tensor& x, const tinyinfer::Tensor& y) {
+                if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+                    throw std::runtime_error("mixed logits mismatch");
+            };
+            equal(a.prefill({0, 75}), b.prefill({0, 75}));
+            equal(a.decode(127), b.decode(127));
+            rejects<std::length_error>([&] { b.decode(0); });
+            a.reset();
+            b.reset();
+            equal(a.prefill({27}), b.prefill({27}));
+        }
+    }
+}
+
+void selection_file() {
+    using namespace tinyinfer::cpu;
+    const std::string name = std::string(path) + ".plan";
+    for (const auto* data : {"64 2 -1 0", "16 2 100 0", "64 2 100 1 0 1 0 1",
+                             "64 2 100 0 2 0", "64 2 100 0 0 7", "64 2 100 0 0"}) {
+        std::ofstream(name) << data;
+        rejects<std::invalid_argument>([&] { read_int4_plan(name); });
+    }
+    std::ofstream(name) << "64 2 12345 1\n0 5\n1 6\n";
+    auto plan = read_int4_plan(name);
+    std::filesystem::remove(name);
+    if (!plan.overrides.int8_layers[0][5] || !plan.overrides.int8_layers[1][6] ||
+        !plan.overrides.int8_head || plan.overrides.max_packed_bytes != 12345)
+        throw std::runtime_error("incorrect mixed plan");
+}
 }  // namespace
 
 int main() try {
     using tinyinfer::cpu::load_mpfx_decoder;
+    selection_file();
     for (bool tied : {true, false}) {
         fixture(tied);
         auto model = load_mpfx_decoder(path, 2);
@@ -199,6 +321,7 @@ int main() try {
         }
         rejects<std::length_error>([&]{ ctx.decode(1); });
         offline_roundtrip(tied);
+        mixed_roundtrip(tied);
     }
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 0); });
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 5); });

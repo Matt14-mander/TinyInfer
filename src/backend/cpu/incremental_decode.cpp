@@ -60,12 +60,15 @@ struct DecoderLayer {
 
     std::optional<PackedMatMulRhs> gate;
 
-    DecoderLayer(PackedCheckpoint& reader, const mpfx::ModelConfig& c)
+    DecoderLayer(PackedCheckpoint& reader, const mpfx::ModelConfig& c, std::size_t layer)
         : attention_norm(reader.tensor({c.hidden})), ffn_norm(reader.tensor({c.hidden})),
-          query(reader.matrix(c.hidden, c.hidden)), key(reader.matrix(c.hidden, c.kv_width())),
-          value(reader.matrix(c.hidden, c.kv_width())), output(reader.matrix(c.hidden, c.hidden)),
-          up(reader.matrix(c.hidden, c.intermediate)), down(reader.matrix(c.intermediate, c.hidden)),
-          gate(reader.matrix(c.hidden, c.intermediate)) {}
+          query(reader.matrix(c.hidden, c.hidden, Projection::Query, layer)),
+          key(reader.matrix(c.hidden, c.kv_width(), Projection::Key, layer)),
+          value(reader.matrix(c.hidden, c.kv_width(), Projection::Value, layer)),
+          output(reader.matrix(c.hidden, c.hidden, Projection::Output, layer)),
+          up(reader.matrix(c.hidden, c.intermediate, Projection::Up, layer)),
+          down(reader.matrix(c.intermediate, c.hidden, Projection::Down, layer)),
+          gate(reader.matrix(c.hidden, c.intermediate, Projection::Gate, layer)) {}
 
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
                  std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout,
@@ -112,11 +115,11 @@ struct DecoderWeights {
     DecoderWeights(PackedCheckpoint& reader, const mpfx::ModelConfig& c)
         : embedding(reader.tensor({c.vocabulary, c.hidden})), norm(reader.tensor({c.hidden})),
           llama(reader.options), capacity(reader.options.capacity),
-          head(reader.matrix(c.hidden, c.vocabulary, reader.options.int8.fp32_head)),
+          head(reader.matrix(c.hidden, c.vocabulary, Projection::Head)),
           head_width(c.head_dimension()), kv_width(c.kv_width()), group_size(c.heads / c.kv_heads),
           attention_scale(static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)))) {
         layers.reserve(c.layers);
-        for (int i = 0; i < c.layers; ++i) layers.emplace_back(reader, c);
+        for (int i = 0; i < c.layers; ++i) layers.emplace_back(reader, c, i);
     }
 
     DecoderWeights(const Graph& g, DecoderConfig config, bool legacy,

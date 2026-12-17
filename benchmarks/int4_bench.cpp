@@ -210,19 +210,9 @@ MpfxDecoder load_variant(const char* path, const std::string& name, const char* 
     Int4Overrides overrides;
     if (plan_path) {
         if (baseline) throw std::invalid_argument("cannot override baseline");
-        std::ifstream file(plan_path);
-        std::size_t layers, budget;
-        if (!(file >> group >> layers >> budget >> overrides.int8_head) || !layers || layers > 4096)
-            throw std::invalid_argument("invalid mixed precision plan");
-        overrides.int8_layers.resize(layers);
-        overrides.max_packed_bytes = budget;
-        for (file >> std::ws; !file.eof(); file >> std::ws) {
-            std::size_t layer, kind;
-            if (!(file >> layer >> kind) || layer >= layers || kind >= LayerPrecision{}.size() ||
-                overrides.int8_layers[layer][kind])
-                throw std::invalid_argument("invalid or repeated projection");
-            overrides.int8_layers[layer][kind] = true;
-        }
+        auto plan = read_int4_plan(plan_path);
+        group = plan.quantization.group_size;
+        overrides = std::move(plan.overrides);
     } else if (!baseline) {
         const auto sep = name.find('_');
         const auto size = name.substr(0,sep);

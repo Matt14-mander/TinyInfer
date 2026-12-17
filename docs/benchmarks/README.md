@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.5 SmolLM2 offline INT4](offline-int4/README.md) measures direct loading
+  of prepacked INT4 and mixed INT8 weights and verifies bitwise logits.
+
 - [P10.6.4 SmolLM2 KL and next-token NLL](int4-objective/README.md) compares
   two objectives over identical mixed-precision candidates and three budgets.
 

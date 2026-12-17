@@ -1,6 +1,10 @@
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
+#include <algorithm>
 #include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -32,6 +36,82 @@ std::uint64_t peak_bytes() {
 #endif
     return 0;
 }
+MpfxDecoder mixed(const char* path, const char* selection) {
+    if (!selection) {
+        auto model = load_mpfx_decoder(path, 96);
+        if (!model.plan.preinterleaved()) throw std::runtime_error("expected MPFQ0002");
+        return model;
+    }
+    const auto plan = read_int4_plan(selection);
+    return load_mpfx_decoder(path, 96, WeightLayout::Int4K4, plan.quantization, plan.overrides);
+}
+
+void deployment(const char* path, const char* samples, const char* selection) {
+    std::ifstream input(samples);
+    std::string kind, name;
+    std::vector<std::int32_t> prompt(32);
+    input >> kind >> name;
+    for (auto& token : prompt)
+        if (!(input >> token) || kind != "text") throw std::runtime_error("bad prompt");
+    const auto start = Clock::now();
+    auto model = mixed(path, selection);
+    const auto loaded = Clock::now();
+    const auto peak = peak_bytes();
+    auto ctx = model.plan.create_context();
+    auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                             40, SpinPolicy::Adaptive);
+    ctx.set_thread_pool(pool);
+    const auto logits = ctx.prefill(prompt);
+    const auto* p = logits.data<float>();
+    const auto token = std::max_element(p, p + logits.numel()) - p;
+    const auto first = Clock::now();
+    const auto first_peak = peak_bytes();
+    auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
+    std::cout << std::setprecision(12) << std::filesystem::file_size(path) << ','
+              << model.plan.packed_weight_bytes() << ',' << peak << ',' << first_peak << ','
+              << ms(loaded-start) << ',' << ms(first-loaded) << ',' << ms(first-start) << ','
+              << token << '\n';
+}
+
+void verify_mixed(const char* path, const char* packed, const char* plan, const char* samples) {
+    auto online = mixed(path, plan);
+    auto offline = mixed(packed, nullptr);
+    if (online.plan.packed_weight_bytes() != offline.plan.packed_weight_bytes())
+        throw std::runtime_error("packed sizes differ");
+    auto a = online.plan.create_context();
+    auto b = offline.plan.create_context();
+    auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                             40, SpinPolicy::Adaptive);
+    for (auto* ctx : {&a, &b}) {
+        ctx->set_thread_pool(pool);
+        ctx->set_decode_teams({6,1,1,6,9,9,9,16});
+        ctx->enable_joint_decode(true);
+    }
+    std::ifstream input(samples);
+    std::size_t texts = 0;
+    for (std::string line; std::getline(input, line);) {
+        std::istringstream row(line);
+        std::string kind, name;
+        row >> kind >> name;
+        if (kind != "text") continue;
+        ++texts;
+        std::vector<std::int32_t> ids(96);
+        for (auto& id : ids)
+            if (!(row >> id)) throw std::runtime_error("short text");
+        a.reset();
+        b.reset();
+        std::vector<std::int32_t> prompt(ids.begin(), ids.begin()+32);
+        for (int step = 0; step <= 64; ++step) {
+            auto x = step ? a.decode(ids[31+step]) : a.prefill(prompt);
+            auto y = step ? b.decode(ids[31+step]) : b.prefill(prompt);
+            if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+                throw std::runtime_error("mixed logits mismatch " + name + " step " + std::to_string(step));
+        }
+        std::cout << name << ",65," << online.config.vocabulary << '\n';
+    }
+    if (!texts) throw std::runtime_error("no verification samples");
+}
+
 void compare(const MpfxDecoder& online, const MpfxDecoder& offline) {
     if (online.plan.packed_weight_bytes() != offline.plan.packed_weight_bytes())
         throw std::runtime_error("packed sizes differ");
@@ -57,6 +137,14 @@ void compare(const MpfxDecoder& online, const MpfxDecoder& offline) {
 }
 
 int main(int argc, char** argv) try {
+    if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "deploy") {
+        deployment(argv[2], argv[3], argc == 5 ? argv[4] : nullptr);
+        return 0;
+    }
+    if (argc == 6 && std::string_view(argv[1]) == "verify-mixed") {
+        verify_mixed(argv[2], argv[3], argv[4], argv[5]);
+        return 0;
+    }
     if (argc < 3 || argc > 4)
         throw std::invalid_argument("usage: tinyinfer_checkpoint_bench online|offline|panel64|k4 file OR check model.mpf model.mpfq");
     const std::string_view mode(argv[1]);
