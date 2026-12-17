@@ -306,6 +306,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
         auto panels = cpu::DecoderPlan::llama(graph, config, panel_options);
         require(panels.packed_weight_bytes() == plan.packed_weight_bytes(), "plan packing bytes");
         if (h == 64) {
+            auto fp = panels.create_context();
+            rejects<std::invalid_argument>([&] { fp.enable_w8a8(); });
             auto quant = panel_options;
             quant.layout = cpu::WeightLayout::Int8Panel64;
             for (std::size_t group : {32, 64, 128}) {
@@ -326,6 +328,34 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     auto replay = ctx.prefill(ids);
                     require(!std::memcmp(first.data(), replay.data(), first.size_bytes()),
                             "mixed precision prefill changed after reset");
+                    auto allocator = std::make_shared<FailNextAllocation>();
+                    auto dynamic = mixed.create_context(allocator, 2);
+                    const auto before = allocator->live;
+                    allocator->armed = true;
+                    rejects<std::bad_alloc>([&] { dynamic.enable_w8a8(); });
+                    require(!dynamic.w8a8_workspace_bytes(), "failed activation setup published");
+                    dynamic.enable_w8a8();
+                    const auto scratch = dynamic.w8a8_workspace_bytes();
+                    require(scratch && allocator->live == before + scratch, "activation storage accounting");
+                    auto calls = allocator->calls;
+                    auto chunked = dynamic.prefill(ids);
+                    require(allocator->calls == calls + 1, "prefill allocated extra activation scratch");
+                    dynamic.reset();
+                    dynamic.prefill({ids.front()});
+                    allocator->armed = true;
+                    rejects<std::bad_alloc>([&] { dynamic.decode(ids[1]); });
+                    require(dynamic.length() == 1, "failed W8A8 decode committed");
+                    calls = allocator->calls;
+                    for (std::size_t i = 1; i < ids.size(); ++i) {
+                        auto logits = dynamic.decode(ids[i]);
+                        if (i + 1 == ids.size())
+                            require(!std::memcmp(logits.data(), chunked.data(), chunked.size_bytes()),
+                                    "W8A8 chunk or retry mismatch");
+                    }
+                    require(allocator->calls == calls + ids.size() - 1, "decode scratch not reused");
+                    dynamic.reset();
+                    dynamic.enable_w8a8(false);
+                    require(!dynamic.w8a8_workspace_bytes(), "W8A8 scratch retained after disable");
                 }
             }
         }
@@ -753,7 +783,61 @@ void int8_weights(int group) {
     require(y.at(64) == 0, "INT8 zero depth");
 }
 
+void dynamic_int8(int group) {
+    using namespace cpu;
+    constexpr int k = 259, n = 513;
+    Tensor storage({3, 2*k}), w({k, n}), result({3, n}), parallel({3, n});
+    for (int i = 0; i < k; ++i) {
+        storage.at({0, 2*i}) = 0.f;
+        storage.at({1, 2*i}) = ((i*17)%23 - 11) * (1+i/group) / 13.f;
+        storage.at({2, 2*i}) = -127.f;
+        for (int c = 0; c < n; ++c)
+            w.at({i, c}) = c == 0 ? 127.f : ((i*7+c*11)%59-29) / 19.f;
+    }
+    auto input = storage.slice(1, 0, 2*k, 2);
+    PackedMatMulRhs packed(w, false, WeightLayout::Int8Panel64, group);
+    W8A8Workspace scratch(3, k, group);
+    rejects<std::logic_error>([&] { scratch.project(packed, result); });
+    scratch.quantize(input);
+    scratch.project(packed, result);
+    ThreadPool pool(3, ThreadPolicy::Fixed);
+    scratch.project(packed, parallel, &pool);
+    require(!std::memcmp(result.data(), parallel.data(), result.size_bytes()), "parallel W8A8 mismatch");
+    // Independent dense reference, with no access to packed bytes or stored scales.
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < n; ++c) {
+            float reference = 0;
+            for (int start = 0; start < k; start += group) {
+                const int end = std::min(k, start + group);
+                float a = 0, b = 0;
+                for (int i = start; i < end; ++i) {
+                    a = std::max(a, std::abs(input.at({r,i})));
+                    b = std::max(b, std::abs(w.at({i,c})));
+                }
+                if (!a || !b) continue;
+                a /= 127.f;
+                b /= 127.f;
+                int dot = 0;
+                for (int i = start; i < end; ++i)
+                    dot += int(std::round(input.at({r,i})/a)) * int(std::round(w.at({i,c})/b));
+                reference += dot * (a*b);
+            }
+            require(std::abs(result.at({r,c}) - reference) <= 1e-5f*(1+std::abs(reference)),
+                    "W8A8 dense reference mismatch");
+        }
+    }
+    rejects<std::invalid_argument>([&] { scratch.project(PackedMatMulRhs(w), result); });
+    rejects<std::invalid_argument>([&] { scratch.project(packed, storage); });
+    rejects<std::invalid_argument>([&] { scratch.quantize(storage); });
+    for (float bad : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        input.at({2,k-1}) = bad;
+        rejects<std::invalid_argument>([&] { scratch.quantize(input); });
+        rejects<std::logic_error>([&] { scratch.project(packed, result); });
+    }
+}
+
 int main() {
+    for (int group : {32, 64, 128}) dynamic_int8(group);
     for (int group : {32, 64, 128}) int8_weights(group);
     panel_weights();
     thread_pool_contract(cpu::ThreadPolicy::Fixed);

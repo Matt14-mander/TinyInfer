@@ -62,6 +62,20 @@ private:
     std::vector<float> scales_;
 };
 
+// One symmetric scale per input row and K group. Quantize once, then
+// reuse the active prefix for any projections of the same activation.
+class W8A8Workspace {
+public:
+    W8A8Workspace(std::int64_t max_rows, std::int64_t max_width, std::size_t group_size,
+                  std::shared_ptr<Allocator> allocator = default_allocator());
+    void quantize(const Tensor& input);
+    void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr) const;
+    std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
+private:
+    std::size_t group_, rows_ = 0, width_ = 0;
+    Tensor values_, scales_;
+};
+
 // Clear correctness oracle. It deliberately uses Tensor's indexed API.
 void matmul_reference(const Tensor& lhs, const Tensor& rhs, Tensor& output);
 

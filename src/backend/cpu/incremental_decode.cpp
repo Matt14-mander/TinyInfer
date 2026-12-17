@@ -204,6 +204,19 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
     }
 }
 
+void DecodeContext::enable_w8a8(bool enabled) {
+    if (enabled == w8a8_.has_value()) return;
+    if (length_) throw std::logic_error("reset context before changing activation precision");
+    if (!enabled) {
+        w8a8_.reset();
+        return;
+    }
+    if (!weights_->llama || weights_->llama->layout != WeightLayout::Int8Panel64)
+        throw std::invalid_argument("W8A8 requires INT8 decoder weights");
+    w8a8_.emplace(input_.shape()[0], std::max(input_.shape()[1], up_.shape()[1]),
+                  weights_->llama->int8.group_size, input_.allocator());
+}
+
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {
     if (length_) throw std::logic_error("prefill requires an empty context");
     return append(tokens.data(), tokens.size(), profile);
@@ -262,14 +275,20 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
     }
     timer.finish(&DecodeProfile::embedding_ns);
+    auto prepare = [&](const Tensor& x) {
+        if (!w8a8_) return;
+        w8a8_->quantize(x);
+        if (profile) ++profile->activation_quantizations;
+    };
     auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
+        if (w8a8_) w8a8_->project(weights, out, pool_.get());
+        else if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
     auto project_ffn = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
+        if (!w8a8_ && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
@@ -277,6 +296,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
+        prepare(normalized); // Shared by Q, K and V.
         project(normalized, layer.query, projection);
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
@@ -297,12 +317,14 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1, profile);
         }
         timer.finish(&DecodeProfile::attention_ns);
+        prepare(normalized); // Attention overwrote the normalized input.
         project(normalized, layer.output, projection);
         timer.finish(&DecodeProfile::output_ns);
         ops::add_out(residual, input, projection);
         timer.finish(&DecodeProfile::residual_ns);
         w.normalize(normalized, residual, layer.ffn_norm);
         timer.finish(&DecodeProfile::norm_ns);
+        prepare(normalized); // Shared by Up and Gate.
         project_ffn(normalized, layer.up, up);
         if (layer.gate) project_ffn(normalized, *layer.gate, activated);
         timer.finish(&DecodeProfile::up_gate_ns);
@@ -312,6 +334,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             ops::relu_out(activated, up);
         }
         timer.finish(&DecodeProfile::activation_ns);
+        prepare(activated);
         project_ffn(activated, layer.down, projection);
         timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
@@ -343,7 +366,11 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
-    if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
+    if (w8a8_ && weights_->head.layout() == WeightLayout::Int8Panel64) {
+        w8a8_->quantize(last);
+        if (active) ++active->activation_quantizations;
+        w8a8_->project(weights_->head, row, pool_.get());
+    } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);
     auto logits = row.view({row.shape()[1]});

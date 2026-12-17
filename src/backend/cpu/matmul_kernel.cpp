@@ -735,6 +735,82 @@ void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
 }
 }  // namespace
 
+W8A8Workspace::W8A8Workspace(std::int64_t rows, std::int64_t width, std::size_t group,
+                             std::shared_ptr<Allocator> allocator) : group_(group) {
+    if (rows <= 0 || width <= 0 || (group != 32 && group != 64 && group != 128))
+        throw std::invalid_argument("invalid W8A8 workspace dimensions or group");
+    const auto groups = 1 + (width - 1) / static_cast<std::int64_t>(group);
+    values_ = Tensor({rows, width}, DataType::Int8, allocator);
+    scales_ = Tensor({rows, groups}, DataType::Float32, allocator);
+}
+
+void W8A8Workspace::quantize(const Tensor& input) {
+    rows_ = 0;  // A failed conversion cannot expose stale or partially written data.
+    if (input.dtype() != DataType::Float32 || input.rank() != 2 ||
+        input.shape()[0] <= 0 || input.shape()[1] <= 0 ||
+        input.shape()[0] > values_.shape()[0] || input.shape()[1] > values_.shape()[1])
+        throw std::invalid_argument("invalid W8A8 activation shape or dtype");
+    width_ = static_cast<std::size_t>(input.shape()[1]);
+    const auto step = input.strides()[1];
+    auto* q = values_.data<std::int8_t>();
+    auto* scale = scales_.data<float>();
+    for (std::int64_t r = 0; r < input.shape()[0]; ++r) {
+        const auto* x = input.data<float>() + r * input.strides()[0];
+        for (std::size_t k = 0; k < width_; k += group_) {
+            const auto end = std::min(width_, k + group_);
+            float peak = 0;
+            for (auto i = k; i < end; ++i) {
+                const float v = x[i*step];
+                if (!std::isfinite(v)) throw std::invalid_argument("nonfinite W8A8 activation");
+                peak = std::max(peak, std::abs(v));
+            }
+            const float s = peak == 0 ? 1.f :
+                std::max(peak / 127.f, std::numeric_limits<float>::denorm_min());
+            *scale++ = s;
+            for (auto i = k; i < end; ++i)
+                *q++ = static_cast<std::int8_t>(std::clamp(std::round(x[i*step] / s), -127.f, 127.f));
+        }
+    }
+    rows_ = static_cast<std::size_t>(input.shape()[0]);
+}
+
+void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool) const {
+    if (!rows_) throw std::logic_error("W8A8 requires a quantized input");
+    const auto n = rhs.columns();
+    if (rhs.layout() != WeightLayout::Int8Panel64 || rhs.inner() != width_ ||
+        rhs.group_size() != group_ || output.dtype() != DataType::Float32 ||
+        output.rank() != 2 || !output.is_contiguous() ||
+        static_cast<std::size_t>(output.shape()[0]) != rows_ ||
+        static_cast<std::size_t>(output.shape()[1]) != n)
+        throw std::invalid_argument("incompatible W8A8 projection");
+    const auto groups = 1 + (width_ - 1) / group_;
+    auto* y = output.data<float>();
+    split_columns(pool, rows_, rhs, 64, [&](std::size_t first, std::size_t last) {
+        for (auto j = first; j < last; j += 64) {
+            const auto pitch = std::min<std::size_t>(64, n - j);
+            const auto* panel = rhs.int8_data() + j*width_;
+            for (std::size_t r = 0; r < rows_; ++r) {
+                auto* dst = y + r*n + j;
+                std::fill_n(dst, pitch, 0.f);
+                const auto* x = values_.data<std::int8_t>() + r*width_;
+                for (std::size_t g = 0; g < groups; ++g) {
+                    // Reset at each scale boundary. 128 * 127^2 fits in INT32.
+                    std::int32_t sums[64]{};
+                    const auto end = std::min(width_, (g+1)*group_);
+                    for (auto k = g*group_; k < end; ++k) {
+                        const auto* w = panel + k*pitch;
+                        for (std::size_t c = 0; c < pitch; ++c) sums[c] += x[k] * w[c];
+                    }
+                    const auto sx = scales_.data<float>()[r*groups + g];
+                    const auto* sw = rhs.scales() + g*n + j;
+                    for (std::size_t c = 0; c < pitch; ++c)
+                        dst[c] += float(sums[c]) * (sx * sw[c]);
+                }
+            }
+        }
+    });
+}
+
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
                       ThreadPool* pool) {
     validate_packed_matmul(lhs, rhs, output);

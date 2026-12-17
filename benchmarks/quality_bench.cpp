@@ -21,6 +21,7 @@ struct Sample {
 struct Variant {
     std::string name;
     MpfxDecoder model;
+    bool w8a8 = false;
 };
 
 int best(const Tensor& y) {
@@ -38,6 +39,8 @@ double nll(const Tensor& y, int target, int top) {
 
 void evaluate(Variant& variant, std::vector<Sample>& samples) {
     auto ctx = variant.model.plan.create_context();
+    ctx.enable_w8a8(variant.w8a8);
+    if (variant.w8a8) std::cerr << "W8A8 workspace bytes: " << ctx.w8a8_workspace_bytes() << '\n';
     const auto& c = variant.model.config;
     const auto packed = variant.model.plan.packed_weight_bytes();
     const auto rest = sizeof(float) * c.hidden * (std::size_t(c.vocabulary) + 2*c.layers + 1);
@@ -75,6 +78,7 @@ void evaluate(Variant& variant, std::vector<Sample>& samples) {
 
 void time_forward(const Variant& v, const Tokens& ids, int trial) {
     auto ctx = v.model.plan.create_context();
+    ctx.enable_w8a8(v.w8a8);
     const Tokens prompt(ids.begin(), ids.begin()+32);
     const auto start = Clock::now();
     auto y = ctx.prefill(prompt);
@@ -89,7 +93,9 @@ void time_forward(const Variant& v, const Tokens& ids, int trial) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("usage: tinyinfer_quality_bench model.mpf samples.txt");
+    const bool dynamic = argc == 4 && std::string(argv[3]) == "--w8a8";
+    if (argc != 3 && !dynamic)
+        throw std::invalid_argument("usage: tinyinfer_quality_bench model.mpf samples.txt [--w8a8]");
     std::ifstream in(argv[2]);
     std::vector<Sample> samples;
     for (std::string line; std::getline(in, line);) {
@@ -107,14 +113,20 @@ int main(int argc, char** argv) try {
     std::cout << std::setprecision(12);
     std::vector<Variant> variants;
     variants.push_back({"fp32", load_mpfx_decoder(argv[1], 256, WeightLayout::Panel64)});
-    for (std::size_t group : {32, 64, 128})
-        for (bool mixed : {false, true})
-            variants.push_back({"g" + std::to_string(group) + (mixed ? "_fp" : "_i8"),
-                load_mpfx_decoder(argv[1], 256, WeightLayout::Int8Panel64, {group, mixed})});
+    if (dynamic) {
+        auto model = load_mpfx_decoder(argv[1], 256, WeightLayout::Int8Panel64);
+        variants.push_back({"w8a32", model});
+        variants.push_back({"w8a8", model, true});
+    } else {
+        for (std::size_t group : {32, 64, 128})
+            for (bool mixed : {false, true})
+                variants.push_back({"g" + std::to_string(group) + (mixed ? "_fp" : "_i8"),
+                    load_mpfx_decoder(argv[1], 256, WeightLayout::Int8Panel64, {group, mixed})});
+    }
     for (auto& variant : variants) evaluate(variant, samples);
-    // Each plan runs once in each slot. Keep construction and scoring out of timing.
+    // Rotate through each slot equally. Keep construction and scoring out of timing.
     const int count = static_cast<int>(variants.size());
-    for (int trial = -1; trial < count; ++trial)
+    for (int trial = -1; trial < (dynamic ? 2*count : count); ++trial)
         for (int slot = 0; slot < count; ++slot)
             time_forward(variants[(slot + trial + count) % count], samples.front().ids, trial);
     return 0;

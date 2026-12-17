@@ -97,6 +97,20 @@ void offline_roundtrip(bool tied) {
             equal(a.prefill({0, 1}), b.prefill({0, 1}));
             equal(a.decode(2), b.decode(2));
             rejects<std::length_error>([&] { b.decode(0); });
+            rejects<std::logic_error>([&] { b.enable_w8a8(); });
+            a.reset();
+            b.reset();
+            a.enable_w8a8();
+            b.enable_w8a8();
+            DecodeProfile profile;
+            equal(a.prefill({0, 1}), b.prefill({0, 1}, &profile));
+            if (profile.activation_quantizations != (mixed ? 4u : 5u))
+                throw std::runtime_error("incorrect W8A8 sharing or LM head selection");
+            equal(a.decode(2), b.decode(2));
+            b.reset();
+            b.enable_w8a8(false);
+            auto baseline = offline.plan.create_context();
+            equal(b.prefill({0, 1}), baseline.prefill({0, 1}));
             if (!mixed && group == 128) {
                 std::ifstream input(file, std::ios::binary);
                 const std::string original((std::istreambuf_iterator<char>(input)), {});

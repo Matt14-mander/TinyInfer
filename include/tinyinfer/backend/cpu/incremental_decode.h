@@ -61,6 +61,7 @@ struct DecodeProfile {
     std::uint64_t up_gate_ns = 0, activation_ns = 0, down_ns = 0;
     std::uint64_t logits_alloc_ns = 0, head_ns = 0, validate_ns = 0;
     std::size_t chunks = 0, layer_batches = 0;
+    std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
 };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
@@ -72,6 +73,9 @@ public:
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
     void enable_short_prefill(bool enabled) noexcept { use_short_prefill_ = enabled; }
+    // An empty INT8 context can opt into dynamic W8A8. Reset retains scratch.
+    void enable_w8a8(bool enabled = true);
+    std::size_t w8a8_workspace_bytes() const { return w8a8_ ? w8a8_->size_bytes() : 0; }
     DecodeContext(const DecodeContext&) = delete;
     DecodeContext& operator=(const DecodeContext&) = delete;
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
@@ -96,6 +100,7 @@ private:
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
+    std::optional<W8A8Workspace> w8a8_;
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
