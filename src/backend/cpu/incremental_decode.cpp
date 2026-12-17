@@ -157,7 +157,7 @@ DecoderPlan::DecoderPlan(const Graph& graph)
 DecoderPlan::DecoderPlan(const Graph& graph, DecoderConfig config)
     : weights_(std::make_shared<DecoderWeights>(graph, config, false)) {}
 
-DecoderPlan::DecoderPlan(std::shared_ptr<const DecoderWeights> weights) : weights_(std::move(weights)) {}
+DecoderPlan::DecoderPlan(std::shared_ptr<DecoderWeights> weights) : weights_(std::move(weights)) {}
 
 DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOptions options) {
     return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
@@ -167,6 +167,23 @@ std::optional<Int8Options> DecoderPlan::int8_options() const noexcept {
     const auto& llama = weights_->llama;
     if (llama && llama->layout == WeightLayout::Int8Panel64) return llama->int8;
     return std::nullopt;
+}
+
+bool DecoderPlan::preinterleaved() const noexcept {
+    return weights_->layers.front().query.preinterleaved();
+}
+
+void DecoderPlan::preinterleave_w8a8() {
+    if (preinterleaved()) return;
+    if (!int8_options()) throw std::invalid_argument("preinterleaving requires INT8 weights");
+    if (weights_.use_count() != 1)
+        throw std::logic_error("prepare W8A8 before sharing the plan or creating contexts");
+    for (auto& layer : weights_->layers) {
+        for (auto* w : {&layer.query, &layer.key, &layer.value, &layer.output, &layer.up, &layer.down})
+            w->preinterleave_w8a8();
+        if (layer.gate) layer.gate->preinterleave_w8a8();
+    }
+    if (weights_->head.layout() == WeightLayout::Int8Panel64) weights_->head.preinterleave_w8a8();
 }
 
 std::size_t DecoderPlan::packed_weight_bytes() const noexcept {
@@ -202,6 +219,7 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
         cache_.push_back({Tensor(kv_shape, DataType::Float32, allocator),
                           Tensor(kv_shape, DataType::Float32, allocator)});
     }
+    if (weights_->layers.front().query.preinterleaved()) enable_w8a8();
 }
 
 void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {
@@ -210,6 +228,8 @@ void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {
     if (enabled && w8a8_ && kernel == w8a8_->kernel()) return;
     if (length_) throw std::logic_error("reset context before changing activation precision");
     if (!enabled) {
+        if (weights_->layers.front().query.preinterleaved())
+            throw std::logic_error("preinterleaved weights require W8A8");
         w8a8_.reset();
         return;
     }

@@ -31,6 +31,9 @@ public:
     std::size_t columns() const noexcept { return columns_; }
     WeightLayout layout() const noexcept { return layout_; }
     std::size_t group_size() const noexcept { return group_size_; }
+    // In-place conversion to W8A8-only K4 blocks. Logical shape and scales stay unchanged.
+    void preinterleave_w8a8();
+    bool preinterleaved() const noexcept { return preinterleaved_; }
     const std::int8_t* int8_data() const noexcept { return quantized_.data(); }
     // [ceil(K/group_size()), N], one symmetric scale per output column.
     const float* scales() const noexcept { return scales_.data(); }
@@ -56,6 +59,7 @@ private:
     std::size_t inner_{0};
     std::size_t columns_{0};
     WeightLayout layout_{WeightLayout::RowMajor};
+    bool preinterleaved_ = false;
     std::size_t group_size_{0};
     std::vector<float> data_;
     std::vector<std::int8_t> quantized_;

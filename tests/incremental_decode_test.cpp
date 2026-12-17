@@ -308,6 +308,7 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
         if (h == 64) {
             auto fp = panels.create_context();
             rejects<std::invalid_argument>([&] { fp.enable_w8a8(); });
+            rejects<std::invalid_argument>([&] { panels.preinterleave_w8a8(); });
             auto quant = panel_options;
             quant.layout = cpu::WeightLayout::Int8Panel64;
             for (std::size_t group : {32, 64, 128}) {
@@ -323,6 +324,20 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     require(mixed.packed_weight_bytes() == config.layers * layer + head,
                             "group or head setting lost in decoder plan");
                     auto ctx = mixed.create_context();
+                    rejects<std::logic_error>([&] { mixed.preinterleave_w8a8(); });
+                    require(!mixed.preinterleaved(), "live plan was modified");
+                    auto prepared = cpu::DecoderPlan::llama(graph, config, quant);
+                    {
+                        auto alias = prepared;
+                        rejects<std::logic_error>([&] { prepared.preinterleave_w8a8(); });
+                        require(!alias.preinterleaved(), "shared plan was modified");
+                    }
+                    prepared.preinterleave_w8a8();
+                    auto fast = prepared.create_context(default_allocator(), 2);
+                    prepared.preinterleave_w8a8();
+                    require(prepared.preinterleaved() && fast.w8a8_kernel() == cpu::default_w8a8_kernel() &&
+                            prepared.packed_weight_bytes() == mixed.packed_weight_bytes(), "prepared plan");
+                    rejects<std::logic_error>([&] { fast.enable_w8a8(false); });
                     auto first = ctx.prefill(ids);
                     ctx.reset();
                     auto replay = ctx.prefill(ids);
@@ -344,6 +359,11 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     require(scratch && allocator->live == before + scratch, "activation storage accounting");
                     auto calls = allocator->calls;
                     auto chunked = dynamic.prefill(ids);
+                    auto optimized = fast.prefill(ids);
+                    require(!std::memcmp(optimized.data(), chunked.data(), chunked.size_bytes()),
+                            "preinterleaved chunked prefill mismatch");
+                    fast.reset();
+                    fast.prefill({ids.front()});
                     auto oracle = mixed.create_context();
                     oracle.enable_w8a8(true, cpu::W8A8Kernel::Scalar);
                     auto expected = oracle.prefill(ids);
@@ -362,6 +382,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     for (std::size_t i = 1; i < ids.size(); ++i) {
                         auto logits = dynamic.decode(ids[i]);
                         auto scalar = oracle.decode(ids[i]);
+                        auto k4 = fast.decode(ids[i]);
+                        require(!std::memcmp(logits.data(), k4.data(), k4.size_bytes()), "K4 decode mismatch");
                         require(!std::memcmp(logits.data(), scalar.data(), scalar.size_bytes()),
                                 "SIMD decode differs from scalar");
                         if (i + 1 == ids.size())
@@ -805,7 +827,7 @@ void integer_dot_kernels() {
     const auto best = w8a8_kernel_available(W8A8Kernel::AvxVnni) ? W8A8Kernel::AvxVnni :
                       w8a8_kernel_available(W8A8Kernel::Avx2) ? W8A8Kernel::Avx2 : W8A8Kernel::Scalar;
     require(W8A8Workspace(1, 1, 32).kernel() == best, "incorrect automatic dot product dispatch");
-    for (auto kernel : {W8A8Kernel::Avx2, W8A8Kernel::AvxVnni, static_cast<W8A8Kernel>(99)}) {
+    for (auto kernel : {W8A8Kernel::Scalar, W8A8Kernel::Avx2, W8A8Kernel::AvxVnni, static_cast<W8A8Kernel>(99)}) {
         if (!w8a8_kernel_available(kernel)) {
             rejects<std::invalid_argument>([&] { W8A8Workspace bad(1, 1, 32, default_allocator(), kernel); });
             continue;
@@ -831,6 +853,13 @@ void integer_dot_kernels() {
                         x.at({4,i}) = edges[i%8];
                     }
                     PackedMatMulRhs packed(weights, false, WeightLayout::Int8Panel64, group);
+                    auto k4 = packed;
+                    const auto* data = k4.int8_data();
+                    const auto* scales = k4.scales();
+                    k4.preinterleave_w8a8();
+                    k4.preinterleave_w8a8();
+                    require(data == k4.int8_data() && scales == k4.scales() &&
+                            k4.size_bytes() == packed.size_bytes(), "K4 replaced weight storage");
                     for (int m : {1, 5}) {
                         auto rows = x.narrow(0, 0, m);
                         Tensor ref({m,n}), y({m,n});
@@ -840,6 +869,9 @@ void integer_dot_kernels() {
                         simd.project(packed, y);
                         require(!std::memcmp(ref.data(), y.data(), ref.size_bytes()), "W8A8 dot mismatch");
                         require(y.at(0) == -k*127*127 && y.at(1) == k*127*127, "integer saturation");
+                        simd.project(k4, y);
+                        require(!std::memcmp(ref.data(), y.data(), ref.size_bytes()), "K4 dot mismatch");
+                        rejects<std::invalid_argument>([&] { prefill_packed_simd(rows, k4, y); });
                     }
                 }
             }
@@ -867,6 +899,9 @@ void dynamic_int8(int group) {
     ThreadPool pool(3, ThreadPolicy::Fixed);
     scratch.project(packed, parallel, &pool);
     require(!std::memcmp(result.data(), parallel.data(), result.size_bytes()), "parallel W8A8 mismatch");
+    packed.preinterleave_w8a8();
+    scratch.project(packed, parallel, &pool);
+    require(!std::memcmp(result.data(), parallel.data(), result.size_bytes()), "parallel K4 mismatch");
     // Independent dense reference, with no access to packed bytes or stored scales.
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < n; ++c) {

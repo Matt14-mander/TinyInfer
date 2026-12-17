@@ -42,6 +42,7 @@ void validate_matmul(const Tensor& lhs, const Tensor& rhs,
 
 void validate_packed_matmul(const Tensor& lhs, const PackedMatMulRhs& rhs,
                             const Tensor& output) {
+    if (rhs.preinterleaved()) throw std::invalid_argument("preinterleaved weights require W8A8");
     if (lhs.dtype() != DataType::Float32 || output.dtype() != DataType::Float32) {
         throw std::invalid_argument("CPU packed MatMul supports only float32 tensors");
     }
@@ -738,6 +739,46 @@ void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
 }
 }  // namespace
 
+void PackedMatMulRhs::preinterleave_w8a8() {
+    if (layout_ != WeightLayout::Int8Panel64)
+        throw std::invalid_argument("preinterleaving requires INT8 weights");
+    if (preinterleaved_) return;
+    // Each group keeps its original byte range. Full tiles are stored as
+    // [K/4,32,4] in natural column order, then a compact row-major tail.
+    std::int8_t scratch[quant_group * 64];
+    for (std::size_t j = 0; j < columns_; j += 64) {
+        const auto pitch = std::min<std::size_t>(64, columns_ - j);
+        if (pitch < 32) break;
+        for (std::size_t k = 0; k < inner_; k += group_size_) {
+            const auto depth = std::min(group_size_, inner_ - k);
+            if (depth % 4) continue;
+            auto* w = quantized_.data() + j*inner_ + k*pitch;
+            std::size_t c = 0;
+            for (; c + 32 <= pitch; c += 32) {
+                for (std::size_t t = 0; t < depth; t += 4) {
+                    auto* dst = scratch + c*depth + t*32;
+#if defined(__AVX2__)
+                    const auto s = w8a8::interleave(w + t*pitch + c, pitch);
+                    const w8a8::Block ordered{
+                        _mm256_permute2x128_si256(s.a,s.b,0x20), _mm256_permute2x128_si256(s.c,s.d,0x20),
+                        _mm256_permute2x128_si256(s.a,s.b,0x31), _mm256_permute2x128_si256(s.c,s.d,0x31)};
+                    std::memcpy(dst, &ordered, sizeof(ordered));
+#else
+                    for (std::size_t i = 0; i < 32; ++i)
+                        for (std::size_t u = 0; u < 4; ++u)
+                            dst[4*i + u] = w[(t+u)*pitch + c+i];
+#endif
+                }
+            }
+            if (c < pitch)
+                for (std::size_t t = 0; t < depth; ++t)
+                    std::copy_n(w + t*pitch + c, pitch-c, scratch + c*depth + t*(pitch-c));
+            std::copy_n(scratch, depth*pitch, w);
+        }
+    }
+    preinterleaved_ = true;
+}
+
 bool w8a8_kernel_available(W8A8Kernel kernel) noexcept {
     if (kernel == W8A8Kernel::Scalar || kernel == W8A8Kernel::Auto) return true;
 #if defined(__AVX2__)
@@ -823,16 +864,39 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
                 const auto* sx = scales_.data<float>() + g;
                 const auto* input = values_.data<std::int8_t>() + k;
                 const auto* weights = panel + k*pitch;
+                const bool packed = rhs.preinterleaved() && depth % 4 == 0;
                 std::size_t c = 0;
 #if defined(__AVX2__)
                 if (kernel_ != W8A8Kernel::Scalar && depth % 4 == 0) {
-                    const auto kernel = kernel_ == W8A8Kernel::AvxVnni ?
-                        w8a8::panel32<true> : w8a8::panel32<false>;
+                    const bool vnni = kernel_ == W8A8Kernel::AvxVnni;
+                    if (packed && rows_ == 1 && pitch == 64) {
+                        if (vnni) w8a8::gemv64<true>(input, weights, y+j, *sx, sw, depth, g == 0);
+                        else w8a8::gemv64<false>(input, weights, y+j, *sx, sw, depth, g == 0);
+                        continue;
+                    }
+                    const auto kernel = packed ?
+                        (vnni ? w8a8::panel32<true,true> : w8a8::panel32<false,true>) :
+                        (vnni ? w8a8::panel32<true> : w8a8::panel32<false>);
                     for (; c + 32 <= pitch; c += 32)
-                        kernel(input, weights + c, y + j + c, sx, sw + c, rows_,
+                        kernel(input, weights + (packed ? c*depth : c), y + j + c, sx, sw + c, rows_,
                                width_, n, pitch, groups, depth, g == 0);
                 }
 #endif
+                if (packed) {
+                    for (; c + 32 <= pitch; c += 32) {
+                        for (std::size_t r = 0; r < rows_; ++r) {
+                            std::int32_t sums[32]{};
+                            const auto* x = input + r*width_;
+                            for (std::size_t t = 0; t < depth; ++t) {
+                                const auto* w = weights + c*depth + (t/4)*128 + t%4;
+                                for (std::size_t i = 0; i < 32; ++i) sums[i] += x[t]*w[4*i];
+                            }
+                            auto* dst = y + r*n + j + c;
+                            for (std::size_t i = 0; i < 32; ++i)
+                                dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[c+i]);
+                        }
+                    }
+                }
                 // A compact tail or a final group not divisible by four
                 // uses the same bounded INT32 reduction as the scalar oracle.
                 if (c == pitch) continue;
@@ -840,8 +904,8 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
                     std::int32_t sums[64]{};
                     const auto* x = input + r*width_;
                     for (std::size_t t = 0; t < depth; ++t) {
-                        const auto* w = weights + t*pitch;
-                        for (auto i = c; i < pitch; ++i) sums[i] += x[t]*w[i];
+                        const auto* w = packed ? weights + c*depth + t*(pitch-c) : weights + t*pitch + c;
+                        for (auto i = c; i < pitch; ++i) sums[i] += x[t]*w[i-c];
                     }
                     auto* dst = y + r*n + j;
                     for (auto i = c; i < pitch; ++i)

@@ -45,12 +45,16 @@ public:
     static constexpr std::int64_t default_chunk_size = 32;
     std::size_t packed_weight_bytes() const noexcept;
     std::optional<Int8Options> int8_options() const noexcept;
+    // One-way preparation before sharing the plan or creating contexts.
+    // Subsequent contexts use W8A8 automatically, including the scalar fallback.
+    void preinterleave_w8a8();
+    bool preinterleaved() const noexcept;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:
     friend class PackedCheckpoint;
-    explicit DecoderPlan(std::shared_ptr<const DecoderWeights> weights);
-    std::shared_ptr<const DecoderWeights> weights_;
+    explicit DecoderPlan(std::shared_ptr<DecoderWeights> weights);
+    std::shared_ptr<DecoderWeights> weights_;
 };
 
 // Per-call CPU wall time in nanoseconds. softmax_ns is included in attention_ns.

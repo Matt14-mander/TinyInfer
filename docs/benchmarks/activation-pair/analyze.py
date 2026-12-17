@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import mean, median
 
 
-def read(path):
+def read(path, modes):
     times, profiles, errors = {}, {}, {}
     with path.open(encoding="ascii", newline="") as stream:
         for line, (kind, text, length, *data) in enumerate(csv.reader(stream), 1):
@@ -20,7 +20,7 @@ def read(path):
                 table = errors
             else:
                 threads, trial, slot, mode, *fields = data
-                expected_slot = (int(trial) % 2) ^ int(mode == "w8a8")
+                expected_slot = (int(trial) % 2) ^ int(mode == modes[1])
                 if int(slot) != expected_slot:
                     raise ValueError(f"unexpected order at line {line}")
                 key += (int(threads), int(trial), mode)
@@ -38,7 +38,7 @@ def read(path):
                 raise ValueError(f"duplicate or nonfinite record at line {line}")
             table[key] = values
     texts = ("english", "chinese", "python")
-    lengths, threads, modes = (8, 32, 64), (1, 16), ("w8a32", "w8a8")
+    lengths, threads = (8, 32, 64), (1, 16)
     cases = (texts, lengths, threads)
     if set(times) != set(itertools.product(*cases, range(4), modes)):
         raise ValueError("incomplete paired timing matrix")
@@ -49,22 +49,25 @@ def read(path):
     return times, profiles, errors
 
 
-def report(path):
-    times, profiles, errors = read(path)
+def report(path, layout):
+    modes = ("panel64", "k4") if layout else ("w8a32", "w8a8")
+    times, profiles, errors = read(path, modes)
+    if layout and any(any(row[:4]) or row[-1] != row[-2] for row in errors.values()):
+        raise ValueError("layout changed logits")
     print(path)
-    print("threads length phase W8A32_ms W8A8_ms median_paired_speedup W8A8_wins")
+    print(f"threads length phase {modes[0]}_ms {modes[1]}_ms median_paired_speedup {modes[1]}_wins")
     for threads in (1, 16):
         for length in (8, 32, 64):
             for i, phase in enumerate(("prefill", "decode")):
-                pairs = [(v[i], times[t, n, h, trial, "w8a8"][i])
+                pairs = [(v[i], times[t, n, h, trial, modes[1]][i])
                          for (t, n, h, trial, mode), v in times.items()
-                         if h == threads and n == length and mode == "w8a32"]
+                         if h == threads and n == length and mode == modes[0]]
                 a, b = zip(*pairs)
                 ratio = median(x/y for x, y in pairs)
                 print(threads, length, phase, f"{median(a):.3f} {median(b):.3f} {ratio:.3f}",
                       sum(x > y for x, y in pairs))
     print("profiles (32 tokens): threads phase mode total qkvo ffn head quant attention (ms)")
-    for threads, phase, mode in itertools.product((1,16), ("prefill", "decode"), ("w8a32", "w8a8")):
+    for threads, phase, mode in itertools.product((1,16), ("prefill", "decode"), modes):
         samples = [v for (_, n, h, _, m, p), v in profiles.items()
                    if n == 32 and h == threads and m == mode and p == phase]
         print(threads, phase, mode, *(f"{median(col):.4f}" for col in zip(*samples)))
@@ -75,12 +78,15 @@ def report(path):
         mae, rmse, peak, rel, cosine, a, b = zip(*rows)
         print(phase, len(rows), *(f"{x:.6f}" for x in (mean(mae), math.sqrt(mean(v*v for v in rmse)),
               max(peak), mean(rel), mean(cosine))), sum(x == y for x, y in zip(a, b)))
-    print("max_abs location", max(errors, key=lambda k: errors[k][2]))
+    if not layout:
+        print("max_abs location", max(errors, key=lambda k: errors[k][2]))
     print("top1 differences", [k for k, v in errors.items() if v[-1] != v[-2]])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path)
-    for file in parser.parse_args().files:
-        report(file)
+    parser.add_argument("--layout", action="store_true", help="compare W8A8 Panel64 and K4")
+    args = parser.parse_args()
+    for file in args.files:
+        report(file, args.layout)

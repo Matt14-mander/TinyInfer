@@ -115,6 +115,12 @@ void offline_roundtrip(bool tied) {
             check_quantize_time();
             equal(a.decode(2), b.decode(2, &profile));
             check_quantize_time();
+            auto prepared = load_mpfx_decoder(file, 3);
+            prepared.plan.preinterleave_w8a8();
+            auto k4 = prepared.plan.create_context();
+            a.reset();
+            equal(a.prefill({0, 1}), k4.prefill({0, 1}));
+            equal(a.decode(2), k4.decode(2));
             b.reset();
             b.enable_w8a8(false);
             auto baseline = offline.plan.create_context();

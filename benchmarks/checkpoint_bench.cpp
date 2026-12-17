@@ -58,7 +58,7 @@ void compare(const MpfxDecoder& online, const MpfxDecoder& offline) {
 
 int main(int argc, char** argv) try {
     if (argc < 3 || argc > 4)
-        throw std::invalid_argument("usage: tinyinfer_checkpoint_bench online|offline file OR check model.mpf model.mpfq");
+        throw std::invalid_argument("usage: tinyinfer_checkpoint_bench online|offline|panel64|k4 file OR check model.mpf model.mpfq");
     const std::string_view mode(argv[1]);
     if (mode == "check" && argc == 4) {
         auto packed = load_mpfx_decoder(argv[3], 41);
@@ -66,6 +66,23 @@ int main(int argc, char** argv) try {
         if (!options) throw std::invalid_argument("expected an MPFQ checkpoint");
         auto source = load_mpfx_decoder(argv[2], 41, WeightLayout::Int8Panel64, *options);
         compare(source, packed);
+        return 0;
+    }
+    if (argc == 3 && (mode == "panel64" || mode == "k4")) {
+        const auto start = Clock::now();
+        auto model = load_mpfx_decoder(argv[2], 72);
+        const auto loaded = Clock::now();
+        if (mode == "k4") model.plan.preinterleave_w8a8();
+        const auto ready = Clock::now();
+        const auto peak = peak_bytes();
+        auto ctx = model.plan.create_context();
+        ctx.enable_w8a8();
+        auto y = ctx.prefill(std::vector<std::int32_t>(64, 1));
+        for (int i = 0; i < 8; ++i) y = ctx.decode(1);
+        std::cout << mode << ',' << model.plan.packed_weight_bytes() << ',' << ctx.w8a8_workspace_bytes()
+                  << ',' << peak << ',' << peak_bytes() << ','
+                  << std::chrono::duration<double,std::milli>(loaded-start).count() << ','
+                  << std::chrono::duration<double,std::milli>(ready-loaded).count() << '\n';
         return 0;
     }
     if (argc != 3 || (mode != "online" && mode != "offline")) throw std::invalid_argument("bad benchmark mode");

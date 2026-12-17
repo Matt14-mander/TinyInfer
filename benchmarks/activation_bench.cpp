@@ -93,7 +93,9 @@ void breakdown(const std::string& key, const Result& r, bool prefill) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("usage: tinyinfer_activation_bench model.mpfq samples.txt");
+    const bool layout = argc == 4 && std::string(argv[3]) == "--layout";
+    if (argc != 3 && !layout)
+        throw std::invalid_argument("usage: tinyinfer_activation_bench model.mpfq samples.txt [--layout]");
     std::ifstream in(argv[2]);
     std::vector<Text> texts;
     for (std::string line; std::getline(in, line);) {
@@ -112,9 +114,17 @@ int main(int argc, char** argv) try {
     const auto opt = model.plan.int8_options();
     if (!opt || opt->group_size != 128 || opt->fp32_head)
         throw std::invalid_argument("expected MPFQ G128 INT8 head");
-    auto fp = model.plan.create_context();
-    auto quant = model.plan.create_context();
+    auto baseline = model.plan.create_context();
+    std::optional<MpfxDecoder> prepared;
+    if (layout) {
+        baseline.enable_w8a8();
+        prepared.emplace(load_mpfx_decoder(argv[1], 72));
+        prepared->plan.preinterleave_w8a8();
+    }
+    auto quant = (layout ? prepared->plan : model.plan).create_context();
     quant.enable_w8a8();
+    if (layout && baseline.w8a8_kernel() != quant.w8a8_kernel())
+        throw std::runtime_error("different kernels in layout comparison");
     std::cerr << "W8A8 kernel: " << (quant.w8a8_kernel() == W8A8Kernel::AvxVnni ? "AVX-VNNI" :
         quant.w8a8_kernel() == W8A8Kernel::Avx2 ? "AVX2" : "scalar") << '\n';
     std::cout << std::setprecision(12);
@@ -125,18 +135,19 @@ int main(int argc, char** argv) try {
             const auto key = text.name + "," + std::to_string(length);
             std::array<Result, 2> reference;
             for (int threads : {1, 16}) {
-                fp.set_thread_pool(threads == 1 ? nullptr : pool);
+                baseline.set_thread_pool(threads == 1 ? nullptr : pool);
                 quant.set_thread_pool(threads == 1 ? nullptr : pool);
                 // Warm up each context. Record profiles separately from latency.
                 for (int trial = -1; trial < 6; ++trial) {
                     for (int slot : {0, 1}) {
                         const int id = (trial+2+slot)%2;
-                        auto result = run(id ? quant : fp, prompt, text.ids, trial >= 4);
+                        auto result = run(id ? quant : baseline, prompt, text.ids, trial >= 4);
                         if (threads == 1 && trial == -1) reference[id] = std::move(result);
                         else check(reference[id], result);
                         if (trial < 0) continue;
+                        const auto label = layout ? (id ? ",k4" : ",panel64") : (id ? ",w8a8" : ",w8a32");
                         const auto tag = key + "," + std::to_string(threads) + "," +
-                            std::to_string(trial) + "," + std::to_string(slot) + (id ? ",w8a8" : ",w8a32");
+                            std::to_string(trial) + "," + std::to_string(slot) + label;
                         if (trial < 4)
                             std::cout << "time," << tag << ',' << result.prefill_ms << ',' << result.decode_ms << '\n';
                         else {
@@ -146,6 +157,7 @@ int main(int argc, char** argv) try {
                     }
                 }
             }
+            if (layout) check(reference[0], reference[1]);
             errors(key, reference[0], reference[1], model.config.vocabulary);
             std::cout.flush();
         }

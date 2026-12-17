@@ -133,14 +133,15 @@ int main(int argc, char** argv) try {
     if ((argc == 4 || argc == 5) && std::string_view(argv[2]) == "--offline") {
         auto model = load_mpfx_decoder(argv[1], 41);
         if (!model.plan.int8_options()) throw std::invalid_argument("expected MPFQ");
+        if (argc == 5 && std::string_view(argv[4]) == "k4") model.plan.preinterleave_w8a8();
         auto ctx = model.plan.create_context();
         if (argc == 5) {
             const std::string_view mode(argv[4]);
             if (mode == "scalar") ctx.enable_w8a8(true, W8A8Kernel::Scalar);
             else if (mode == "avx2") ctx.enable_w8a8(true, W8A8Kernel::Avx2);
             else if (mode == "vnni") ctx.enable_w8a8(true, W8A8Kernel::AvxVnni);
-            else if (mode == "auto") ctx.enable_w8a8();
-            else throw std::invalid_argument("expected scalar|avx2|vnni|auto");
+            else if (mode == "auto" || mode == "k4") ctx.enable_w8a8();
+            else throw std::invalid_argument("expected scalar|avx2|vnni|auto|k4");
             const auto selected = *ctx.w8a8_kernel();
             std::cerr << "W8A8: " << (selected == W8A8Kernel::AvxVnni ? "avx-vnni" :
                         selected == W8A8Kernel::Avx2 ? "avx2" : "scalar") << '\n';
@@ -179,7 +180,7 @@ int main(int argc, char** argv) try {
     const bool errors = greedy || flag == "--int8-errors";
     const bool quant = errors || flag == "--int8" || flag == "--int8-reverse";
     if (argc != 2 && !reverse && !quant)
-        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy] OR model.mpfq --offline new_logits.bin [scalar|avx2|vnni|auto]");
+        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy] OR model.mpfq --offline new_logits.bin [scalar|avx2|vnni|auto|k4]");
     const WeightLayout layouts[] = {quant ? WeightLayout::Panel64 : WeightLayout::RowMajor,
                                     quant ? WeightLayout::Int8Panel64 : WeightLayout::Panel64};
     std::optional<MpfxDecoder> models[2];

@@ -90,6 +90,7 @@ inline void accumulate(Block& sums, const std::int8_t* x, const Block& w) {
     sums.d = dot<Vnni>(sums.d, mag, v, w.d);
 }
 
+template<bool Natural = false>
 inline void store(float* dst, const Block& s, float sx, const float* sw, bool first) {
     const auto scale = _mm256_set1_ps(sx);
     auto write = [&](int i, __m256i sum) {
@@ -98,18 +99,74 @@ inline void store(float* dst, const Block& s, float sx, const float* sw, bool fi
         const auto value = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), factor);
         _mm256_storeu_ps(dst + i, _mm256_add_ps(prev, value));
     };
-    write(0,  _mm256_permute2x128_si256(s.a,s.b,0x20));
-    write(8,  _mm256_permute2x128_si256(s.c,s.d,0x20));
-    write(16, _mm256_permute2x128_si256(s.a,s.b,0x31));
-    write(24, _mm256_permute2x128_si256(s.c,s.d,0x31));
+    if constexpr (Natural) {
+        write(0, s.a); write(8, s.b); write(16, s.c); write(24, s.d);
+    } else {
+        write(0,  _mm256_permute2x128_si256(s.a,s.b,0x20));
+        write(8,  _mm256_permute2x128_si256(s.c,s.d,0x20));
+        write(16, _mm256_permute2x128_si256(s.a,s.b,0x31));
+        write(24, _mm256_permute2x128_si256(s.c,s.d,0x31));
+    }
+}
+
+// Read four adjacent K bytes per column without imposing alignment or
+// object-lifetime requirements on the original vector<int8_t> storage.
+inline Block load_block(const std::int8_t* p) {
+    static_assert(sizeof(Block) == 128);
+    Block block;
+    std::memcpy(&block, p, sizeof(block));
+    return block;
+}
+
+// Decode both halves of a full panel together. The two independent dot
+// products share the same four activation bytes and their magnitudes.
+template<bool Vnni>
+inline void gemv64(const std::int8_t* x, const std::int8_t* w, float* y,
+                   float sx, const float* sw, std::size_t depth, bool first) {
+    Block lo{}, hi{};
+    for (std::size_t k = 0; k < depth; k += 4) {
+        accumulate<Vnni>(lo, x + k, load_block(w + k*32));
+        accumulate<Vnni>(hi, x + k, load_block(w + (depth+k)*32));
+    }
+    store<true>(y, lo, sx, sw, first);
+    store<true>(y + 32, hi, sx, sw + 32, first);
+}
+
+template<bool Vnni, bool Natural, class Load>
+inline void rows32(const std::int8_t* x, float* y, const float* sx, const float* sw,
+                   std::size_t rows, std::size_t width, std::size_t n,
+                   std::size_t groups, std::size_t depth, bool first, Load load) {
+    std::size_t r = 0;
+    for (; r + 1 < rows; r += 2) {
+        Block a{}, b{};
+        const auto* input = x + r*width;
+        for (std::size_t k = 0; k < depth; k += 4) {
+            const auto& block = load(k);
+            accumulate<Vnni>(a, input + k, block);
+            accumulate<Vnni>(b, input + width + k, block);
+        }
+        store<Natural>(y + r*n, a, sx[r*groups], sw, first);
+        store<Natural>(y + (r+1)*n, b, sx[(r+1)*groups], sw, first);
+    }
+    if (r < rows) {
+        Block a{};
+        for (std::size_t k = 0; k < depth; k += 4)
+            accumulate<Vnni>(a, x + r*width + k, load(k));
+        store<Natural>(y + r*n, a, sx[r*groups], sw, first);
+    }
 }
 
 // A single-row GEMV streams directly from Panel64. For a prompt the caller
 // interleaves each group once and reuses it across all input rows.
-template<bool Vnni>
+template<bool Vnni, bool Prepacked = false>
 void panel32(const std::int8_t* x, const std::int8_t* w, float* y, const float* sx, const float* sw,
              std::size_t rows, std::size_t width, std::size_t n, std::size_t pitch,
              std::size_t groups, std::size_t depth, bool first) {
+    if constexpr (Prepacked) {
+        rows32<Vnni, true>(x, y, sx, sw, rows, width, n, groups, depth, first,
+                           [w](std::size_t k) { return load_block(w + k*32); });
+        return;
+    }
     if (rows == 1) {
         Block s{};
         for (std::size_t k = 0; k < depth; k += 4)
@@ -120,22 +177,7 @@ void panel32(const std::int8_t* x, const std::int8_t* w, float* y, const float* 
     Block scratch[32]; // 128 K x 32 columns, private to this worker.
     for (std::size_t k = 0; k < depth; k += 4)
         scratch[k/4] = interleave(w + k*pitch, pitch);
-    std::size_t r = 0;
-    for (; r + 1 < rows; r += 2) {
-        Block a{}, b{};
-        const auto* input = x + r*width;
-        for (std::size_t k = 0; k < depth; k += 4) {
-            accumulate<Vnni>(a, input + k, scratch[k/4]);
-            accumulate<Vnni>(b, input + width + k, scratch[k/4]);
-        }
-        store(y + r*n, a, sx[r*groups], sw, first);
-        store(y + (r+1)*n, b, sx[(r+1)*groups], sw, first);
-    }
-    if (r < rows) {
-        Block a{};
-        for (std::size_t k = 0; k < depth; k += 4)
-            accumulate<Vnni>(a, x + r*width + k, scratch[k/4]);
-        store(y + r*n, a, sx[r*groups], sw, first);
-    }
+    rows32<Vnni, false>(x, y, sx, sw, rows, width, n, groups, depth, first,
+                        [&](std::size_t k) -> const Block& { return scratch[k/4]; });
 }
 }  // namespace tinyinfer::cpu::w8a8
