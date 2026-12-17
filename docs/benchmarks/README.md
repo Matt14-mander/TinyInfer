@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.2 SmolLM2 selective INT8](int4-selective/README.md) measures layer
+  and projection sensitivity and compares selective recovery at a fixed weight budget.
+
 - [P10.6.1 SmolLM2 mixed precision](int4-quality/README.md) evaluates group
   size and INT8 overrides for the LM head and attention projections.
 

@@ -1,5 +1,6 @@
 #include "tinyinfer/tinyinfer.h"
 #include "../src/backend/cpu/spin_history.h"
+#include "../src/backend/cpu/int4_probe.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 
 #include <fstream>
@@ -955,11 +956,65 @@ void int4_decoder() {
     add("embedding", {64,128});
     add("final_norm_scale", {128});
     add("lm_head", {128,64});
-    const std::string p = "layers.0.";
-    for (auto key : {"attention_norm_scale", "ffn_norm_scale"}) add(p+key, {128});
-    for (auto key : {"query_weight", "out_weight", "up_weight", "gate_weight", "down_weight"})
-        add(p+key, {128,128});
-    for (auto key : {"key_weight", "value_weight"}) add(p+key, {128,64});
+    for (const std::string p : {"layers.0.", "layers.1."}) {
+        for (auto key : {"attention_norm_scale", "ffn_norm_scale"}) add(p+key, {128});
+        for (auto key : {"query_weight", "out_weight", "up_weight", "gate_weight", "down_weight"})
+            add(p+key, {128,128});
+        for (auto key : {"key_weight", "value_weight"}) add(p+key, {128,64});
+    }
+    auto make = [&](WeightLayout layout, Int4Overrides mixed = {}) {
+        return DecoderPlan::llama(graph, {4,2,2}, {5,1e-5f,100.f,layout,{64,false},mixed});
+    };
+    constexpr auto w4 = WeightLayout::Int4K4;
+    constexpr auto w8 = WeightLayout::Int8Panel64;
+    Int4Overrides mixed;
+    mixed.int8_layers.resize(1);
+    rejects<std::invalid_argument>([&] { make(w4,mixed); });
+    mixed.int8_layers.resize(2);
+    rejects<std::invalid_argument>([&] { make(w8,mixed); });
+    auto low = make(w4), high = make(w8);
+    high.preinterleave_w8a8();
+    const auto base = low.packed_weight_bytes();
+    auto original = low.create_context().prefill({1,3});
+    {
+        auto live = low.create_context();
+        rejects<std::logic_error>([&] { Int4Probe::exchange(low,high,0,Projection::Key); });
+    }
+    rejects<std::out_of_range>([&] { Int4Probe::exchange(low,high,2,Projection::Query); });
+    // Alternate layers and mix precisions within both QKV and Up/Gate.
+    for (std::size_t i = 0; i < LayerPrecision{}.size(); ++i) {
+        mixed.int8_layers[i % 2][i] = true;
+        Int4Probe::exchange(low,high,i % 2,static_cast<Projection>(i));
+    }
+    mixed.int8_head = true;
+    Int4Probe::exchange(low,high,0,Projection::Head);
+    const auto cap = base + 128*(384+384+64)/2;
+    mixed.max_packed_bytes = cap-1;
+    rejects<std::length_error>([&] { make(w4,mixed); });
+    mixed.max_packed_bytes = cap;
+    auto selective = make(w4,mixed);
+    require(selective.packed_weight_bytes() == cap, "projection budget mismatch");
+    {
+        auto reference = low.create_context();
+        reference.enable_w8a8(true, W8A8Kernel::Scalar);
+        auto ctx = selective.create_context();
+        ctx.set_thread_pool(std::make_shared<ThreadPool>(4));
+        ctx.set_decode_teams({2,1,1,2,2,2,2,1});
+        ctx.enable_joint_decode();
+        for (int i = 0; i < 4; ++i) {
+            auto a = i ? reference.decode(i) : reference.prefill({1,3});
+            auto b = i ? ctx.decode(i) : ctx.prefill({1,3});
+            require(!std::memcmp(a.data(), b.data(), a.size_bytes()), "selective precision logits mismatch");
+        }
+    }
+    for (std::size_t i = 0; i < LayerPrecision{}.size(); ++i)
+        Int4Probe::exchange(low,high,i % 2,static_cast<Projection>(i));
+    Int4Probe::exchange(low,high,0,Projection::Head);
+    auto replay = low.create_context().prefill({1,3});
+    require(!std::memcmp(original.data(),replay.data(),original.size_bytes()), "ablation changed baseline");
+    mixed.int8_attention = true;
+    mixed.max_packed_bytes.reset();
+    require(make(w4,mixed).packed_weight_bytes() == cap + 128*384/2, "global attention mask overlap");
     rejects<std::invalid_argument>([&] {
         DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int4K4,{128,true},{true,false}});
     });

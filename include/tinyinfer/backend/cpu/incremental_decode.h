@@ -6,6 +6,7 @@
 
 #include <array>
 #include <optional>
+#include <vector>
 
 namespace tinyinfer::cpu {
 
@@ -25,10 +26,17 @@ struct Int8Options {
     bool fp32_head = false;
 };
 
+enum class Projection : std::size_t { Query, Key, Value, Output, Up, Gate, Down, Head, Count };
+using LayerPrecision = std::array<bool, static_cast<std::size_t>(Projection::Head)>;
+
 // Int4K4 only. Overrides retain the same group size and A8 workspace.
 struct Int4Overrides {
     bool int8_head = false;
     bool int8_attention = false;  // Q, K, V and output projections.
+    // Optional per-layer masks in Projection order through Down, additive to int8_attention.
+    std::vector<LayerPrecision> int8_layers{};
+    // Includes scales and LM head, excludes the FP32 embedding, norms and runtime state.
+    std::optional<std::size_t> max_packed_bytes{};
 };
 
 struct LlamaOptions {
@@ -62,11 +70,11 @@ public:
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:
     friend class PackedCheckpoint;
+    friend class Int4Probe;
     explicit DecoderPlan(std::shared_ptr<DecoderWeights> weights);
     std::shared_ptr<DecoderWeights> weights_;
 };
 
-enum class Projection : std::size_t { Query, Key, Value, Output, Up, Gate, Down, Head, Count };
 using DecodeTeams = std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>;
 
 // Per-call CPU wall time in nanoseconds. softmax_ns is included in attention_ns.

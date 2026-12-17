@@ -1,0 +1,8 @@
+The little boat crossed the quiet lake before
+At the station the next train leaves at
+A triangle has three sides and a square has
+Plants absorb sunlight through their green
+def double(value):
+for item in items:
+缓存在推理过程中的主要作用是
+春天到了，花园里的

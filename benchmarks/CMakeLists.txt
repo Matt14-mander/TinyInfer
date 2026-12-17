@@ -88,3 +88,6 @@ add_executable(tinyinfer_transformer_bottleneck transformer_bottleneck.cpp)
 target_link_libraries(tinyinfer_transformer_bottleneck PRIVATE TinyInfer::tinyinfer)
 target_compile_definitions(tinyinfer_transformer_bottleneck PRIVATE
     TINYINFER_PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+add_executable(tinyinfer_int4_probe int4_probe.cpp)
+target_link_libraries(tinyinfer_int4_probe PRIVATE TinyInfer::tinyinfer)

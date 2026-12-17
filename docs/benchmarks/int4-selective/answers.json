@@ -1,0 +1,44 @@
+{
+  "w8a8": {
+    "capital": "The capital of France is Paris.",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To solve this problem, we need to find the number of marbles that are left and then subtract that number from the total number of marbles.\n\nLet's",
+    "translate": "\"Good morning.\"",
+    "explain": "Ice floats on water due to its unique properties, which allow it to be buoyant and resistant to sinking."
+  },
+  "g64": {
+    "capital": "Paris, France. The capital of France.\n\nParis is the City of Love, the City of Love. It's the City of Love, the City",
+    "extract": "Nora took the train to Bristol on Tuesday. She traveled the day.",
+    "math": "\"Ah, I see the problem. I see you have 12 marbles, and I see you have 5 removed. I see you have 5",
+    "translate": "\"Je m'aurais trémoantant que je suis trémoantant que je suis trémoantant que je su",
+    "explain": "The process of why ice floats on water involves the freezing process, which involves the freezing point, the freezing point, the freezing point, the freezing point, the"
+  },
+  "pinned": {
+    "capital": "The capital of France is Paris.",
+    "extract": "Nora traveled on Tuesday.",
+    "math": "A jar has 12 marbles. I remove 5 marbles, so the number of remaining marbles is 12 - 5 = 7.\n",
+    "translate": "\"Good morning\" is translated as \"Bonjour\" in French.",
+    "explain": "The reason ice floats on water is because of the density of water and the properties of ice."
+  },
+  "g32_head": {
+    "capital": "The capital of France is Paris.",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To solve this, we need to count the number of marbles that are removed from the jar and then count the remaining marbles.\n\nInitially, the jar has",
+    "translate": "\"Good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good",
+    "explain": "When water freezes, the water molecules become more dense than the air, causing them to float on the surface."
+  },
+  "selected": {
+    "capital": "The capital of France is Paris. Paris is the City of Light, the City of Love, and the City of Reason. It is the largest metropolitan area in",
+    "extract": "Nora took the train to Bristol on Tuesday.\n\nI would like to see the day the train was taken. I would like to see the day the",
+    "math": "To find the number of marbles remaining, we need to divide the number of marbles removed by the number of marbles remaining.\n\n12 / 5 = ",
+    "translate": "\"Je m'appelle François\"\n\nThis means \"Je m'appelle François\" translates to \"I am François\" in French.\n\n",
+    "explain": "The process of ice floating on water involves the formation of a thin layer of water, known as a supercooled cloud, which freezes at a much lower temperature than"
+  },
+  "g64_head": {
+    "capital": "Paris, France.",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "A simple yet elegant solution to the problem. The number of marbles remains 12 - 5 = 7.",
+    "translate": "\"Good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good",
+    "explain": "The answer to this question is \"Because the water molecules are attracted to the air molecules.\""
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "w8a8": {
+    "capital": "The capital of France is Paris.",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To solve this problem, we need to find the number of marbles that are left and then subtract that number from the total number of marbles.\n\nLet's",
+    "translate": "\"Good morning.\"",
+    "explain": "Ice floats on water due to its unique properties, which allow it to be buoyant and resistant to sinking."
+  },
+  "g32": {
+    "capital": "The capital of France is Paris. It is the largest city in Europe and the largest city in North America. Paris is a city of elegance, sophistication, and",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To find the number of marbles remaining, we need to subtract the number of marbles removed from the total count.\n\nTotal count = 12 - ",
+    "translate": "\"Good morning, I'm happy to help you. I'm happy to help you.\n\n\"Good morning, I'm happy to help you. I",
+    "explain": "When water freezes, the water molecules become denser than the air, causing the water to float on the surface."
+  },
+  "selected": {
+    "capital": "The capital of France is Paris. It is located in the northern part of the country. Paris is known for its historical landmarks, culture, fashion, and cuisine",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To solve this problem, let's first identify the possible values of the marbles and their respective removals.\n\nThe total number of marbles in the jar is",
+    "translate": "\"Good morning\" is translated as \"Au mardi, monsieur\" in French.\n\nHere is the translation:\n\n\"A",
+    "explain": "When ice floats on water, it does so because the water molecules are being pulled towards the ice by the force of gravity."
+  },
+  "g32_head": {
+    "capital": "The capital of France is Paris.",
+    "extract": "Nora took the train to Bristol on Tuesday.",
+    "math": "To solve this, we need to count the number of marbles that are removed from the jar and then count the remaining marbles.\n\nInitially, the jar has",
+    "translate": "\"Good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good morning, good",
+    "explain": "When water freezes, the water molecules become more dense than the air, causing them to float on the surface."
+  }
+}

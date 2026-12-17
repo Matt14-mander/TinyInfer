@@ -1,5 +1,6 @@
 #include "tinyinfer/backend/cpu/incremental_decode.h"
 #include "packed_checkpoint.h"
+#include "int4_probe.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/ops/basic_ops.h"
 
@@ -49,6 +50,10 @@ const Tensor& parameter(const Graph& graph, const std::string& name, const Shape
 
 }  // namespace
 
+static WeightLayout layer_layout(WeightLayout base, const LayerPrecision& mask, Projection kind) {
+    return mask[static_cast<std::size_t>(kind)] ? WeightLayout::Int8Panel64 : base;
+}
+
 struct DecoderLayer {
     Tensor attention_norm, ffn_norm;
     PackedMatMulRhs query, key, value, output, up, down;
@@ -64,18 +69,24 @@ struct DecoderLayer {
 
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
                  std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout,
-                 std::size_t group_size, WeightLayout attention_layout)
+                 std::size_t group_size, const LayerPrecision& mask)
         : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
           ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
-          query(parameter(g, prefix + "query_weight", {h, h}), false, attention_layout, group_size),
-          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, attention_layout, group_size),
-          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, attention_layout, group_size),
-          output(parameter(g, prefix + "out_weight", {h, h}), false, attention_layout, group_size),
-          up(parameter(g, prefix + "up_weight", {h, f}), false, layout, group_size),
-          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false, layout, group_size) {
+          query(parameter(g, prefix + "query_weight", {h, h}), false,
+                layer_layout(layout, mask, Projection::Query), group_size),
+          key(parameter(g, prefix + "key_weight", {h, kv_width}), false,
+                layer_layout(layout, mask, Projection::Key), group_size),
+          value(parameter(g, prefix + "value_weight", {h, kv_width}), false,
+                layer_layout(layout, mask, Projection::Value), group_size),
+          output(parameter(g, prefix + "out_weight", {h, h}), false,
+                layer_layout(layout, mask, Projection::Output), group_size),
+          up(parameter(g, prefix + "up_weight", {h, f}), false,
+                layer_layout(layout, mask, Projection::Up), group_size),
+          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false,
+                layer_layout(layout, mask, Projection::Down), group_size) {
         if (gated)
             gate.emplace(parameter(g, prefix + "gate_weight", {h, static_cast<std::int64_t>(up.columns())}),
-                         false, layout, group_size);
+                         false, layer_layout(layout, mask, Projection::Gate), group_size);
     }
 };
 
@@ -136,18 +147,22 @@ struct DecoderWeights {
         kv_width = kv_heads * head_width;
         attention_scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)));
         const auto layout = llama ? llama->layout : WeightLayout::RowMajor;
-        const auto attention = llama && llama->int4.int8_attention ? WeightLayout::Int8Panel64 : layout;
+
         std::int64_t f = inferred;
         for (std::int64_t i = 0; i < config.layers; ++i) {
             const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
+            LayerPrecision mask{};
+            if (llama && !llama->int4.int8_layers.empty()) mask = llama->int4.int8_layers[i];
+            if (llama && llama->int4.int8_attention)
+                std::fill_n(mask.begin(), static_cast<std::size_t>(Projection::Up), true);
             layers.emplace_back(g, prefix, hidden_width(), kv_width, f, llama.has_value(),
                                 layout, llama ? llama->int8.group_size : PackedMatMulRhs::quant_group,
-                                attention);
-            // Mixed plans must be entirely K4-ready before the first context is created.
-            if (layout == WeightLayout::Int4K4 && attention == WeightLayout::Int8Panel64) {
+                                mask);
+            if (layout == WeightLayout::Int4K4) {
                 auto& layer = layers.back();
-                for (auto* w : {&layer.query, &layer.key, &layer.value, &layer.output})
-                    w->preinterleave_w8a8();
+                for (auto* w : {&layer.query, &layer.key, &layer.value, &layer.output,
+                                &layer.up, &*layer.gate, &layer.down})
+                    if (w->layout() == WeightLayout::Int8Panel64) w->preinterleave_w8a8();
             }
             f = static_cast<std::int64_t>(layers.back().up.columns());
         }
@@ -177,11 +192,43 @@ DecoderPlan::DecoderPlan(const Graph& graph, DecoderConfig config)
 DecoderPlan::DecoderPlan(std::shared_ptr<DecoderWeights> weights) : weights_(std::move(weights)) {}
 
 DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOptions options) {
-    if ((options.int4.int8_head || options.int4.int8_attention) && options.layout != WeightLayout::Int4K4)
+    const auto& masks = options.int4.int8_layers;
+    if (!masks.empty() && (config.layers <= 0 || masks.size() != static_cast<std::size_t>(config.layers)))
+        throw std::invalid_argument("INT4 projection masks must match layer count");
+    if ((options.int4.int8_head || options.int4.int8_attention || !masks.empty() ||
+         options.int4.max_packed_bytes) && options.layout != WeightLayout::Int4K4)
         throw std::invalid_argument("INT8 overrides require Int4K4");
     if (options.int4.int8_head && options.int8.fp32_head)
         throw std::invalid_argument("conflicting INT8 and FP32 head settings");
-    return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
+    DecoderPlan plan(std::make_shared<DecoderWeights>(graph, config, false, options));
+    if (options.int4.max_packed_bytes && plan.packed_weight_bytes() > *options.int4.max_packed_bytes)
+        throw std::length_error("INT4 plan exceeds packed weight budget");
+    return plan;
+}
+
+void Int4Probe::exchange(DecoderPlan& a, DecoderPlan& b, std::size_t layer, Projection kind) {
+    if (a.weights_.use_count() != 1 || b.weights_.use_count() != 1)
+        throw std::logic_error("calibration requires unshared plans");
+    auto matrix = [&](DecoderWeights& w) -> PackedMatMulRhs& {
+        if (kind == Projection::Head) return w.head;
+        auto& l = w.layers.at(layer);
+        switch (kind) {
+            case Projection::Query: return l.query;
+            case Projection::Key: return l.key;
+            case Projection::Value: return l.value;
+            case Projection::Output: return l.output;
+            case Projection::Up: return l.up;
+            case Projection::Gate: return l.gate.value();
+            case Projection::Down: return l.down;
+            default: throw std::invalid_argument("invalid calibration projection");
+        }
+    };
+    auto& x = matrix(*a.weights_);
+    auto& y = matrix(*b.weights_);
+    if (!x.preinterleaved() || !y.preinterleaved() || x.layout() == y.layout() ||
+        x.group_size() != y.group_size() || x.inner() != y.inner() || x.columns() != y.columns())
+        throw std::invalid_argument("incompatible calibration matrices");
+    std::swap(x,y);
 }
 
 std::optional<Int8Options> DecoderPlan::int8_options() const noexcept {

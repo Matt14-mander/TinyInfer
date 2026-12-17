@@ -29,13 +29,15 @@ def frozen_texts():
 TEXTS = frozen_texts()
 
 
-def measure(exe, model, folder):
-    for name in ORDER:
+def measure(exe, model, folder, order=ORDER, plans=None):
+    for name in order:
         dest = folder / name
         dest.mkdir(parents=True, exist_ok=True)
         print("Measuring", name, flush=True)
-        result = subprocess.run([exe, model / "model.mpf", FROZEN / "samples.txt", "sweep", name, dest],
-                                capture_output=True, text=True)
+        command = [exe, model / "model.mpf", FROZEN / "samples.txt", "sweep", name, dest]
+        if plans and name in plans:
+            command.append(plans[name])
+        result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode:
             raise RuntimeError(result.stderr)
         (dest / "memory.csv").write_text(MEMORY + "\n" + result.stdout, encoding="ascii")
@@ -46,10 +48,10 @@ def read(path):
         return list(csv.DictReader(stream))
 
 
-def combine(raw, folder):
+def combine(raw, folder, order=ORDER):
     folder.mkdir(parents=True, exist_ok=True)
     for filename in ("memory", "decode", "chat", "logits", "loss"):
-        modes = ORDER[1:] if filename in ("decode", "logits") else ORDER
+        modes = order[1:] if filename in ("decode", "logits") else order
         records = [dict(variant=mode, **row) for mode in modes
                    for row in read(raw / mode / (filename + ".csv"))]
         with (folder / (filename + ".csv")).open("w", encoding="ascii", newline="") as stream:
@@ -131,18 +133,20 @@ def comparison(samples, name, reference, losses, baselines):
                 top1_195=sum(v["w8_top1"] == v["w4_top1"] for v in vals))
 
 
-def summarize(model, folder):
+def summarize(model, folder, order=ORDER):
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
     eos = json.loads((model / "config.json").read_text(encoding="utf-8"))["eos_token_id"]
     prompts = json.loads((FROZEN / "inputs.json").read_text(encoding="utf-8"))["chats"]
     records = {key: read(folder / (key + ".csv")) for key in ("memory", "decode", "logits", "loss", "chat")}
     for key, data in records.items():
-        expected = ORDER[1:] if key in ("decode", "logits") else ORDER
+        expected = order[1:] if key in ("decode", "logits") else order
         if {r["variant"] for r in data} != set(expected):
             raise ValueError(f"unexpected variant list in {key}")
     reference, answers, rows, baselines = {}, {}, [], []
-    for name in [BASE] + [f"g{g}{s}" for g in (128, 64, 32) for s in ("", "_head", "_attn", "_both")]:
+    display = ([BASE] + [f"g{g}{s}" for g in (128, 64, 32) for s in ("", "_head", "_attn", "_both")]
+               if order == ORDER else order)
+    for name in display:
         samples = {key: [r for r in data if r["variant"] == name] for key, data in records.items()}
         mem, = samples["memory"]
         if mem["mode"] != name:

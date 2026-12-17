@@ -203,11 +203,26 @@ void quality(DecodeContext& ctx, const char* input, int eos, const std::filesyst
     }
 }
 
-void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir) {
+MpfxDecoder load_variant(const char* path, const std::string& name, const char* plan_path = nullptr) {
     const bool baseline = name == "w8a8";
     std::size_t group = 128;
     Int4Overrides overrides;
-    if (!baseline) {
+    if (plan_path) {
+        if (baseline) throw std::invalid_argument("cannot override baseline");
+        std::ifstream file(plan_path);
+        std::size_t layers, budget;
+        if (!(file >> group >> layers >> budget >> overrides.int8_head) || !layers || layers > 4096)
+            throw std::invalid_argument("invalid mixed precision plan");
+        overrides.int8_layers.resize(layers);
+        overrides.max_packed_bytes = budget;
+        for (file >> std::ws; !file.eof(); file >> std::ws) {
+            std::size_t layer, kind;
+            if (!(file >> layer >> kind) || layer >= layers || kind >= LayerPrecision{}.size() ||
+                overrides.int8_layers[layer][kind])
+                throw std::invalid_argument("invalid or repeated projection");
+            overrides.int8_layers[layer][kind] = true;
+        }
+    } else if (!baseline) {
         const auto sep = name.find('_');
         const auto size = name.substr(0,sep);
         if (size != "g32" && size != "g64" && size != "g128") throw std::invalid_argument("bad group");
@@ -220,13 +235,19 @@ void sweep(const char* path, const char* input, const std::string& name, const s
     const auto layout = baseline ? WeightLayout::Int8Panel64 : WeightLayout::Int4K4;
     auto candidate = load_mpfx_decoder(path,256,layout,{group,false},overrides);
     if (baseline) candidate.plan.preinterleave_w8a8();
+    return candidate;
+}
+
+void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir,
+           const char* plan_path = nullptr) {
+    auto candidate = load_variant(path,name,plan_path);
     auto ctx = candidate.plan.create_context();
     auto pool = make_pool();
     const auto texts = samples(input);
     run(ctx,texts.front().second,pool);
     report_memory(candidate,ctx,name);
     quality(ctx,input,candidate.config.eos,dir);
-    if (baseline) return;
+    if (name == "w8a8") return;
 
     auto reference = load_mpfx_decoder(path,256,layouts[0],{128,false});
     reference.plan.preinterleave_w8a8();
@@ -252,6 +273,38 @@ void sweep(const char* path, const char* input, const std::string& name, const s
             }
         }
         ++text;
+    }
+}
+
+// Interleave the finalists in one process so changing clock rates affect
+// all schemes. Use only the independent sweep runs for memory accounting.
+void finalists(const char* path, const char* input, const char* g32, const char* g64) {
+    const char* modes[] = {"w8a8", "g32_head", "g32_selected", "g64_pinned"};
+    DecodeContext contexts[] = {
+        load_variant(path,modes[0]).plan.create_context(),
+        load_variant(path,modes[1]).plan.create_context(),
+        load_variant(path,modes[2],g32).plan.create_context(),
+        load_variant(path,modes[3],g64).plan.create_context()
+    };
+    auto pool = make_pool();
+    std::cout << "text,trial,slot,mode,decode_ms\n";
+    for (const auto& [key, ids] : samples(input)) {
+        std::array<Run,4> warm;
+        for (int i = 0; i < 4; ++i) warm[i] = run(contexts[i],ids,pool);
+        for (int trial = 0; trial < 4; ++trial) {
+            for (int slot = 0; slot < 4; ++slot) {
+                const int id = (slot+trial)%4;
+                const auto result = run(contexts[id],ids,pool);
+                for (int i = 0; i <= steps; ++i) {
+                    const auto& a = warm[id].logits[i];
+                    const auto& b = result.logits[i];
+                    if (a.shape()!=b.shape() || std::memcmp(a.data(),b.data(),a.size_bytes()))
+                        throw std::runtime_error("unstable finalist logits");
+                }
+                std::cout << key << ',' << trial << ',' << slot << ',' << modes[id] << ','
+                          << result.decode_ms << std::endl;
+            }
+        }
     }
 }
 
@@ -314,11 +367,13 @@ int main(int argc, char** argv) try {
         micro(2048,49152,1);
     } else if (argc == 4 && (std::string(argv[3]) == "w8a8" || std::string(argv[3]) == "w4a8")) {
         memory(argv[1],argv[2],std::string(argv[3]) == "w4a8");
-    } else if (argc == 6 && std::string(argv[3]) == "sweep") {
-        sweep(argv[1],argv[2],argv[4],argv[5]);
+    } else if (argc == 6 && std::string(argv[3]) == "finalists") {
+        finalists(argv[1],argv[2],argv[4],argv[5]);
+    } else if ((argc == 6 || argc == 7) && std::string(argv[3]) == "sweep") {
+        sweep(argv[1],argv[2],argv[4],argv[5],argc == 7 ? argv[6] : nullptr);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
