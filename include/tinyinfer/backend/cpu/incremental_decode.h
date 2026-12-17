@@ -62,6 +62,7 @@ struct DecodeProfile {
     std::uint64_t logits_alloc_ns = 0, head_ns = 0, validate_ns = 0;
     std::size_t chunks = 0, layer_batches = 0;
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
+    std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
 };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.

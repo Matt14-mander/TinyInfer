@@ -279,7 +279,9 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     timer.finish(&DecodeProfile::embedding_ns);
     auto prepare = [&](const Tensor& x) {
         if (!w8a8_) return;
+        StageTimer quantization(profile);
         w8a8_->quantize(x);
+        quantization.finish(&DecodeProfile::quantize_ns);
         if (profile) ++profile->activation_quantizations;
     };
     auto project = [&](const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
@@ -369,7 +371,9 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
     if (w8a8_ && weights_->head.layout() == WeightLayout::Int8Panel64) {
+        StageTimer quantization(active);
         w8a8_->quantize(last);
+        quantization.finish(&DecodeProfile::quantize_ns);
         if (active) ++active->activation_quantizations;
         w8a8_->project(weights_->head, row, pool_.get());
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());

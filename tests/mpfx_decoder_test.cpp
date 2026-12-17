@@ -106,11 +106,22 @@ void offline_roundtrip(bool tied) {
             equal(a.prefill({0, 1}), b.prefill({0, 1}, &profile));
             if (profile.activation_quantizations != (mixed ? 4u : 5u))
                 throw std::runtime_error("incorrect W8A8 sharing or LM head selection");
-            equal(a.decode(2), b.decode(2));
+            auto check_quantize_time = [&] {
+                const auto projections = profile.qkv_ns + profile.output_ns + profile.up_gate_ns +
+                                         profile.down_ns + profile.head_ns;
+                if (profile.quantize_ns > projections)
+                    throw std::runtime_error("quantization time exceeds projection time");
+            };
+            check_quantize_time();
+            equal(a.decode(2), b.decode(2, &profile));
+            check_quantize_time();
             b.reset();
             b.enable_w8a8(false);
             auto baseline = offline.plan.create_context();
-            equal(b.prefill({0, 1}), baseline.prefill({0, 1}));
+            profile.quantize_ns = 42;
+            equal(b.prefill({0, 1}, &profile), baseline.prefill({0, 1}));
+            if (profile.activation_quantizations || profile.quantize_ns)
+                throw std::runtime_error("stale activation profile after disabling W8A8");
             if (!mixed && group == 128) {
                 std::ifstream input(file, std::ios::binary);
                 const std::string original((std::istreambuf_iterator<char>(input)), {});
