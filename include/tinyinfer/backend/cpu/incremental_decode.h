@@ -25,12 +25,19 @@ struct Int8Options {
     bool fp32_head = false;
 };
 
+// Int4K4 only. Overrides retain the same group size and A8 workspace.
+struct Int4Overrides {
+    bool int8_head = false;
+    bool int8_attention = false;  // Q, K, V and output projections.
+};
+
 struct LlamaOptions {
     std::int64_t capacity = 0;
     float rms_epsilon = 1e-5f;
     float rope_theta = 10000.f;
     WeightLayout layout = WeightLayout::RowMajor;
     Int8Options int8{};
+    Int4Overrides int4{};
 };
 
 // Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.

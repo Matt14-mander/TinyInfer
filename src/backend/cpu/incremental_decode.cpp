@@ -64,13 +64,13 @@ struct DecoderLayer {
 
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
                  std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout,
-                 std::size_t group_size)
+                 std::size_t group_size, WeightLayout attention_layout)
         : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
           ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
-          query(parameter(g, prefix + "query_weight", {h, h}), false, layout, group_size),
-          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, layout, group_size),
-          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, layout, group_size),
-          output(parameter(g, prefix + "out_weight", {h, h}), false, layout, group_size),
+          query(parameter(g, prefix + "query_weight", {h, h}), false, attention_layout, group_size),
+          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, attention_layout, group_size),
+          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, attention_layout, group_size),
+          output(parameter(g, prefix + "out_weight", {h, h}), false, attention_layout, group_size),
           up(parameter(g, prefix + "up_weight", {h, f}), false, layout, group_size),
           down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false, layout, group_size) {
         if (gated)
@@ -78,6 +78,15 @@ struct DecoderLayer {
                          false, layout, group_size);
     }
 };
+
+static WeightLayout head_layout(const std::optional<LlamaOptions>& options) {
+    if (!options) return WeightLayout::RowMajor;
+    if (options->int4.int8_head) return WeightLayout::Int8Panel64;
+    if (options->int8.fp32_head &&
+        (options->layout == WeightLayout::Int8Panel64 || options->layout == WeightLayout::Int4K4))
+        return WeightLayout::Panel64;
+    return options->layout;
+}
 
 struct DecoderWeights {
     Tensor embedding, norm;
@@ -105,9 +114,7 @@ struct DecoderWeights {
           norm(parameter(g, legacy ? "norm_scale" : "final_norm_scale", {hidden_width()})),
           llama(options),
           head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]}), false,
-               options && options->int8.fp32_head &&
-                   (options->layout == WeightLayout::Int8Panel64 || options->layout == WeightLayout::Int4K4)
-                   ? WeightLayout::Panel64 : (options ? options->layout : WeightLayout::RowMajor),
+               head_layout(options),
                options ? options->int8.group_size : PackedMatMulRhs::quant_group) {
         if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
             throw std::invalid_argument("invalid decoder layer count or attention heads");
@@ -128,14 +135,23 @@ struct DecoderWeights {
         group_size = config.heads / kv_heads;
         kv_width = kv_heads * head_width;
         attention_scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)));
+        const auto layout = llama ? llama->layout : WeightLayout::RowMajor;
+        const auto attention = llama && llama->int4.int8_attention ? WeightLayout::Int8Panel64 : layout;
         std::int64_t f = inferred;
         for (std::int64_t i = 0; i < config.layers; ++i) {
             const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
             layers.emplace_back(g, prefix, hidden_width(), kv_width, f, llama.has_value(),
-                                llama ? llama->layout : WeightLayout::RowMajor,
-                                llama ? llama->int8.group_size : PackedMatMulRhs::quant_group);
+                                layout, llama ? llama->int8.group_size : PackedMatMulRhs::quant_group,
+                                attention);
+            // Mixed plans must be entirely K4-ready before the first context is created.
+            if (layout == WeightLayout::Int4K4 && attention == WeightLayout::Int8Panel64) {
+                auto& layer = layers.back();
+                for (auto* w : {&layer.query, &layer.key, &layer.value, &layer.output})
+                    w->preinterleave_w8a8();
+            }
             f = static_cast<std::int64_t>(layers.back().up.columns());
         }
+        if (llama && llama->int4.int8_head) head.preinterleave_w8a8();
     }
 
     void normalize(Tensor& out, const Tensor& x, const Tensor& scale) const {
@@ -161,6 +177,10 @@ DecoderPlan::DecoderPlan(const Graph& graph, DecoderConfig config)
 DecoderPlan::DecoderPlan(std::shared_ptr<DecoderWeights> weights) : weights_(std::move(weights)) {}
 
 DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOptions options) {
+    if ((options.int4.int8_head || options.int4.int8_attention) && options.layout != WeightLayout::Int4K4)
+        throw std::invalid_argument("INT8 overrides require Int4K4");
+    if (options.int4.int8_head && options.int8.fp32_head)
+        throw std::invalid_argument("conflicting INT8 and FP32 head settings");
     return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
 }
 

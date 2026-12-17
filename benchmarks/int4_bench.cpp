@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -37,17 +38,17 @@ MpfxDecoder load(const char* path, int id) {
     return model;
 }
 
-std::vector<std::pair<std::string,Tokens>> samples(const char* path) {
+std::vector<std::pair<std::string,Tokens>> samples(const char* path, bool chat = false) {
     std::ifstream file(path);
     std::vector<std::pair<std::string,Tokens>> texts;
     for (std::string line; std::getline(file,line);) {
         std::istringstream row(line);
         std::string type, name;
         row >> type >> name;
-        if (type != "text") continue;
+        if (type != (chat ? "chat" : "text")) continue;
         Tokens ids;
         for (int token; row >> token;) ids.push_back(token);
-        if (ids.size() < prompt+steps) throw std::runtime_error("short text");
+        if (!row.eof() || ids.empty() || (!chat && ids.size() < prompt+steps)) throw std::runtime_error("short text");
         texts.emplace_back(name,std::move(ids));
     }
     if (texts.empty()) throw std::runtime_error("missing text samples");
@@ -133,16 +134,11 @@ void compare(const char* path, const char* input, const char* report) {
     out.close();
 }
 
-void memory(const char* path, const char* input, int id) {
-    auto model = load(path,id);
-    auto ctx = model.plan.create_context();
-    auto pool = make_pool();
-    const auto texts = samples(input);
-    run(ctx,texts.front().second,pool);
+void report_memory(const MpfxDecoder& model, const DecodeContext& ctx, const std::string& name) {
     const auto& c = model.config;
     const auto packed = model.plan.packed_weight_bytes();
     const auto total = packed + sizeof(float)*c.hidden*(std::size_t(c.vocabulary)+2*c.layers+1);
-    std::cout << names[id] << ',' << packed << ',' << total << ',' << ctx.w8a8_workspace_bytes()
+    std::cout << name << ',' << packed << ',' << total << ',' << ctx.w8a8_workspace_bytes()
               << ',' << (ctx.w8a8_kernel() == W8A8Kernel::AvxVnni);
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX info{};
@@ -153,6 +149,110 @@ void memory(const char* path, const char* input, int id) {
     std::cout << ",,,";
 #endif
     std::cout << '\n';
+}
+
+void memory(const char* path, const char* input, int id) {
+    auto model = load(path,id);
+    auto ctx = model.plan.create_context();
+    run(ctx,samples(input).front().second,make_pool());
+    report_memory(model,ctx,names[id]);
+}
+
+std::ofstream csv(const std::filesystem::path& path, const char* header) {
+    std::ofstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.open(path);
+    file << std::setprecision(12) << header << '\n';
+    return file;
+}
+
+int best(const Tensor& y) {
+    const auto* p = y.data<float>();
+    for (std::size_t i = 0; i < y.numel(); ++i)
+        if (!std::isfinite(p[i])) throw std::runtime_error("nonfinite logit");
+    return static_cast<int>(std::max_element(p,p+y.numel()) - p);
+}
+
+// Score the complete frozen documents, resetting before each, then generate
+// independently without forcing tokens from the reference model.
+void quality(DecodeContext& ctx, const char* input, int eos, const std::filesystem::path& dir) {
+    auto loss = csv(dir/"loss.csv","text,position,target,top1,nll");
+    for (const auto& [name, ids] : samples(input)) {
+        ctx.reset();
+        for (std::size_t i = 1; i < ids.size(); ++i) {
+            const auto y = i == 1 ? ctx.prefill({ids[0]}) : ctx.decode(ids[i-1]);
+            const auto* p = y.data<float>();
+            const int top = best(y);
+            if (ids[i] < 0 || std::size_t(ids[i]) >= y.numel()) throw std::invalid_argument("bad target");
+            double sum = 0;
+            for (std::size_t j = 0; j < y.numel(); ++j) sum += std::exp(double(p[j])-p[top]);
+            loss << name << ',' << i << ',' << ids[i] << ',' << top << ','
+                 << std::log(sum) + double(p[top]) - p[ids[i]] << '\n';
+        }
+    }
+    auto chat = csv(dir/"chat.csv","prompt,step,token");
+    for (const auto& [name, ids] : samples(input,true)) {
+        ctx.reset();
+        auto y = ctx.prefill(ids);
+        for (int i = 0; i < 32; ++i) {
+            const int token = best(y);
+            chat << name << ',' << i << ',' << token << '\n';
+            if (token == eos || i == 31) break;
+            y = ctx.decode(token);
+        }
+    }
+}
+
+void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir) {
+    const bool baseline = name == "w8a8";
+    std::size_t group = 128;
+    Int4Overrides overrides;
+    if (!baseline) {
+        const auto sep = name.find('_');
+        const auto size = name.substr(0,sep);
+        if (size != "g32" && size != "g64" && size != "g128") throw std::invalid_argument("bad group");
+        group = std::stoul(size.substr(1));
+        const auto suffix = sep == std::string::npos ? "" : name.substr(sep);
+        if (suffix != "" && suffix != "_head" && suffix != "_attn" && suffix != "_both")
+            throw std::invalid_argument("bad override");
+        overrides = {suffix == "_head" || suffix == "_both", suffix == "_attn" || suffix == "_both"};
+    }
+    const auto layout = baseline ? WeightLayout::Int8Panel64 : WeightLayout::Int4K4;
+    auto candidate = load_mpfx_decoder(path,256,layout,{group,false},overrides);
+    if (baseline) candidate.plan.preinterleave_w8a8();
+    auto ctx = candidate.plan.create_context();
+    auto pool = make_pool();
+    const auto texts = samples(input);
+    run(ctx,texts.front().second,pool);
+    report_memory(candidate,ctx,name);
+    quality(ctx,input,candidate.config.eos,dir);
+    if (baseline) return;
+
+    auto reference = load_mpfx_decoder(path,256,layouts[0],{128,false});
+    reference.plan.preinterleave_w8a8();
+    auto base = reference.plan.create_context();
+    auto logits = csv(dir/"logits.csv","text,step,vocab,mae,rmse,max_abs,cosine,w8_top1,w4_top1");
+    auto times = csv(dir/"decode.csv","text,trial,slot,mode,decode_ms");
+    int text = 0;
+    for (const auto& [key, ids] : texts) {
+        const Run warm[] = {run(base,ids,pool),run(ctx,ids,pool)};
+        errors(logits,key,warm[0],warm[1]);
+        for (int trial = 0; trial < 2; ++trial) {
+            for (int slot = 0; slot < 2; ++slot) {
+                const int id = (slot+trial+text)%2;
+                auto result = run(id ? ctx : base,ids,pool);
+                for (int i = 0; i <= steps; ++i) {
+                    const auto& a = warm[id].logits[i];
+                    const auto& b = result.logits[i];
+                    if (a.shape() != b.shape() || std::memcmp(a.data(),b.data(),a.size_bytes()))
+                        throw std::runtime_error("unstable logits");
+                }
+                times << key << ',' << trial << ',' << slot << ',' << (id ? name : "w8a8")
+                      << ',' << result.decode_ms << '\n';
+            }
+        }
+        ++text;
+    }
 }
 
 // Read the same logical matrix without any dot products. Bytes include scales.
@@ -214,9 +314,11 @@ int main(int argc, char** argv) try {
         micro(2048,49152,1);
     } else if (argc == 4 && (std::string(argv[3]) == "w8a8" || std::string(argv[3]) == "w4a8")) {
         memory(argv[1],argv[2],std::string(argv[3]) == "w4a8");
+    } else if (argc == 6 && std::string(argv[3]) == "sweep") {
+        sweep(argv[1],argv[2],argv[4],argv[5]);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

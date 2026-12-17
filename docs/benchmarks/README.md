@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.1 SmolLM2 mixed precision](int4-quality/README.md) evaluates group
+  size and INT8 overrides for the LM head and attention projections.
+
 - [P10.6 SmolLM2 W4A8 feasibility](int4-feasibility/README.md) compares INT4
   unpacking, streaming reads, Decode, memory and token logits against W8A8.
 

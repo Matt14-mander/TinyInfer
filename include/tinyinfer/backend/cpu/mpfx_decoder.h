@@ -15,7 +15,7 @@ MpfxDecoder load_mpfx_decoder(const std::string& path,
                               std::optional<std::int64_t> capacity = std::nullopt);
 // Explicit packing applies only to FP32 source files.
 MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity,
-                              WeightLayout layout, Int8Options int8 = {});
+                              WeightLayout layout, Int8Options int8 = {}, Int4Overrides int4 = {});
 
 // Convert once. Refuses to replace an existing checkpoint.
 void export_int8_mpfx(const std::string& source, const std::string& destination,

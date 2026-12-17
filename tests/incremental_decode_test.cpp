@@ -960,8 +960,21 @@ void int4_decoder() {
     for (auto key : {"query_weight", "out_weight", "up_weight", "gate_weight", "down_weight"})
         add(p+key, {128,128});
     for (auto key : {"key_weight", "value_weight"}) add(p+key, {128,64});
-    for (bool fp : {false, true}) {
-        auto plan = DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int4K4,{128,fp}});
+    rejects<std::invalid_argument>([&] {
+        DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int4K4,{128,true},{true,false}});
+    });
+    rejects<std::invalid_argument>([&] {
+        DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int8Panel64,{},{false,true}});
+    });
+    auto check = [&](std::size_t group, bool fp, Int4Overrides mixed) {
+        auto plan = DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int4K4,{group,fp},mixed});
+        // All matrices have K=128. Attention and FFN each have 384 output columns.
+        const auto scale = 128 / group * sizeof(float);
+        const auto expected = 384 * (64 + scale) + 384 * ((mixed.int8_attention ? 128 : 64) + scale)
+                            + 64 * (fp ? 128*sizeof(float) : (mixed.int8_head ? 128 : 64) + scale);
+        require(plan.packed_weight_bytes() == expected, "mixed INT4 byte count");
+        require(plan.preinterleaved() && !plan.int8_options(), "mixed plan incorrectly classified");
+        plan.preinterleave_w8a8();
         auto ref = plan.create_context();
         auto ctx = plan.create_context();
         require(plan.preinterleaved() && ctx.w8a8_kernel(), "W4A8 not activated");
@@ -974,6 +987,18 @@ void int4_decoder() {
             auto a = i ? ref.decode(i) : ref.prefill({1,3,5});
             auto b = i ? ctx.decode(i) : ctx.prefill({1,3,5});
             require(!std::memcmp(a.data(), b.data(), a.size_bytes()), "joint W4A8 logits mismatch");
+        }
+        ctx.reset();
+        ref.reset();
+        auto a = ref.prefill({5,4,1});
+        auto b = ctx.prefill({5,4,1});
+        require(!std::memcmp(a.data(), b.data(), a.size_bytes()), "mixed replay mismatch");
+    };
+    for (std::size_t group : {32,64,128}) {
+        for (bool attention : {false, true}) {
+            check(group, false, {false,attention});
+            check(group, false, {true,attention});
+            check(group, true, {false,attention});
         }
     }
 }

@@ -3,7 +3,7 @@
 namespace tinyinfer::cpu {
 
 MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity,
-                              WeightLayout layout, Int8Options int8) {
+                              WeightLayout layout, Int8Options int8, Int4Overrides int4) {
     auto model = mpfx::ModelWeights::load(path);
     const auto& c = model->config;
     const auto limit = capacity.value_or(c.context);
@@ -38,7 +38,7 @@ MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_
         bind(dst + "down_weight", src + "mlp.down_proj.weight");
     }
     return {c, DecoderPlan::llama(graph, {c.heads, c.layers, c.kv_heads},
-                                  {limit, c.rms_epsilon, c.rope_theta, layout, int8})};
+                                  {limit, c.rms_epsilon, c.rope_theta, layout, int8, int4})};
 }
 
 }  // namespace tinyinfer::cpu
