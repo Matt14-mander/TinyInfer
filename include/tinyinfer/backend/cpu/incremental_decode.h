@@ -74,7 +74,11 @@ public:
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
     void enable_short_prefill(bool enabled) noexcept { use_short_prefill_ = enabled; }
     // An empty INT8 context can opt into dynamic W8A8. Reset retains scratch.
-    void enable_w8a8(bool enabled = true);
+    void enable_w8a8(bool enabled = true, W8A8Kernel kernel = W8A8Kernel::Auto);
+    std::optional<W8A8Kernel> w8a8_kernel() const noexcept {
+        if (w8a8_) return w8a8_->kernel();
+        return std::nullopt;
+    }
     std::size_t w8a8_workspace_bytes() const { return w8a8_ ? w8a8_->size_bytes() : 0; }
     DecodeContext(const DecodeContext&) = delete;
     DecodeContext& operator=(const DecodeContext&) = delete;

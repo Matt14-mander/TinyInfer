@@ -1,0 +1,141 @@
+#pragma once
+
+// This header is private to the AVX2 projection translation unit.
+#include <cstring>
+#include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
+namespace tinyinfer::cpu::w8a8 {
+
+#if defined(__AVXVNNI__) || (defined(_MSC_VER) && _MSC_VER >= 1934 && !defined(__clang__))
+#define TINYINFER_HAS_AVX_VNNI 1
+#endif
+
+inline bool has_vnni() noexcept {
+#if defined(TINYINFER_HAS_AVX_VNNI)
+    // AVX2 builds already require OS support for YMM registers. Check
+    // AVX-VNNI (7.1:EAX[4]), not AVX512_VNNI (7.0:ECX[11]).
+#if defined(_MSC_VER)
+    int regs[4]{};
+    __cpuidex(regs, 7, 0);
+    if (regs[0] < 1) return false;
+    __cpuidex(regs, 7, 1);
+    return (regs[0] & 16) != 0;
+#else
+    unsigned a, b, c, d;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && a >= 1 &&
+           __get_cpuid_count(7, 1, &a, &b, &c, &d) && (a & 16);
+#endif
+#else
+    return false;
+#endif
+}
+
+// Match std::round at half-integers and just below them. Adding 0.5
+// before truncating would incorrectly round nextafter(0.5f, 0.f) up.
+inline void quantize8(const float* x, float scale, std::int8_t* out) {
+    const auto v = _mm256_div_ps(_mm256_loadu_ps(x), _mm256_set1_ps(scale));
+    const auto magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.f), v);
+    const auto whole = _mm256_floor_ps(magnitude);
+    const auto up = _mm256_cmp_ps(_mm256_sub_ps(magnitude, whole), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
+    const auto rounded = _mm256_sub_epi32(_mm256_cvttps_epi32(whole), _mm256_castps_si256(up));
+    const auto signed_value = _mm256_sign_epi32(_mm256_min_epi32(rounded, _mm256_set1_epi32(127)),
+                                                _mm256_castps_si256(v));
+    const auto halves = _mm_packs_epi32(_mm256_castsi256_si128(signed_value),
+                                        _mm256_extracti128_si256(signed_value, 1));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(out), _mm_packs_epi16(halves, halves));
+}
+
+// Transpose four adjacent K rows within each 128-bit lane. Each dword
+// then holds four signed weights of one output column.
+struct Block { __m256i a, b, c, d; };
+
+inline Block interleave(const std::int8_t* w, std::size_t pitch) {
+    const auto load = [](const std::int8_t* p) {
+        return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    };
+    const auto a = load(w), b = load(w + pitch);
+    const auto c = load(w + 2*pitch), d = load(w + 3*pitch);
+    const auto ab = _mm256_unpacklo_epi8(a,b), cd = _mm256_unpacklo_epi8(c,d);
+    const auto ef = _mm256_unpackhi_epi8(a,b), gh = _mm256_unpackhi_epi8(c,d);
+    return {_mm256_unpacklo_epi16(ab,cd), _mm256_unpackhi_epi16(ab,cd),
+            _mm256_unpacklo_epi16(ef,gh), _mm256_unpackhi_epi16(ef,gh)};
+}
+
+template<bool Vnni>
+inline __m256i dot(__m256i sum, __m256i mag, __m256i x, __m256i w) {
+    // |x| * sign(x)*w is exact because neither operand may contain -128.
+    // PMADDUBSW cannot saturate: each pair is bounded by 2*127*127 = 32258.
+    const auto signed_w = _mm256_sign_epi8(w, x);
+#if defined(TINYINFER_HAS_AVX_VNNI)
+    if constexpr (Vnni) return _mm256_dpbusd_avx_epi32(sum, mag, signed_w);
+#endif
+    const auto pair = _mm256_maddubs_epi16(mag, signed_w);
+    return _mm256_add_epi32(sum, _mm256_madd_epi16(pair, _mm256_set1_epi16(1)));
+}
+
+template<bool Vnni>
+inline void accumulate(Block& sums, const std::int8_t* x, const Block& w) {
+    std::int32_t bits;
+    std::memcpy(&bits, x, sizeof(bits));
+    const auto v = _mm256_set1_epi32(bits);
+    const auto mag = _mm256_abs_epi8(v);
+    sums.a = dot<Vnni>(sums.a, mag, v, w.a);
+    sums.b = dot<Vnni>(sums.b, mag, v, w.b);
+    sums.c = dot<Vnni>(sums.c, mag, v, w.c);
+    sums.d = dot<Vnni>(sums.d, mag, v, w.d);
+}
+
+inline void store(float* dst, const Block& s, float sx, const float* sw, bool first) {
+    const auto scale = _mm256_set1_ps(sx);
+    auto write = [&](int i, __m256i sum) {
+        const auto prev = first ? _mm256_setzero_ps() : _mm256_loadu_ps(dst + i);
+        const auto factor = _mm256_mul_ps(scale, _mm256_loadu_ps(sw + i));
+        const auto value = _mm256_mul_ps(_mm256_cvtepi32_ps(sum), factor);
+        _mm256_storeu_ps(dst + i, _mm256_add_ps(prev, value));
+    };
+    write(0,  _mm256_permute2x128_si256(s.a,s.b,0x20));
+    write(8,  _mm256_permute2x128_si256(s.c,s.d,0x20));
+    write(16, _mm256_permute2x128_si256(s.a,s.b,0x31));
+    write(24, _mm256_permute2x128_si256(s.c,s.d,0x31));
+}
+
+// A single-row GEMV streams directly from Panel64. For a prompt the caller
+// interleaves each group once and reuses it across all input rows.
+template<bool Vnni>
+void panel32(const std::int8_t* x, const std::int8_t* w, float* y, const float* sx, const float* sw,
+             std::size_t rows, std::size_t width, std::size_t n, std::size_t pitch,
+             std::size_t groups, std::size_t depth, bool first) {
+    if (rows == 1) {
+        Block s{};
+        for (std::size_t k = 0; k < depth; k += 4)
+            accumulate<Vnni>(s, x + k, interleave(w + k*pitch, pitch));
+        store(y, s, *sx, sw, first);
+        return;
+    }
+    Block scratch[32]; // 128 K x 32 columns, private to this worker.
+    for (std::size_t k = 0; k < depth; k += 4)
+        scratch[k/4] = interleave(w + k*pitch, pitch);
+    std::size_t r = 0;
+    for (; r + 1 < rows; r += 2) {
+        Block a{}, b{};
+        const auto* input = x + r*width;
+        for (std::size_t k = 0; k < depth; k += 4) {
+            accumulate<Vnni>(a, input + k, scratch[k/4]);
+            accumulate<Vnni>(b, input + width + k, scratch[k/4]);
+        }
+        store(y + r*n, a, sx[r*groups], sw, first);
+        store(y + (r+1)*n, b, sx[(r+1)*groups], sw, first);
+    }
+    if (r < rows) {
+        Block a{};
+        for (std::size_t k = 0; k < depth; k += 4)
+            accumulate<Vnni>(a, x + r*width + k, scratch[k/4]);
+        store(y + r*n, a, sx[r*groups], sw, first);
+    }
+}
+}  // namespace tinyinfer::cpu::w8a8

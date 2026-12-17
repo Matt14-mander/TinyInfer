@@ -204,8 +204,10 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
     }
 }
 
-void DecodeContext::enable_w8a8(bool enabled) {
-    if (enabled == w8a8_.has_value()) return;
+void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {
+    if (!enabled && !w8a8_) return;
+    if (kernel == W8A8Kernel::Auto) kernel = default_w8a8_kernel();
+    if (enabled && w8a8_ && kernel == w8a8_->kernel()) return;
     if (length_) throw std::logic_error("reset context before changing activation precision");
     if (!enabled) {
         w8a8_.reset();
@@ -213,8 +215,8 @@ void DecodeContext::enable_w8a8(bool enabled) {
     }
     if (!weights_->llama || weights_->llama->layout != WeightLayout::Int8Panel64)
         throw std::invalid_argument("W8A8 requires INT8 decoder weights");
-    w8a8_.emplace(input_.shape()[0], std::max(input_.shape()[1], up_.shape()[1]),
-                  weights_->llama->int8.group_size, input_.allocator());
+    w8a8_ = W8A8Workspace(input_.shape()[0], std::max(input_.shape()[1], up_.shape()[1]),
+                          weights_->llama->int8.group_size, input_.allocator(), kernel);
 }
 
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {

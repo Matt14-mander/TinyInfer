@@ -130,12 +130,23 @@ void pack_only(const std::string& path) {
 int main(int argc, char** argv) try {
     // Run the same checkpoint on two builds and compare the raw FP32
     // outputs independently of model loading and projection timings.
-    if (argc == 4 && std::string_view(argv[2]) == "--offline") {
+    if ((argc == 4 || argc == 5) && std::string_view(argv[2]) == "--offline") {
         auto model = load_mpfx_decoder(argv[1], 41);
         if (!model.plan.int8_options()) throw std::invalid_argument("expected MPFQ");
+        auto ctx = model.plan.create_context();
+        if (argc == 5) {
+            const std::string_view mode(argv[4]);
+            if (mode == "scalar") ctx.enable_w8a8(true, W8A8Kernel::Scalar);
+            else if (mode == "avx2") ctx.enable_w8a8(true, W8A8Kernel::Avx2);
+            else if (mode == "vnni") ctx.enable_w8a8(true, W8A8Kernel::AvxVnni);
+            else if (mode == "auto") ctx.enable_w8a8();
+            else throw std::invalid_argument("expected scalar|avx2|vnni|auto");
+            const auto selected = *ctx.w8a8_kernel();
+            std::cerr << "W8A8: " << (selected == W8A8Kernel::AvxVnni ? "avx-vnni" :
+                        selected == W8A8Kernel::Avx2 ? "avx2" : "scalar") << '\n';
+        }
         std::unique_ptr<std::FILE, decltype(&std::fclose)> dump(std::fopen(argv[3], "wbx"), &std::fclose);
         if (!dump) throw std::runtime_error("expected a new writable logits path");
-        auto ctx = model.plan.create_context();
         std::cout << "threads,prompt,trial,prefill_ms,decode_ms,qkvo_ms,ffn_ms,head_ms\n";
         for (int threads : {1, 16}) {
             if (threads > 1) ctx.set_thread_pool(std::make_shared<ThreadPool>(threads, ThreadPolicy::Hybrid));
@@ -168,7 +179,7 @@ int main(int argc, char** argv) try {
     const bool errors = greedy || flag == "--int8-errors";
     const bool quant = errors || flag == "--int8" || flag == "--int8-reverse";
     if (argc != 2 && !reverse && !quant)
-        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy] OR model.mpfq --offline new_logits.bin");
+        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy] OR model.mpfq --offline new_logits.bin [scalar|avx2|vnni|auto]");
     const WeightLayout layouts[] = {quant ? WeightLayout::Panel64 : WeightLayout::RowMajor,
                                     quant ? WeightLayout::Int8Panel64 : WeightLayout::Panel64};
     std::optional<MpfxDecoder> models[2];

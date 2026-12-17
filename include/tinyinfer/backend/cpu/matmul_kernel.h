@@ -62,16 +62,23 @@ private:
     std::vector<float> scales_;
 };
 
+enum class W8A8Kernel { Auto, Scalar, Avx2, AvxVnni };
+bool w8a8_kernel_available(W8A8Kernel kernel) noexcept;
+W8A8Kernel default_w8a8_kernel() noexcept;
+
 // One symmetric scale per input row and K group. Quantize once, then
 // reuse the active prefix for any projections of the same activation.
 class W8A8Workspace {
 public:
     W8A8Workspace(std::int64_t max_rows, std::int64_t max_width, std::size_t group_size,
-                  std::shared_ptr<Allocator> allocator = default_allocator());
+                  std::shared_ptr<Allocator> allocator = default_allocator(),
+                  W8A8Kernel kernel = W8A8Kernel::Auto);
+    W8A8Kernel kernel() const noexcept { return kernel_; }
     void quantize(const Tensor& input);
     void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr) const;
     std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
 private:
+    W8A8Kernel kernel_;
     std::size_t group_, rows_ = 0, width_ = 0;
     Tensor values_, scales_;
 };

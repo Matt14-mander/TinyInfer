@@ -335,10 +335,23 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     rejects<std::bad_alloc>([&] { dynamic.enable_w8a8(); });
                     require(!dynamic.w8a8_workspace_bytes(), "failed activation setup published");
                     dynamic.enable_w8a8();
+                    require(dynamic.w8a8_kernel() == cpu::default_w8a8_kernel(), "wrong context kernel");
+                    rejects<std::invalid_argument>([&] {
+                        dynamic.enable_w8a8(true, static_cast<cpu::W8A8Kernel>(99));
+                    });
+                    require(dynamic.w8a8_kernel() == cpu::default_w8a8_kernel(), "failed switch lost workspace");
                     const auto scratch = dynamic.w8a8_workspace_bytes();
                     require(scratch && allocator->live == before + scratch, "activation storage accounting");
                     auto calls = allocator->calls;
                     auto chunked = dynamic.prefill(ids);
+                    auto oracle = mixed.create_context();
+                    oracle.enable_w8a8(true, cpu::W8A8Kernel::Scalar);
+                    auto expected = oracle.prefill(ids);
+                    require(!std::memcmp(expected.data(), chunked.data(), expected.size_bytes()),
+                            "SIMD prefill differs from scalar");
+                    oracle.reset();
+                    oracle.prefill({ids.front()});
+                    rejects<std::logic_error>([&] { dynamic.enable_w8a8(false); });
                     require(allocator->calls == calls + 1, "prefill allocated extra activation scratch");
                     dynamic.reset();
                     dynamic.prefill({ids.front()});
@@ -348,6 +361,9 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     calls = allocator->calls;
                     for (std::size_t i = 1; i < ids.size(); ++i) {
                         auto logits = dynamic.decode(ids[i]);
+                        auto scalar = oracle.decode(ids[i]);
+                        require(!std::memcmp(logits.data(), scalar.data(), scalar.size_bytes()),
+                                "SIMD decode differs from scalar");
                         if (i + 1 == ids.size())
                             require(!std::memcmp(logits.data(), chunked.data(), chunked.size_bytes()),
                                     "W8A8 chunk or retry mismatch");
@@ -355,6 +371,7 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     require(allocator->calls == calls + ids.size() - 1, "decode scratch not reused");
                     dynamic.reset();
                     dynamic.enable_w8a8(false);
+                    require(!dynamic.w8a8_kernel().has_value(), "kernel still selected");
                     require(!dynamic.w8a8_workspace_bytes(), "W8A8 scratch retained after disable");
                 }
             }
@@ -783,6 +800,53 @@ void int8_weights(int group) {
     require(y.at(64) == 0, "INT8 zero depth");
 }
 
+void integer_dot_kernels() {
+    using namespace cpu;
+    const auto best = w8a8_kernel_available(W8A8Kernel::AvxVnni) ? W8A8Kernel::AvxVnni :
+                      w8a8_kernel_available(W8A8Kernel::Avx2) ? W8A8Kernel::Avx2 : W8A8Kernel::Scalar;
+    require(W8A8Workspace(1, 1, 32).kernel() == best, "incorrect automatic dot product dispatch");
+    for (auto kernel : {W8A8Kernel::Avx2, W8A8Kernel::AvxVnni, static_cast<W8A8Kernel>(99)}) {
+        if (!w8a8_kernel_available(kernel)) {
+            rejects<std::invalid_argument>([&] { W8A8Workspace bad(1, 1, 32, default_allocator(), kernel); });
+            continue;
+        }
+        for (int group : {32, 64, 128}) {
+            W8A8Workspace scalar(5, 260, group, default_allocator(), W8A8Kernel::Scalar);
+            W8A8Workspace simd(5, 260, group, default_allocator(), kernel);
+            require(simd.kernel() == kernel && simd.size_bytes() == scalar.size_bytes(), "forced W8A8 path");
+            for (int n : {31, 32, 33, 63, 64, 65, 97, 128}) {
+                for (int k : {3, 4, 128, 257, 258, 259}) {
+                    Tensor weights({k,n}), x({5,k});
+                    auto* w = weights.data<float>();
+                    for (int i = 0; i < k; ++i) {
+                        for (int j = 0; j < n; ++j)
+                            w[i*n+j] = j == 0 ? 127.f : j == 1 ? -127.f :
+                                ((i*37 + j*59)%255 - 127) / 19.f;
+                        x.at({0,i}) = -127.f;
+                        x.at({1,i}) = 127.f;
+                        x.at({2,i}) = 0.f;
+                        x.at({3,i}) = (i%2 ? -1.f : 1.f) * (i%127);
+                        const float edges[] = {127.f, 0.5f, -0.5f, 1.5f, -1.5f,
+                                               std::nextafter(0.5f, 0.f), -0.f, -126.5f};
+                        x.at({4,i}) = edges[i%8];
+                    }
+                    PackedMatMulRhs packed(weights, false, WeightLayout::Int8Panel64, group);
+                    for (int m : {1, 5}) {
+                        auto rows = x.narrow(0, 0, m);
+                        Tensor ref({m,n}), y({m,n});
+                        scalar.quantize(rows);
+                        simd.quantize(rows);
+                        scalar.project(packed, ref);
+                        simd.project(packed, y);
+                        require(!std::memcmp(ref.data(), y.data(), ref.size_bytes()), "W8A8 dot mismatch");
+                        require(y.at(0) == -k*127*127 && y.at(1) == k*127*127, "integer saturation");
+                    }
+                }
+            }
+        }
+    }
+}
+
 void dynamic_int8(int group) {
     using namespace cpu;
     constexpr int k = 259, n = 513;
@@ -837,6 +901,7 @@ void dynamic_int8(int group) {
 }
 
 int main() {
+    integer_dot_kernels();
     for (int group : {32, 64, 128}) dynamic_int8(group);
     for (int group : {32, 64, 128}) int8_weights(group);
     panel_weights();

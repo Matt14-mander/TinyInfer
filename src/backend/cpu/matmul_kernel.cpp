@@ -6,6 +6,9 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#if defined(__AVX2__)
+#include "w8a8_simd.h"
+#endif
 
 #if defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
@@ -735,8 +738,26 @@ void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
 }
 }  // namespace
 
+bool w8a8_kernel_available(W8A8Kernel kernel) noexcept {
+    if (kernel == W8A8Kernel::Scalar || kernel == W8A8Kernel::Auto) return true;
+#if defined(__AVX2__)
+    if (kernel == W8A8Kernel::Avx2) return true;
+    static const bool vnni = w8a8::has_vnni();
+    if (kernel == W8A8Kernel::AvxVnni) return vnni;
+#endif
+    return false;
+}
+
+W8A8Kernel default_w8a8_kernel() noexcept {
+    if (w8a8_kernel_available(W8A8Kernel::AvxVnni)) return W8A8Kernel::AvxVnni;
+    if (w8a8_kernel_available(W8A8Kernel::Avx2)) return W8A8Kernel::Avx2;
+    return W8A8Kernel::Scalar;
+}
+
 W8A8Workspace::W8A8Workspace(std::int64_t rows, std::int64_t width, std::size_t group,
-                             std::shared_ptr<Allocator> allocator) : group_(group) {
+                             std::shared_ptr<Allocator> allocator, W8A8Kernel kernel)
+    : kernel_(kernel == W8A8Kernel::Auto ? default_w8a8_kernel() : kernel), group_(group) {
+    if (!w8a8_kernel_available(kernel_)) throw std::invalid_argument("unavailable W8A8 kernel");
     if (rows <= 0 || width <= 0 || (group != 32 && group != 64 && group != 128))
         throw std::invalid_argument("invalid W8A8 workspace dimensions or group");
     const auto groups = 1 + (width - 1) / static_cast<std::int64_t>(group);
@@ -767,7 +788,13 @@ void W8A8Workspace::quantize(const Tensor& input) {
             const float s = peak == 0 ? 1.f :
                 std::max(peak / 127.f, std::numeric_limits<float>::denorm_min());
             *scale++ = s;
-            for (auto i = k; i < end; ++i)
+            auto i = k;
+#if defined(__AVX2__)
+            if (kernel_ != W8A8Kernel::Scalar && step == 1) {
+                for (; i + 8 <= end; i += 8, q += 8) w8a8::quantize8(x + i, s, q);
+            }
+#endif
+            for (; i < end; ++i)
                 *q++ = static_cast<std::int8_t>(std::clamp(std::round(x[i*step] / s), -127.f, 127.f));
         }
     }
@@ -789,22 +816,36 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
         for (auto j = first; j < last; j += 64) {
             const auto pitch = std::min<std::size_t>(64, n - j);
             const auto* panel = rhs.int8_data() + j*width_;
-            for (std::size_t r = 0; r < rows_; ++r) {
-                auto* dst = y + r*n + j;
-                std::fill_n(dst, pitch, 0.f);
-                const auto* x = values_.data<std::int8_t>() + r*width_;
-                for (std::size_t g = 0; g < groups; ++g) {
-                    // Reset at each scale boundary. 128 * 127^2 fits in INT32.
+            for (std::size_t g = 0; g < groups; ++g) {
+                const auto k = g*group_;
+                const auto depth = std::min(group_, width_ - k);
+                const auto* sw = rhs.scales() + g*n + j;
+                const auto* sx = scales_.data<float>() + g;
+                const auto* input = values_.data<std::int8_t>() + k;
+                const auto* weights = panel + k*pitch;
+                std::size_t c = 0;
+#if defined(__AVX2__)
+                if (kernel_ != W8A8Kernel::Scalar && depth % 4 == 0) {
+                    const auto kernel = kernel_ == W8A8Kernel::AvxVnni ?
+                        w8a8::panel32<true> : w8a8::panel32<false>;
+                    for (; c + 32 <= pitch; c += 32)
+                        kernel(input, weights + c, y + j + c, sx, sw + c, rows_,
+                               width_, n, pitch, groups, depth, g == 0);
+                }
+#endif
+                // A compact tail or a final group not divisible by four
+                // uses the same bounded INT32 reduction as the scalar oracle.
+                if (c == pitch) continue;
+                for (std::size_t r = 0; r < rows_; ++r) {
                     std::int32_t sums[64]{};
-                    const auto end = std::min(width_, (g+1)*group_);
-                    for (auto k = g*group_; k < end; ++k) {
-                        const auto* w = panel + k*pitch;
-                        for (std::size_t c = 0; c < pitch; ++c) sums[c] += x[k] * w[c];
+                    const auto* x = input + r*width_;
+                    for (std::size_t t = 0; t < depth; ++t) {
+                        const auto* w = weights + t*pitch;
+                        for (auto i = c; i < pitch; ++i) sums[i] += x[t]*w[i];
                     }
-                    const auto sx = scales_.data<float>()[r*groups + g];
-                    const auto* sw = rhs.scales() + g*n + j;
-                    for (std::size_t c = 0; c < pitch; ++c)
-                        dst[c] += float(sums[c]) * (sx * sw[c]);
+                    auto* dst = y + r*n + j;
+                    for (auto i = c; i < pitch; ++i)
+                        dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[i]);
                 }
             }
         }
