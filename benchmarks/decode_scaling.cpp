@@ -52,24 +52,30 @@ void wake(ThreadPool& pool) {
 
 constexpr unsigned spin_us = 40;
 
-std::shared_ptr<ThreadPool> spin_pool() {
-    return std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound, spin_us);
+std::shared_ptr<ThreadPool> spin_pool(SpinPolicy policy = SpinPolicy::Fixed) {
+    return std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound, spin_us, policy);
 }
 
 // Consecutive dispatches to a stable team. Keep formatting and I/O outside each burst.
-void dispatch_bench(ThreadPool& blocking) {
+constexpr const char* wait_names[] = {"blocking", "fixed", "adaptive"};
+
+void dispatch_bench(ThreadPool& blocking, bool compare_wait) {
     auto spinning = spin_pool();
+    auto adaptive = compare_wait ? spin_pool(SpinPolicy::Adaptive) : nullptr;
+    const int modes = compare_wait ? 3 : 2;
     struct alignas(64) Stamp { Clock::time_point value; };
     std::array<Stamp,16> stamps;
     struct Sample { double last, join; };
     std::array<Sample,40> samples;
-    std::cout << "team,idle_ms,spin_us,round,trial,last_worker_us,join_us\n";
+    std::cout << "team,idle_ms," << (compare_wait ? "policy" : "spin_us")
+              << ",round,trial,last_worker_us,join_us\n";
     for (int n : {2,4,6,9,16}) {
         for (int idle : {0,2}) {
-            for (int round = 0; round < 4; ++round) {
-                for (int slot = 0; slot < 2; ++slot) {
-                    const bool spin = (round+slot)%2;
-                    auto& pool = spin ? *spinning : blocking;
+            for (int round = 0; round < (compare_wait ? 3 : 4); ++round) {
+                for (int slot = 0; slot < modes; ++slot) {
+                    const int id = (round+slot)%modes;
+                    auto& pool = id == 2 ? *adaptive : id == 1 ? *spinning : blocking;
+                    const std::string label = compare_wait ? wait_names[id] : std::to_string(id ? spin_us : 0);
                     for (int i = -1; i < static_cast<int>(samples.size()); ++i) {
                         if (idle) std::this_thread::sleep_for(std::chrono::milliseconds(idle));
                         const auto start = Clock::now();
@@ -81,7 +87,7 @@ void dispatch_bench(ThreadPool& blocking) {
                     }
                     int trial = 0;
                     for (const auto& sample : samples)
-                        std::cout << n << ',' << idle << ',' << (spin ? spin_us : 0) << ',' << round
+                        std::cout << n << ',' << idle << ',' << label << ',' << round
                                   << ',' << trial++ << ',' << sample.last << ',' << sample.join << '\n';
                 }
             }
@@ -230,12 +236,15 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         return;
     }
 #endif
-    const bool measure_wake = mode == "model-wake";
-    const bool dispatch = measure_wake || mode == "dispatch";
+    const bool compare_wait = mode == "adaptive" || mode == "adaptive-wake";
+    const bool measure_wake = mode == "model-wake" || mode == "adaptive-wake";
+    const bool dispatch = measure_wake || compare_wait || mode == "dispatch";
     auto spinning = dispatch ? spin_pool() : nullptr;
-    constexpr const char* policies[] = {"baseline", "spin", "joint", "both"};
+    auto adaptive = compare_wait ? spin_pool(SpinPolicy::Adaptive) : nullptr;
+    constexpr const char* dispatch_names[] = {"baseline", "spin", "joint", "both"};
+    const auto* policies = compare_wait ? wait_names : dispatch_names;
     std::vector<DecodeTeams> variants;
-    if (dispatch) variants.assign(4, candidate);
+    if (dispatch) variants.assign(compare_wait ? 3 : 4, candidate);
     else if (sweep) {
         for (int n : candidates) {
             DecodeTeams team{};
@@ -251,7 +260,8 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         if (!in.eof()) throw std::invalid_argument("too many team sizes");
         variants = {DecodeTeams{},manual};
     }
-    if (measure_wake) std::cout << "text,trial,slot,policy,submissions_per_step,last_worker_us\n";
+    if (measure_wake) std::cout << "text,trial,slot,policy,submissions_per_step,last_worker_us"
+                                << (compare_wait ? ",worker_budget_us" : "") << '\n';
     else if (dispatch) std::cout << "text,trial,slot,policy,decode_ms,cpu_ms\n";
     else std::cout << "text,trial,slot,policy,decode_ms,query,key,value,output,up,gate,down,head\n";
     std::ifstream input(samples);
@@ -269,24 +279,28 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         const auto ref = run(ctx,ids,{},false,steps);
         ctx.set_thread_pool(pool);
         const int count = static_cast<int>(variants.size());
-        for (int trial = -1; trial < (dispatch ? 4 : sweep ? 3 : 6); ++trial) {
+        for (int trial = -1; trial < (compare_wait ? 6 : dispatch ? 4 : sweep ? 3 : 6); ++trial) {
             for (int slot = 0; slot < count; ++slot) {
                 const int id = (slot + trial + count + 3*texts) % count;
                 auto teams = variants[id];
+                const auto& selected = compare_wait && id == 2 ? adaptive : (id & 1) ? spinning : pool;
                 if (dispatch) {
-                    ctx.set_thread_pool(id & 1 ? spinning : pool);
-                    ctx.enable_joint_decode(id >= 2);
+                    ctx.set_thread_pool(selected);
+                    ctx.enable_joint_decode(compare_wait || id >= 2);
                 }
-                auto* profile_pool = measure_wake ? (id & 1 ? spinning.get() : pool.get()) : nullptr;
+                auto* profile_pool = measure_wake ? selected.get() : nullptr;
                 const auto result = run(ctx,ids,teams,sweep,steps,dispatch && !measure_wake,profile_pool);
                 if (measure_wake) {
                     auto stats = profile_pool->end_dispatch_profile();
                     check(ref,result);
                     if (!stats.submissions) throw std::runtime_error("no parallel dispatches");
-                    if (trial >= 0)
+                    if (trial >= 0) {
                         std::cout << name << ',' << trial << ',' << slot << ',' << policies[id] << ','
                                   << double(stats.submissions)/steps << ','
-                                  << stats.last_worker_ns/(1000.0*stats.submissions) << std::endl;
+                                  << stats.last_worker_ns/(1000.0*stats.submissions);
+                        if (compare_wait) std::cout << ',' << double(stats.worker_budget_us)/stats.worker_tasks;
+                        std::cout << std::endl;
+                    }
                     continue;
                 }
                 check(ref,result);
@@ -315,12 +329,13 @@ int main(int argc, char** argv) try {
     std::cout << std::setprecision(10);
     auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid);
     if (argc == 2 && std::string(argv[1]) == "wake") wake(*pool);
-    else if (argc == 2 && std::string(argv[1]) == "dispatch") dispatch_bench(*pool);
+    else if (argc == 2 && std::string(argv[1]) == "dispatch") dispatch_bench(*pool, false);
+    else if (argc == 2 && std::string(argv[1]) == "adaptive") dispatch_bench(*pool, true);
     else if (argc == 2 && std::string(argv[1]) == "bandwidth") bandwidth(*pool);
     else if (argc == 2 && std::string(argv[1]) == "latency") latency();
     else if (argc == 4 || (argc == 5 && std::string(argv[4]) == "64"))
         model_bench(argv[1],argv[2],argv[3],pool,argc == 5 ? 64 : 8);
-    else throw std::invalid_argument("usage: tinyinfer_decode_scaling wake|bandwidth|latency|dispatch OR model.mpfq samples.txt sweep|dispatch|model-wake|probe(Windows)|\"Q K V O Up Gate Down Head\" [64]");
+    else throw std::invalid_argument("usage: tinyinfer_decode_scaling wake|bandwidth|latency|dispatch|adaptive OR model.mpfq samples.txt sweep|dispatch|model-wake|adaptive|adaptive-wake|probe(Windows)|\"Q K V O Up Gate Down Head\" [64]");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

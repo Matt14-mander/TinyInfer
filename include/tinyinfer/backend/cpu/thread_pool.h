@@ -9,6 +9,8 @@
 namespace tinyinfer::cpu {
 
 enum class ThreadPolicy { Fixed, Adaptive, Hybrid };
+// Waiting is independent of the projection size policy.
+enum class SpinPolicy { Fixed, Adaptive };
 enum class CoreAffinity { Unbound, Performance, Efficiency, PerformanceFirst };
 
 // One allowed logical CPU per physical core, without SMT siblings.
@@ -25,6 +27,9 @@ public:
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity);
     // A zero budget keeps blocking waits. Spin only after work or before joining.
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us);
+    // Adaptive budgets never exceed spin_us. Zero still uses blocking waits.
+    ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us,
+               SpinPolicy spin_policy);
     ~ThreadPool();
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
@@ -35,6 +40,8 @@ public:
     struct DispatchProfile {
         std::size_t submissions = 0;
         std::uint64_t last_worker_ns = 0;
+        // Sum of assigned budgets, not elapsed spin time. Excludes the caller.
+        std::uint64_t worker_budget_us = 0, worker_tasks = 0;
     };
     void begin_dispatch_profile();
     DispatchProfile end_dispatch_profile();

@@ -1,9 +1,11 @@
 #include "tinyinfer/tinyinfer.h"
+#include "../src/backend/cpu/spin_history.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 
 #include <fstream>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstring>
 #include <thread>
 #include <random>
@@ -337,7 +339,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     prepared.preinterleave_w8a8();
                     auto fast = prepared.create_context(default_allocator(), 2);
                     fast.set_thread_pool(std::make_shared<cpu::ThreadPool>(
-                        3, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12));
+                        3, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12,
+                        h == 72 ? cpu::SpinPolicy::Adaptive : cpu::SpinPolicy::Fixed));
                     fast.set_decode_teams({3,1,1,2,3,2,3,16});
                     prepared.preinterleave_w8a8();
                     require(prepared.preinterleaved() && fast.w8a8_kernel() == cpu::default_w8a8_kernel() &&
@@ -547,9 +550,10 @@ void short_prefill_shapes() {
     }
 }
 
-void thread_pool_contract(cpu::ThreadPolicy policy, unsigned spin_us = 0) {
+void thread_pool_contract(cpu::ThreadPolicy policy, unsigned spin_us = 0,
+                          cpu::SpinPolicy wait = cpu::SpinPolicy::Fixed) {
     rejects<std::invalid_argument>([] { cpu::ThreadPool pool(0); });
-    cpu::ThreadPool pool(4, policy, cpu::CoreAffinity::Unbound, spin_us);
+    cpu::ThreadPool pool(4, policy, cpu::CoreAffinity::Unbound, spin_us, wait);
     require(pool.size() == 4, "pool size excludes caller");
     pool.parallel_for(0, [](auto, auto) { throw std::runtime_error("empty range ran"); });
     const auto caller = std::this_thread::get_id();
@@ -584,8 +588,36 @@ void thread_pool_contract(cpu::ThreadPolicy policy, unsigned spin_us = 0) {
     });
 }
 
-void spin_transitions() {
-    cpu::ThreadPool pool(9, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12);
+void spin_budget() {
+    cpu::detail::SpinHistory history;
+    require(!history.budget(0, 4, 0) && !history.budget(40, 1, 0), "zero or serial spin");
+    const auto hot = history.budget(40, 4, 0);
+    require(hot && hot <= 40 && history.budget(40, 16, 0) < hot, "team scaling");
+    require(history.budget(40, 16, 1, true) == 40 &&
+            history.budget(40, 16, 40, true) < 40, "dense large team recovery");
+    require(history.budget(40, 4, 40) < hot && !history.budget(40, 4, 160), "idle backoff");
+    for (int i = 0; i < 10; ++i) history.observe(UINT64_MAX, 40);
+    const auto cold = history.budget(40, 4, 0);
+    require(cold < hot && history.budget(40, 16, 1, true) < 40, "long waits did not reduce budget");
+    for (int i = 0; i < 32; ++i) history.observe(2, 40);
+    require(history.budget(40, 4, 0) > cold, "spin budget failed to recover");
+    for (int i = 0; i < 32; ++i) history.observe(UINT64_MAX, UINT_MAX);
+    require(history.budget(UINT_MAX, 4, 0) <= UINT_MAX / 2, "large cap overflow");
+
+    for (auto policy : {cpu::SpinPolicy::Fixed, cpu::SpinPolicy::Adaptive}) {
+        cpu::ThreadPool pool(4, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 40, policy);
+        pool.parallel_for(4, [](auto, auto) {});
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        pool.begin_dispatch_profile();
+        pool.parallel_for(4, [](auto, auto) {});
+        const auto stats = pool.end_dispatch_profile();
+        require(stats.worker_tasks == 3 && stats.worker_budget_us ==
+                (policy == cpu::SpinPolicy::Fixed ? 120 : 0), "idle budget accounting");
+    }
+}
+
+void spin_transitions(cpu::SpinPolicy policy) {
+    cpu::ThreadPool pool(9, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12, policy);
     pool.begin_dispatch_profile();
     for (int cycle = 0; cycle < 100; ++cycle) {
         if (cycle % 20 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -981,7 +1013,11 @@ int main() {
     thread_pool_contract(cpu::ThreadPolicy::Hybrid);
     thread_pool_contract(cpu::ThreadPolicy::Hybrid, 12);
     thread_pool_contract(cpu::ThreadPolicy::Fixed, 12);
-    spin_transitions();
+    thread_pool_contract(cpu::ThreadPolicy::Hybrid, 40, cpu::SpinPolicy::Adaptive);
+    thread_pool_contract(cpu::ThreadPolicy::Fixed, 0, cpu::SpinPolicy::Adaptive);
+    spin_budget();
+    spin_transitions(cpu::SpinPolicy::Fixed);
+    spin_transitions(cpu::SpinPolicy::Adaptive);
     hybrid_teams();
     adaptive_teams();
     parallel_projections();

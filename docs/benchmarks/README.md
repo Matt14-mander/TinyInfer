@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.5.5 SmolLM2 adaptive waits](decode-adaptive/README.md) compares
+  blocking, fixed and history-dependent spin budgets with joint dispatch.
+
 - [P10.5.4 SmolLM2 dispatch](decode-dispatch/README.md) compares bounded
   spin waits and joint W8A8 projections with blocking dispatch.
 
