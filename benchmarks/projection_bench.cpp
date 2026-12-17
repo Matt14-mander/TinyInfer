@@ -11,6 +11,35 @@ namespace {
 using namespace tinyinfer;
 using Clock = std::chrono::steady_clock;
 
+// Hot, repeated projections isolate row blocking and compact column tails
+// from model loading, memory streaming and thread-pool wakeups.
+void int8_tiles() {
+    constexpr int k = 576;
+    std::cout << "m,k,n,trial,us\n";
+    for (int n : {63, 1536}) {
+        Tensor w({k, n});
+        for (std::size_t i = 0; i < w.numel(); ++i)
+            w.data<float>()[i] = (int((i * 17 + i/n) % 31) - 15) / 16.f;
+        cpu::PackedMatMulRhs packed(w, false, cpu::WeightLayout::Int8Panel64);
+        for (int m : {1, 3, 8, 32}) {
+            Tensor x({m, k}), y({m, n});
+            for (std::size_t i = 0; i < x.numel(); ++i)
+                x.data<float>()[i] = (int(i % 13) - 6) / 8.f;
+            const int repeats = std::max(1, 16000000 / (m*k*n));
+            for (int trial = -1; trial < 11; ++trial) {
+                const auto start = Clock::now();
+                for (int i = 0; i < repeats; ++i) {
+                    if (m == 1) cpu::gemv_packed_simd(x, packed, y);
+                    else cpu::prefill_packed_simd(x, packed, y);
+                }
+                const auto us = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+                if (trial >= 0)
+                    std::cout << m << ',' << k << ',' << n << ',' << trial << ',' << us/repeats << '\n';
+            }
+        }
+    }
+}
+
 void compare_short(const char* name, int k, int n, const std::vector<cpu::PackedMatMulRhs>& packed) {
     for (int m : {2, 3, 4}) {
         Tensor x({m, k}), baseline({m, n}), wide({m, n}), candidate({m, n});
@@ -93,9 +122,13 @@ void run(const char* name, int k, int n, bool last_row_only, bool short_only) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--int8-tiles") {
+        int8_tiles();
+        return 0;
+    }
     const bool short_only = argc == 2 && std::string_view(argv[1]) == "--compare-short";
     if (argc != 1 && !short_only) {
-        std::cerr << "usage: tinyinfer_projection_bench [--compare-short]\n";
+        std::cerr << "usage: tinyinfer_projection_bench [--compare-short|--int8-tiles]\n";
         return 1;
     }
     if (short_only) std::cout << "projection,m,k,n,weight_copies,trial,p93_us,wide_us,new_us\n";

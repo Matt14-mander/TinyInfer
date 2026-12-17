@@ -8,6 +8,7 @@ option(TINYINFER_BUILD_MINIPREFIX "Build experimental MiniPrefix Llama engine an
 option(TINYINFER_ENABLE_METAL "Build optional macOS Metal backend" OFF)
 option(TINYINFER_METAL_REQUIRE_DEVICE "Fail Metal tests if no GPU is visible" OFF)
 option(TINYINFER_ENABLE_NATIVE_ARCH "Enable host-specific CPU instructions" OFF)
+option(TINYINFER_MSVC_INT8_FMA "Use fused W8A32 dot products on MSVC AVX2 (changes rounding)" OFF)
 option(TINYINFER_ENABLE_CUDA "Build native CUDA resources and toolchain probe" OFF)
 option(TINYINFER_CUDA_REQUIRE_DEVICE "Fail native CUDA tests without a device" OFF)
 
@@ -42,8 +43,8 @@ add_library(tinyinfer
     src/model/model.cpp
     src/model/mpfx.cpp
     src/backend/cpu/mpfx_decoder.cpp
-    src/model/onnx/import_diagnostic.cpp
     src/backend/cpu/packed_checkpoint.cpp
+    src/model/onnx/import_diagnostic.cpp
     src/model/onnx/operator_registry.cpp
     src/model/onnx/onnx_importer.cpp
     src/model/onnx/protobuf_model_parser.cpp
@@ -76,6 +77,9 @@ endif()
 if(TINYINFER_ENABLE_NATIVE_ARCH)
     if(MSVC)
         target_compile_options(tinyinfer PRIVATE /arch:AVX2)
+        if(TINYINFER_MSVC_INT8_FMA)
+            target_compile_definitions(tinyinfer PRIVATE TINYINFER_MSVC_INT8_FMA)
+        endif()
     else()
         target_compile_options(tinyinfer PRIVATE -march=native)
     endif()

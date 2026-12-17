@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #if defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
@@ -184,10 +185,10 @@ PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout
     const auto inner_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 1 : 0]);
     const auto column_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 0 : 1]);
     if (layout == WeightLayout::Int8Panel64) {
-        layout_ = layout;
         if (group_size != 32 && group_size != 64 && group_size != 128)
             throw std::invalid_argument("INT8 group size must be 32, 64 or 128");
         group_size_ = group_size;
+        layout_ = layout;
         if (!inner_ || !columns_) return;
         quantized_.resize(inner_ * columns_);
         scales_.resize((1 + (inner_ - 1) / group_size) * columns_);
@@ -496,6 +497,18 @@ void matmul_packed_gemm(const Tensor& lhs, const PackedMatMulRhs& rhs,
 #if defined(__AVX2__)
 namespace {
 inline __m256 load_weights(const float* w) { return _mm256_loadu_ps(w); }
+template<class Weight>
+inline __m256 packed_mac(__m256 x, __m256 w, __m256 sum) {
+#if defined(__FMA__)
+    return _mm256_fmadd_ps(x, w, sum);
+#else
+#if defined(TINYINFER_MSVC_INT8_FMA)
+    if constexpr (std::is_same_v<Weight, std::int8_t>) return _mm256_fmadd_ps(x, w, sum);
+#endif
+    return _mm256_add_ps(sum, _mm256_mul_ps(x, w));
+#endif
+}
+
 inline __m256 load_weights(const std::int8_t* w) {
     const auto bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(w));
     return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(bytes));
@@ -510,7 +523,7 @@ inline void store_group(float* out, __m256 sum, const float* scales, bool first)
     _mm256_storeu_ps(out, sum);
 }
 
-// One pair of weight vectors feeds up to four rows. Keep each dot product
+// One pair of weight vectors feeds up to six rows. Keep each dot product
 // independent so register blocking never changes the reduction order.
 template <int Rows, class Weight>
 void prefill_tile(const float* x, std::size_t stride, const Weight* w,
@@ -520,27 +533,26 @@ void prefill_tile(const float* x, std::size_t stride, const Weight* w,
         return first || scales ? _mm256_setzero_ps() : _mm256_loadu_ps(p);
     };
     auto a0 = load(y), a1 = load(y + 8);
-    __m256 b0, b1, c0, c1, d0, d1;
+    __m256 b0, b1, c0, c1, d0, d1, e0, e1, f0, f1;
     if constexpr (Rows >= 2) { b0 = load(y + n); b1 = load(y + n + 8); }
     if constexpr (Rows >= 3) { c0 = load(y + 2*n); c1 = load(y + 2*n + 8); }
     if constexpr (Rows >= 4) { d0 = load(y + 3*n); d1 = load(y + 3*n + 8); }
+    if constexpr (Rows >= 5) { e0 = load(y + 4*n); e1 = load(y + 4*n + 8); }
+    if constexpr (Rows >= 6) { f0 = load(y + 5*n); f1 = load(y + 5*n + 8); }
     for (std::size_t k = 0; k < depth; ++k) {
         const auto lo = load_weights(w + k*pitch);
         const auto hi = load_weights(w + k*pitch + 8);
         auto update = [&](float scalar, __m256& left, __m256& right) {
             const auto v = _mm256_set1_ps(scalar);
-#if defined(__FMA__)
-            left = _mm256_fmadd_ps(v, lo, left);
-            right = _mm256_fmadd_ps(v, hi, right);
-#else
-            left = _mm256_add_ps(left, _mm256_mul_ps(v, lo));
-            right = _mm256_add_ps(right, _mm256_mul_ps(v, hi));
-#endif
+            left = packed_mac<Weight>(v, lo, left);
+            right = packed_mac<Weight>(v, hi, right);
         };
         update(x[k], a0, a1);
         if constexpr (Rows >= 2) update(x[stride + k], b0, b1);
         if constexpr (Rows >= 3) update(x[2*stride + k], c0, c1);
         if constexpr (Rows >= 4) update(x[3*stride + k], d0, d1);
+        if constexpr (Rows >= 5) update(x[4*stride + k], e0, e1);
+        if constexpr (Rows >= 6) update(x[5*stride + k], f0, f1);
     }
     auto store = [scales, first](float* p, __m256 lo, __m256 hi) {
         store_group(p, lo, scales, first);
@@ -550,6 +562,8 @@ void prefill_tile(const float* x, std::size_t stride, const Weight* w,
     if constexpr (Rows >= 2) store(y + n, b0, b1);
     if constexpr (Rows >= 3) store(y + 2*n, c0, c1);
     if constexpr (Rows >= 4) store(y + 3*n, d0, d1);
+    if constexpr (Rows >= 5) store(y + 4*n, e0, e1);
+    if constexpr (Rows >= 6) store(y + 5*n, f0, f1);
 }
 }  // namespace
 #endif
@@ -620,11 +634,7 @@ void gemv_panel64(const float* x, std::size_t stride, const Weight* w,
         const auto v = _mm256_set1_ps(x[k * stride]);
         auto update = [v](__m256 sum, const Weight* weights) {
             const auto values = load_weights(weights);
-#if defined(__FMA__)
-            return _mm256_fmadd_ps(v, values, sum);
-#else
-            return _mm256_add_ps(sum, _mm256_mul_ps(v, values));
-#endif
+            return packed_mac<Weight>(v, values, sum);
         };
         a = update(a, w);      b = update(b, w + 8);
         c = update(c, w + 16); d = update(d, w + 24);
@@ -662,28 +672,56 @@ void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
             const auto panel = j / 64 * 64;
             const auto pitch = std::min<std::size_t>(64, n - panel);
             const auto width = std::min(tile, last - j);
-            for (std::size_t k = 0; k < inner; k += group) {
+            for (std::size_t k = 0, g = 0; k < inner; k += group, ++g) {
                 const auto depth = std::min(group, inner - k);
                 const auto* w = rhs.int8_data() + panel * inner + k * pitch + (j - panel);
-                const auto* scale = rhs.scales() + (k / group) * n + j;
+                const auto* scale = rhs.scales() + g * n + j;
                 const auto* input = x + k * step;
+                std::size_t scalar_begin = 0;
 #if defined(__AVX2__)
                 if (m == 1 && width == 64) {
                     gemv_panel64(input, step, w, depth, y + j, scale, k == 0);
                     continue;
                 }
                 if (width == 16 && step == 1) {
+                    // Twelve accumulators + two converted vectors + one broadcast
+                    // fit in the sixteen AVX2 registers on x86-64.
+#if defined(__FMA__) || defined(TINYINFER_MSVC_INT8_FMA)
+                    constexpr int rows = 6;
+#else
+                    constexpr int rows = 4;
+#endif
                     std::size_t r = 0;
-                    for (; r + 4 <= m; r += 4)
-                        prefill_tile<4>(input + r*stride, stride, w, pitch, y + r*n + j, n, depth, k == 0, scale);
-                    for (; r < m; ++r)
-                        prefill_tile<1>(input + r*stride, stride, w, pitch, y + r*n + j, n, depth, k == 0, scale);
+                    for (; r + rows <= m; r += rows)
+                        prefill_tile<rows>(input + r*stride, stride, w, pitch, y + r*n + j, n, depth, k == 0, scale);
+                    if (r == m) continue;
+                    const auto* tail = input + r*stride;
+                    auto* dst = y + r*n + j;
+                    switch (m - r) {
+                        case 1: prefill_tile<1>(tail, stride, w, pitch, dst, n, depth, k == 0, scale); break;
+                        case 2: prefill_tile<2>(tail, stride, w, pitch, dst, n, depth, k == 0, scale); break;
+                        case 3: prefill_tile<3>(tail, stride, w, pitch, dst, n, depth, k == 0, scale); break;
+                        case 4: prefill_tile<4>(tail, stride, w, pitch, dst, n, depth, k == 0, scale); break;
+                        case 5: prefill_tile<5>(tail, stride, w, pitch, dst, n, depth, k == 0, scale); break;
+                    }
                     continue;
                 }
+                // Compact panels can end anywhere within a cache line.
+                // Never widen a load across the final eight signed bytes.
+                for (; scalar_begin + 8 <= width; scalar_begin += 8) {
+                    for (std::size_t r = 0; r < m; ++r) {
+                        auto sum = _mm256_setzero_ps();
+                        for (std::size_t t = 0; t < depth; ++t) {
+                            const auto v = _mm256_set1_ps(input[r*stride + t*step]);
+                            sum = packed_mac<std::int8_t>(v, load_weights(w + t*pitch + scalar_begin), sum);
+                        }
+                        store_group(y + r*n + j + scalar_begin, sum, scale + scalar_begin, k == 0);
+                    }
+                }
 #endif
-                // Compact column tail, strided input, or portable build.
+                // Last 0..7 columns, or the complete tile on portable builds.
                 for (std::size_t r = 0; r < m; ++r) {
-                    for (std::size_t c = 0; c < width; ++c) {
+                    for (std::size_t c = scalar_begin; c < width; ++c) {
                         float sum = 0;
                         for (std::size_t t = 0; t < depth; ++t)
                             sum += input[r * stride + t * step] * w[t * pitch + c];

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <memory>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -126,6 +128,36 @@ void pack_only(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) try {
+    // Run the same checkpoint on two builds and compare the raw FP32
+    // outputs independently of model loading and projection timings.
+    if (argc == 4 && std::string_view(argv[2]) == "--offline") {
+        auto model = load_mpfx_decoder(argv[1], 41);
+        if (!model.plan.int8_options()) throw std::invalid_argument("expected MPFQ");
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> dump(std::fopen(argv[3], "wbx"), &std::fclose);
+        if (!dump) throw std::runtime_error("expected a new writable logits path");
+        auto ctx = model.plan.create_context();
+        std::cout << "threads,prompt,trial,prefill_ms,decode_ms,qkvo_ms,ffn_ms,head_ms\n";
+        for (int threads : {1, 16}) {
+            if (threads > 1) ctx.set_thread_pool(std::make_shared<ThreadPool>(threads, ThreadPolicy::Hybrid));
+            for (int length : {8, 32, 33}) {
+                std::vector<std::int32_t> ids;
+                for (int i = 0; i < length; ++i)
+                    ids.push_back((1 + 123*i + 17*i*i) % model.config.vocabulary);
+                const auto ref = measure(ctx, ids);
+                for (const auto& t : ref.logits)
+                    if (std::fwrite(t.data(), 1, t.size_bytes(), dump.get()) != t.size_bytes())
+                        throw std::runtime_error("logits write failed");
+                for (int trial = 0; trial < 5; ++trial) {
+                    const auto r = measure(ctx, ids);
+                    check(ref, r);
+                    std::cout << threads << ',' << length << ',' << trial << ',' << r.prefill << ','
+                              << r.decode << ',' << r.attention_proj << ',' << r.ffn << ',' << r.head << '\n';
+                }
+            }
+        }
+        if (std::fclose(dump.release())) throw std::runtime_error("logits close failed");
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[2]) == "--pack-only") {
         pack_only(argv[1]);
         return 0;
@@ -136,7 +168,7 @@ int main(int argc, char** argv) try {
     const bool errors = greedy || flag == "--int8-errors";
     const bool quant = errors || flag == "--int8" || flag == "--int8-reverse";
     if (argc != 2 && !reverse && !quant)
-        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy]");
+        throw std::invalid_argument("usage: tinyinfer_packing_bench model.mpf [--reverse|--pack-only|--int8|--int8-reverse|--int8-errors|--int8-greedy] OR model.mpfq --offline new_logits.bin");
     const WeightLayout layouts[] = {quant ? WeightLayout::Panel64 : WeightLayout::RowMajor,
                                     quant ? WeightLayout::Int8Panel64 : WeightLayout::Panel64};
     std::optional<MpfxDecoder> models[2];

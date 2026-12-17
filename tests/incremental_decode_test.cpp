@@ -692,7 +692,7 @@ void int8_weights(int group) {
         special.at(0) = invalid;
         rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(special, false, layout); });
     }
-    for (int n : {1, 63, 64, 80, 129, 576}) {
+    for (int n : {1, 7, 8, 15, 63, 64, 72, 80, 119, 129, 576}) {
         constexpr int k = 259;
         Tensor storage({n, 2*k}), dequant({k, n});
         for (int c = 0; c < n; ++c)
@@ -718,7 +718,9 @@ void int8_weights(int group) {
                     dequant.data<float>()[i*n+c] = std::round(storage.data<float>()[c*2*k + 2*i] / scale) * scale;
             }
         }
-        for (int m : {1, 3, 17}) {
+        for (int m : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 17}) {
+            // Exercise each row remainder on a panel with a compact tail.
+            if (n != 119 && m != 1 && m != 3 && m != 17) continue;
             Tensor input({m, 2*k}), ref({m, n}), buffer({m+2, n});
             auto y = buffer.narrow(0, 1, m);
             buffer.at(n-1) = buffer.at((m+1)*n) = 42.f;
@@ -729,6 +731,12 @@ void int8_weights(int group) {
                 cpu::matmul_strided(x, dequant, ref);
                 if (m == 1) cpu::gemv_packed_simd(x, packed, y, &pool);
                 else cpu::prefill_packed_simd(x, packed, y, true, &pool);
+                if (n == 576) {
+                    Tensor serial({m, n});
+                    cpu::prefill_packed_simd(x, packed, serial, true, nullptr);
+                    require(std::memcmp(y.data(), serial.data(), serial.size_bytes()) == 0,
+                            "INT8 parallel result differs");
+                }
                 for (std::size_t i = 0; i < ref.numel(); ++i)
                     require(std::abs(y.at(i) - ref.at(i)) < 1e-4f, "INT8 dense oracle mismatch");
                 cpu::GemmEpilogue epilogue(y.shape(), nullptr, 0.5f, 1.f, true);
