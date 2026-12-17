@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.4 SmolLM2 KL and next-token NLL](int4-objective/README.md) compares
+  two objectives over identical mixed-precision candidates and three budgets.
+
 - [P10.6.3 SmolLM2 joint INT8 recovery](int4-joint/README.md) compares iterative
   and additive selection at three weight budgets on an expanded evaluation set.
 

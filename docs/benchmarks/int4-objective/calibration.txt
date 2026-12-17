@@ -1,0 +1,32 @@
+The youngest player on the team scored the winning goal in the final minute of the match
+Before she left for work, Elena checked that the front door was locked
+A thermometer measures temperature while a ruler measures length
+The farmer planted seeds in neat rows and watered them every evening
+In a quiet room at the back of the shop, a clock ticked on the wall
+Students can borrow textbooks from the school library for up to two weeks
+A dozen eggs divided equally among three people gives each person four eggs
+The ferry could not leave the harbor until the heavy fog had lifted
+Every evening the lighthouse sends a beam of light across the sea
+After the concert, the audience stood up and began to clap
+A computer program is a sequence of instructions that a machine can execute
+The new bicycle has a small basket attached to the front wheel
+When water reaches its boiling point it changes from a liquid into a gas
+Maya put her coat on a wooden hanger and closed the closet door
+The package was delivered to the wrong address and returned to the sender
+A chessboard has eight rows and eight columns of alternating black and white squares
+清晨的街道上只有几辆自行车缓缓经过
+天气预报说今晚有大雨，出门记得带伞
+如果想把这本书借回家，需要先办理借书证
+秋天到了，山坡上的树叶渐渐变成了红色
+这家餐厅每天中午十二点开始营业
+他打开电脑，开始整理昨天会议的记录
+为了保证数据安全，管理员每周都会备份文件
+地铁到站后，请先下车再上车
+def square(number): return number * number
+results = [value for value in values if value > 0]
+with open(path, encoding="utf-8") as stream: text = stream.read()
+for index, element in enumerate(sequence): print(index, element)
+def is_empty(items): return len(items) == 0
+SELECT product, price FROM inventory WHERE price > 10 ORDER BY price DESC
+if not isinstance(name, str): raise TypeError("expected string")
+def join_words(words): return " ".join(words)

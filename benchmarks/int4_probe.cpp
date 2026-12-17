@@ -37,20 +37,32 @@ std::pair<double,double> measure(const Tensor& ref, const Tensor& test) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool joint = argc == 5 && std::string(argv[4]) == "joint";
-    if (argc != 4 && !joint) throw std::invalid_argument("expected model.mpf calibration.txt group [joint]");
+    const bool labeled = argc == 5 && std::string(argv[4]) == "labeled";
+    const bool joint = labeled || (argc == 5 && std::string(argv[4]) == "joint");
+    if (argc != 4 && !joint) throw std::invalid_argument("expected model.mpf calibration.txt group [joint|labeled]");
     const auto group = std::stoul(argv[3]);
     std::ifstream input(argv[2]);
     std::vector<Tokens> probes;
+    Tokens targets;
     for (std::string line; std::getline(input,line);) {
         std::istringstream row(line);
         Tokens ids;
         for (int id; row >> id;) ids.push_back(id);
         if (!row.eof() || ids.empty()) throw std::invalid_argument("invalid calibration tokens");
+        if (labeled) {
+            // Split before Prefill so the held-out next token is never visible.
+            if (ids.size() < 2 || ids.size() > 65)
+                throw std::invalid_argument("expected prefix and one target");
+            targets.push_back(ids.back());
+            ids.pop_back();
+        }
         probes.push_back(std::move(ids));
     }
     if (probes.empty()) throw std::invalid_argument("no calibration samples");
     auto a = load_mpfx_decoder(argv[1],64,WeightLayout::Int8Panel64,{group,false});
+    for (int id : targets)
+        if (id < 0 || id >= a.config.vocabulary)
+            throw std::invalid_argument("invalid calibration target");
     auto b = load_mpfx_decoder(argv[1],64,WeightLayout::Int4K4,{group,false});
     a.plan.preinterleave_w8a8();
     const auto total = a.plan.packed_weight_bytes();
@@ -82,11 +94,17 @@ int main(int argc, char** argv) try {
             }
             active = mask;
             const auto results = forward(b.plan);
-            double loss = 0;
-            for (std::size_t i = 0; i < probes.size(); ++i)
+            double loss = 0, nll = 0;
+            for (std::size_t i = 0; i < probes.size(); ++i) {
                 loss += measure(reference[i], results[i]).first;
+                if (labeled)
+                    nll += log_partition(results[i]) - results[i].data<float>()[targets[i]];
+            }
+            if (!std::isfinite(nll)) throw std::runtime_error("invalid calibration NLL");
             std::cout << b.plan.packed_weight_bytes() << ' ' << std::setprecision(15)
-                      << loss / probes.size() << std::endl;
+                      << loss / probes.size();
+            if (labeled) std::cout << ' ' << nll / probes.size();
+            std::cout << std::endl;
         }
         return 0;
     }

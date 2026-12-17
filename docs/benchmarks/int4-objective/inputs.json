@@ -1,0 +1,129 @@
+{
+  "texts": {
+    "english": "TinyInfer is a lightweight AI inference runtime built for learning and experimentation. Its long-term scope spans tensors, computation graphs, execution, kernel optimization, quantization, and hardware backends.\n\nTinyInfer has completed its measured static FP32 CPU optimization and initial Metal/CUDA backend milestones. The current development focus is **MiniPrefix**, a native CPU/CUDA LLM generation engine running SmolLM2-135M-Instruct in FP32, with paged KV, exact prefix reuse, and transactional copy-on-write.",
+    "chinese": "MiniPrefix 是建立在 TinyInfer 之上的原生 LLM 生成引擎，面向单机单 GPU 的学习与实验。\n当前已运行 SmolLM2-135M-Instruct FP32 的 CPU/CUDA 推理闭环，并实现分页 KV、\n非整页精确前缀复用、事务式写时复制（COW）及可复核的成本测量。",
+    "python": "\"\"\"Explicitly download a pinned HF Llama checkpoint and export native FP32 MPF.\n\nNever invoked by CMake or inference. Tokenizer/config/license stay alongside\nthe native file; metadata records exact model revision and all source hashes.\n\"\"\"\nimport argparse\nimport hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport struct\n\n\ndef export_model(source, output):\n    import numpy as np\n    from safetensors import safe_open\n    source, output = Path(source), Path(output)\n    c = json.loads((source / \"config.json\").read_text())",
+    "garden": "On Saturday morning, Clara took a basket and walked to the community garden. The tomatoes had finally turned red, and the beans were growing faster than anyone expected. She picked only what she needed for dinner and left the rest for the other families. At the gate she met a neighbor who was carrying a box of fresh herbs. They decided to trade a handful of basil for two large tomatoes. That evening, Clara made a simple soup and shared it with the people who had helped her plant the seeds in April.",
+    "science": "Sound travels through air as a series of changes in pressure. When a guitar string moves back and forth, it pushes and pulls on the air around it. The disturbance spreads outward from the instrument until it reaches the listener. The rate of vibration determines the pitch of the note, while the size of the movement affects its loudness. Tightening a string changes its tension and usually makes the pitch higher. A musician can also shorten the vibrating part of the string by pressing it against a fret on the neck of the guitar.",
+    "notice": "Dear team,\n\nWe will move the weekly design review to Thursday afternoon because several colleagues are attending a workshop on Wednesday. Please send your draft to the project owner before noon and include a short list of decisions that still need discussion. We will spend the first ten minutes reviewing last week's action items. The rest of the meeting will be reserved for questions and feedback. If you cannot attend, please leave a comment in the shared document and ask a colleague to present your proposal. Thank you for making time for this change.",
+    "market": "周六清晨，小镇的集市刚刚开门。卖水果的老人把苹果和梨分开放好，在每个篮子旁边写上价格。小林买了几样新鲜蔬菜，又去街角的面包店给家人带了一份早餐。回家的路上，她看见几个孩子正坐在树下画画。",
+    "sorting": "def group_by_length(words):\n    \"\"\"Return a mapping from word length to sorted unique words.\"\"\"\n    groups = {}\n    for word in words:\n        word = word.strip().lower()\n        if not word:\n            continue\n        groups.setdefault(len(word), set()).add(word)\n    return {size: sorted(group) for size, group in groups.items()}\n\n\nif __name__ == '__main__':\n    words = ['red', 'green', 'blue', 'RED']\n    print(group_by_length(words))\n",
+    "sql": "CREATE TABLE orders (\n    order_id INTEGER PRIMARY KEY,\n    customer_id INTEGER NOT NULL,\n    amount DECIMAL(10, 2) NOT NULL,\n    created_at DATE NOT NULL\n);\n\nSELECT customer_id, COUNT(*) AS order_count,\n       SUM(amount) AS total_amount\nFROM orders\nWHERE created_at >= '2025-01-01'\nGROUP BY customer_id\nHAVING COUNT(*) > 1\nORDER BY total_amount DESC, customer_id ASC\nLIMIT 10;\n",
+    "bakery": "At half past five the lights came on in the bakery across the street. Two people in white aprons rolled out the dough while a third person weighed portions for the first batch of rolls. By the time the doors opened, the shelves were full of warm bread and the smell had reached the bus stop on the corner. I bought a small loaf and a bag of rolls to take to my grandparents. We ate them with butter and jam at the round table in their kitchen while the radio played in the background.",
+    "optics": "A camera forms an image by collecting light through a lens. The aperture controls how much light passes through the lens at any given moment. The shutter determines how long the sensor is exposed to that light. A fast shutter speed can help capture a moving object without much blur, but it also reduces the amount of light reaching the sensor. In a dark room a photographer may need to open the aperture or use a longer exposure. A tripod keeps the camera steady when the exposure lasts several seconds.",
+    "manual": "To assemble the shelf, place both side panels on a soft surface with the small holes facing up. Insert the four wooden pins into the holes near the bottom of each panel. Align the lower shelf with the pins and press gently until the edges are flush. Repeat the process with the upper shelf, then turn the unit over to attach the back panel. Check that the two corners at the top form right angles before tightening the screws. Finally, stand the shelf upright and make sure all four feet touch the floor.",
+    "harvest": "每年九月，村里的果园都会迎来最忙碌的几周。清早，大家带着竹篮和梯子走进果园，先把已经成熟的果子摘下来，再按大小分装。午后，一辆白色的小货车停在路边，把装满水果的箱子送往附近的商店。",
+    "stack": "class Stack:\n    def __init__(self):\n        self.items = []\n\n    def push(self, item):\n        self.items.append(item)\n\n    def pop(self):\n        if not self.items:\n            raise IndexError('empty stack')\n        return self.items.pop()\n\n    def peek(self):\n        if not self.items:\n            return None\n        return self.items[-1]\n\n    def __len__(self):\n        return len(self.items)\n",
+    "weather": "The weather report for the weekend calls for scattered showers along the coast and clear skies farther inland. A light wind from the west will bring cooler air to the valley on Saturday morning. By the afternoon, temperatures are expected to rise again as the clouds move out to sea. Sunday should be dry in most areas, with a chance of light rain in the mountains late in the day. Visitors planning a hike should check the local forecast before setting out and carry a jacket in case the wind picks up."
+  },
+  "chats": {
+    "capital": [
+      "What is the capital of France? Reply with just the city name.",
+      "Paris"
+    ],
+    "extract": [
+      "Nora took the train to Bristol on Tuesday. Which day did she travel? Reply with only the day.",
+      "Tuesday"
+    ],
+    "math": [
+      "A jar has 12 marbles. I remove 5. How many remain? Reply with a single digit.",
+      "7"
+    ],
+    "translate": [
+      "Translate 'good morning' into French. Reply with the translation only.",
+      "Bonjour"
+    ],
+    "explain": [
+      "In one short sentence, explain why ice floats on water.",
+      null
+    ],
+    "planet": [
+      "Which planet is known as the Red Planet? Give only its name.",
+      "Mars"
+    ],
+    "animal": [
+      "Choose cat or dog. Which animal usually barks? Answer with one word.",
+      "dog"
+    ],
+    "color": [
+      "The green box contains a book. The blue box contains a pen. What color is the box with the pen? One word only.",
+      "blue"
+    ],
+    "opposite": [
+      "Give the opposite of hot in one English word.",
+      "cold"
+    ],
+    "sum": [
+      "What is 3 plus 5? Answer with only the number.",
+      "8"
+    ],
+    "fruit": [
+      "Which is a fruit, a pear or a chair? Reply with the noun alone.",
+      "pear"
+    ],
+    "python_len": [
+      "In Python, what does len([1, 2, 3]) return? Give only the digit.",
+      "3"
+    ],
+    "german": [
+      "Translate the word 'water' into German. Give only the translation.",
+      "Wasser"
+    ],
+    "reason": [
+      "Why does a wet towel dry more quickly in a breeze? Give one short sentence.",
+      null
+    ],
+    "story": [
+      "Write one sentence about a fox finding a lost key.",
+      null
+    ],
+    "reading": [
+      "Ava painted a fence on Monday and washed it on Friday. When did she wash it? Answer with one day.",
+      "Friday"
+    ],
+    "size": [
+      "Which is smaller, an elephant or a mouse? Respond with just the animal.",
+      "mouse"
+    ],
+    "italy": [
+      "Name the capital city of Italy. Answer with one word.",
+      "Rome"
+    ],
+    "subtract": [
+      "Compute 9 minus 3. Write just the answer.",
+      "6"
+    ],
+    "age": [
+      "Rita is 14 years old. Her sister Mia is 10. Who is older? Answer only with a name.",
+      "Rita"
+    ],
+    "spanish": [
+      "Translate 'thank you' into Spanish. Reply with the translation only.",
+      "Gracias"
+    ],
+    "sequence": [
+      "What number comes next in 2, 4, 6, 8? Reply with only the number.",
+      "10"
+    ],
+    "texture": [
+      "Give a one-word antonym for soft.",
+      "hard"
+    ],
+    "python_index": [
+      "What is the value of [4, 7, 9][1] in Python? Answer with one digit.",
+      "7"
+    ],
+    "season": [
+      "Which season follows spring in the northern hemisphere? One word only.",
+      "summer"
+    ],
+    "shadow": [
+      "In one sentence, explain why shadows change length throughout the day.",
+      null
+    ],
+    "note": [
+      "Write a polite one-sentence reminder to return a borrowed umbrella.",
+      null
+    ]
+  }
+}

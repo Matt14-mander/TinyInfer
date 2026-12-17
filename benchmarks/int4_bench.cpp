@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #ifdef _WIN32
@@ -278,30 +279,29 @@ void sweep(const char* path, const char* input, const std::string& name, const s
 
 // Interleave the finalists in one process so changing clock rates affect
 // all schemes. Use only the independent sweep runs for memory accounting.
-void finalists(const char* path, const char* input, const char* g32, const char* g64) {
-    const char* modes[] = {"w8a8", "g32_head", "g32_selected", "g64_pinned"};
-    DecodeContext contexts[] = {
-        load_variant(path,modes[0]).plan.create_context(),
-        load_variant(path,modes[1]).plan.create_context(),
-        load_variant(path,modes[2],g32).plan.create_context(),
-        load_variant(path,modes[3],g64).plan.create_context()
-    };
+void finalists(const char* path, const char* input,
+               const std::vector<std::pair<std::string, const char*>>& variants) {
+    std::vector<std::unique_ptr<DecodeContext>> contexts;
+    for (const auto& [name, plan] : variants)
+        contexts.push_back(std::unique_ptr<DecodeContext>(
+            new DecodeContext(load_variant(path,name,plan).plan.create_context())));
+    const int count = static_cast<int>(contexts.size());
     auto pool = make_pool();
     std::cout << "text,trial,slot,mode,decode_ms\n";
     for (const auto& [key, ids] : samples(input)) {
-        std::array<Run,4> warm;
-        for (int i = 0; i < 4; ++i) warm[i] = run(contexts[i],ids,pool);
-        for (int trial = 0; trial < 4; ++trial) {
-            for (int slot = 0; slot < 4; ++slot) {
-                const int id = (slot+trial)%4;
-                const auto result = run(contexts[id],ids,pool);
+        std::vector<Run> warm(count);
+        for (int i = 0; i < count; ++i) warm[i] = run(*contexts[i],ids,pool);
+        for (int trial = 0; trial < count; ++trial) {
+            for (int slot = 0; slot < count; ++slot) {
+                const int id = (slot+trial)%count;
+                const auto result = run(*contexts[id],ids,pool);
                 for (int i = 0; i <= steps; ++i) {
                     const auto& a = warm[id].logits[i];
                     const auto& b = result.logits[i];
                     if (a.shape()!=b.shape() || std::memcmp(a.data(),b.data(),a.size_bytes()))
                         throw std::runtime_error("unstable finalist logits");
                 }
-                std::cout << key << ',' << trial << ',' << slot << ',' << modes[id] << ','
+                std::cout << key << ',' << trial << ',' << slot << ',' << variants[id].first << ','
                           << result.decode_ms << std::endl;
             }
         }
@@ -368,12 +368,18 @@ int main(int argc, char** argv) try {
     } else if (argc == 4 && (std::string(argv[3]) == "w8a8" || std::string(argv[3]) == "w4a8")) {
         memory(argv[1],argv[2],std::string(argv[3]) == "w4a8");
     } else if (argc == 6 && std::string(argv[3]) == "finalists") {
-        finalists(argv[1],argv[2],argv[4],argv[5]);
+        finalists(argv[1],argv[2],{{"w8a8",nullptr},{"g32_head",nullptr},
+                                   {"g32_selected",argv[4]},{"g64_pinned",argv[5]}});
+    } else if (argc >= 5 && std::string(argv[3]) == "rotate") {
+        std::vector<std::pair<std::string, const char*>> variants{{"w8a8", nullptr}};
+        for (int i = 4; i < argc; ++i)
+            variants.emplace_back(std::filesystem::path(argv[i]).stem().string(), argv[i]);
+        finalists(argv[1],argv[2],variants);
     } else if ((argc == 6 || argc == 7) && std::string(argv[3]) == "sweep") {
         sweep(argv[1],argv[2],argv[4],argv[5],argc == 7 ? argv[6] : nullptr);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

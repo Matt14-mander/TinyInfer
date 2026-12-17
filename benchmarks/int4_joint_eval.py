@@ -10,12 +10,12 @@ from int4_joint import BUDGETS, HEAD, packed, prior, mask, search, UNIT, BASE
 from int4_selective import write
 
 
-def prepare(model, folder):
+def prepare(model, folder, source=quality.FROZEN):
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(model, local_files_only=True)
-    inputs = json.loads((quality.FROZEN / "inputs.json").read_text(encoding="utf-8"))
+    inputs = json.loads((source / "inputs.json").read_text(encoding="utf-8"))
     extra = json.loads((folder / "extra.json").read_text(encoding="utf-8"))
-    lines = (quality.FROZEN / "samples.txt").read_text(encoding="ascii").splitlines()
+    lines = (source / "samples.txt").read_text(encoding="ascii").splitlines()
     for kind in ("texts", "chats"):
         if inputs[kind].keys() & extra[kind].keys():
             raise ValueError("duplicate test input")
