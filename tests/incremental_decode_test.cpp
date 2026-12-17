@@ -943,6 +943,78 @@ void integer_dot_kernels() {
     }
 }
 
+void int4_decoder() {
+    using namespace cpu;
+    Graph graph;
+    auto add = [&](const std::string& name, Shape shape) {
+        Tensor t(shape);
+        for (std::size_t i = 0; i < t.numel(); ++i)
+            t.at(i) = shape.size() == 1 ? 1.f : float(int(i*13%31)-15) / 64.f;
+        graph.add_constant(name, t);
+    };
+    add("embedding", {64,128});
+    add("final_norm_scale", {128});
+    add("lm_head", {128,64});
+    const std::string p = "layers.0.";
+    for (auto key : {"attention_norm_scale", "ffn_norm_scale"}) add(p+key, {128});
+    for (auto key : {"query_weight", "out_weight", "up_weight", "gate_weight", "down_weight"})
+        add(p+key, {128,128});
+    for (auto key : {"key_weight", "value_weight"}) add(p+key, {128,64});
+    for (bool fp : {false, true}) {
+        auto plan = DecoderPlan::llama(graph, {4,1,2}, {5,1e-5f,100.f,WeightLayout::Int4K4,{128,fp}});
+        auto ref = plan.create_context();
+        auto ctx = plan.create_context();
+        require(plan.preinterleaved() && ctx.w8a8_kernel(), "W4A8 not activated");
+        rejects<std::logic_error>([&] { ctx.enable_w8a8(false); });
+        ref.enable_w8a8(true, W8A8Kernel::Scalar);
+        ctx.set_thread_pool(std::make_shared<ThreadPool>(3));
+        ctx.set_decode_teams({2,1,1,2,2,2,2,2});
+        ctx.enable_joint_decode();
+        for (int i = 0; i < 3; ++i) {
+            auto a = i ? ref.decode(i) : ref.prefill({1,3,5});
+            auto b = i ? ctx.decode(i) : ctx.prefill({1,3,5});
+            require(!std::memcmp(a.data(), b.data(), a.size_bytes()), "joint W4A8 logits mismatch");
+        }
+    }
+}
+
+void int4_projection(int group) {
+    using namespace cpu;
+    constexpr int k = 132, n = 128;
+    constexpr auto layout = WeightLayout::Int4K4;
+    Tensor x({3,k}), w({n,k}), y({3,n});
+    for (int t = 0; t < k; ++t) {
+        for (int r = 0; r < 3; ++r)
+            x.at({r,t}) = r == 0 ? 0.f : (t % group == 0 ? 127.f : float((t*9+r)%255-127));
+        for (int c = 0; c < n; ++c)
+            w.at({c,t}) = c == 0 ? 0.f : (t % group == 0 ? -7.f : float((t*3+c)%15-7)) *
+                                              (1 << ((t/group + c) % 3));
+    }
+    PackedMatMulRhs packed(w, true, layout, group);
+    require(packed.preinterleaved() && packed.row_stride() == 0 &&
+            packed.size_bytes() == k*n/2 + (1+(k-1)/group)*n*sizeof(float), "INT4 storage");
+    ThreadPool pool(3, ThreadPolicy::Hybrid);
+    for (auto kernel : {W8A8Kernel::Scalar, W8A8Kernel::Avx2, W8A8Kernel::AvxVnni}) {
+        if (!w8a8_kernel_available(kernel)) continue;
+        W8A8Workspace ws(3,k,group,default_allocator(),kernel);
+        ws.quantize(x);
+        ws.project(packed,y,&pool,3);
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < n; ++c) {
+                float dot = 0;
+                for (int t = 0; t < k; ++t) dot += x.at({r,t}) * w.at({c,t});
+                require(y.at({r,c}) == dot, "INT4 projection differs from exact dense product");
+            }
+        }
+    }
+    rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(Tensor({3,64}),false,layout); });
+    rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(Tensor({4,65}),false,layout); });
+    rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(w,true,layout,16); });
+    rejects<std::invalid_argument>([&] { matmul_packed_simd(x,packed,y); });
+    w.at({0,0}) = std::numeric_limits<float>::infinity();
+    rejects<std::invalid_argument>([&] { PackedMatMulRhs bad(w,true,layout); });
+}
+
 void dynamic_int8(int group) {
     using namespace cpu;
     constexpr int k = 259, n = 513;
@@ -1005,6 +1077,8 @@ void dynamic_int8(int group) {
 
 int main() {
     integer_dot_kernels();
+    int4_decoder();
+    for (int group : {32, 64, 128}) int4_projection(group);
     for (int group : {32, 64, 128}) dynamic_int8(group);
     for (int group : {32, 64, 128}) int8_weights(group);
     panel_weights();

@@ -132,6 +132,35 @@ inline void gemv64(const std::int8_t* x, const std::int8_t* w, float* y,
     store<true>(y + 32, hi, sx, sw + 32, first);
 }
 
+// Both nibbles use offset binary. Extract in registers just before the
+// dot product so no expanded weight buffer is written or read.
+template<bool Vnni>
+inline void gemv64_int4(const std::int8_t* x, const std::uint8_t* w, float* y,
+                        float sx, const float* sw, std::size_t depth, bool first) {
+    Block lo{}, hi{};
+    const auto mask = _mm256_set1_epi8(15);
+    const auto bias = _mm256_set1_epi8(8);
+    for (std::size_t k = 0; k < depth; k += 4) {
+        std::int32_t bits;
+        std::memcpy(&bits, x + k, sizeof(bits));
+        const auto v = _mm256_set1_epi32(bits);
+        const auto mag = _mm256_abs_epi8(v);
+        auto pair = [&](int offset, __m256i& l, __m256i& h) {
+            const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + k*32 + offset));
+            const auto low = _mm256_and_si256(bytes, mask);
+            const auto high = _mm256_and_si256(_mm256_srli_epi16(bytes, 4), mask);
+            l = dot<Vnni>(l, mag, v, _mm256_sub_epi8(low, bias));
+            h = dot<Vnni>(h, mag, v, _mm256_sub_epi8(high, bias));
+        };
+        pair(0, lo.a, hi.a);
+        pair(32, lo.b, hi.b);
+        pair(64, lo.c, hi.c);
+        pair(96, lo.d, hi.d);
+    }
+    store<true>(y, lo, sx, sw, first);
+    store<true>(y + 32, hi, sx, sw + 32, first);
+}
+
 template<bool Vnni, bool Natural, class Load>
 inline void rows32(const std::int8_t* x, float* y, const float* sx, const float* sw,
                    std::size_t rows, std::size_t width, std::size_t n,

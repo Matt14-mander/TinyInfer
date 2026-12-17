@@ -42,7 +42,7 @@ void validate_matmul(const Tensor& lhs, const Tensor& rhs,
 
 void validate_packed_matmul(const Tensor& lhs, const PackedMatMulRhs& rhs,
                             const Tensor& output) {
-    if (rhs.preinterleaved()) throw std::invalid_argument("preinterleaved weights require W8A8");
+    if (rhs.preinterleaved()) throw std::invalid_argument("preinterleaved weights require INT8 activations");
     if (lhs.dtype() != DataType::Float32 || output.dtype() != DataType::Float32) {
         throw std::invalid_argument("CPU packed MatMul supports only float32 tensors");
     }
@@ -188,35 +188,47 @@ PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout
     const auto* source = rhs.data<float>();
     const auto inner_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 1 : 0]);
     const auto column_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 0 : 1]);
-    if (layout == WeightLayout::Int8Panel64) {
+    const bool int4 = layout == WeightLayout::Int4K4;
+    if (int4 || layout == WeightLayout::Int8Panel64) {
+        if (int4 && (!inner_ || !columns_ || inner_ % 4 || columns_ % 64))
+            throw std::invalid_argument("Int4K4 requires nonempty K multiple of 4, N multiple of 64");
+        const float bound = int4 ? 7.f : 127.f;
         if (group_size != 32 && group_size != 64 && group_size != 128)
-            throw std::invalid_argument("INT8 group size must be 32, 64 or 128");
+            throw std::invalid_argument("quantization group size must be 32, 64 or 128");
         group_size_ = group_size;
         layout_ = layout;
         if (!inner_ || !columns_) return;
-        quantized_.resize(inner_ * columns_);
+        if (int4) {
+            nibbles_.resize(inner_ * columns_ / 2);
+            preinterleaved_ = true;
+        } else quantized_.resize(inner_ * columns_);
         scales_.resize((1 + (inner_ - 1) / group_size) * columns_);
         for (std::size_t j = 0; j < columns_; j += 64) {
             const auto width = std::min<std::size_t>(64, columns_ - j);
             for (std::size_t k = 0; k < inner_; k += group_size) {
                 const auto depth = std::min(group_size, inner_ - k);
                 auto* scale = scales_.data() + k / group_size * columns_ + j;
-                auto* dst = quantized_.data() + j * inner_ + k * width;
+                const auto offset = j * inner_ + k * width;
                 const auto* src = source + k * inner_stride + j * column_stride;
                 for (std::size_t r = 0; r < depth; ++r) {
                     for (std::size_t c = 0; c < width; ++c) {
                         const float value = src[r * inner_stride + c * column_stride];
-                        if (!std::isfinite(value)) throw std::invalid_argument("non-finite INT8 weight");
+                        if (!std::isfinite(value)) throw std::invalid_argument("non-finite quantized weight");
                         scale[c] = std::max(scale[c], std::abs(value));
                     }
                 }
                 for (std::size_t c = 0; c < width; ++c)
                     scale[c] = scale[c] == 0 ? 1.f :
-                        std::max(scale[c] / 127.f, std::numeric_limits<float>::denorm_min());
+                        std::max(scale[c] / bound, std::numeric_limits<float>::denorm_min());
                 for (std::size_t r = 0; r < depth; ++r) {
                     for (std::size_t c = 0; c < width; ++c) {
                         const auto q = std::round(src[r * inner_stride + c * column_stride] / scale[c]);
-                        dst[r * width + c] = static_cast<std::int8_t>(std::clamp(q, -127.f, 127.f));
+                        const auto code = static_cast<std::int8_t>(std::clamp(q, -bound, bound));
+                        if (int4) {
+                            // [K/4,32,4], pairing c and c+32 for one vector load.
+                            const auto index = offset/2 + (r/4)*128 + (c%32)*4 + r%4;
+                            nibbles_[index] |= static_cast<std::uint8_t>((code + 8) << (c < 32 ? 0 : 4));
+                        } else quantized_[offset + r * width + c] = code;
                     }
                 }
             }
@@ -741,9 +753,9 @@ void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,
 }  // namespace
 
 void PackedMatMulRhs::preinterleave_w8a8() {
+    if (preinterleaved_) return;
     if (layout_ != WeightLayout::Int8Panel64)
         throw std::invalid_argument("preinterleaving requires INT8 weights");
-    if (preinterleaved_) return;
     // Each group keeps its original byte range. Full tiles are stored as
     // [K/4,32,4] in natural column order, then a compact row-major tail.
     std::int8_t scratch[quant_group * 64];
@@ -884,7 +896,8 @@ void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadP
 void W8A8Workspace::validate_projection(const PackedMatMulRhs& rhs, const Tensor& output) const {
     if (!rows_) throw std::logic_error("W8A8 requires a quantized input");
     const auto n = rhs.columns();
-    if (rhs.layout() != WeightLayout::Int8Panel64 || rhs.inner() != width_ ||
+    if ((rhs.layout() != WeightLayout::Int8Panel64 && rhs.layout() != WeightLayout::Int4K4) ||
+        rhs.inner() != width_ ||
         rhs.group_size() != group_ || output.dtype() != DataType::Float32 ||
         output.rank() != 2 || !output.is_contiguous() ||
         static_cast<std::size_t>(output.shape()[0]) != rows_ ||
@@ -897,6 +910,39 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
     const auto n = rhs.columns();
     const auto groups = 1 + (width_ - 1) / group_;
     auto* y = output.data<float>();
+    if (rhs.layout() == WeightLayout::Int4K4) {
+        for (auto j = first; j < last; j += 64) {
+            for (std::size_t g = 0; g < groups; ++g) {
+                const auto k = g * group_;
+                const auto depth = std::min(group_, width_ - k);
+                const auto* w = rhs.int4_data() + j * width_ / 2 + k * 32;
+                const auto* sw = rhs.scales() + g * n + j;
+                for (std::size_t r = 0; r < rows_; ++r) {
+                    const auto* x = values_.data<std::int8_t>() + r * width_ + k;
+                    const float sx = scales_.data<float>()[r * groups + g];
+                    auto* dst = y + r * n + j;
+#if defined(__AVX2__)
+                    if (kernel_ != W8A8Kernel::Scalar) {
+                        if (kernel_ == W8A8Kernel::AvxVnni)
+                            w8a8::gemv64_int4<true>(x, w, dst, sx, sw, depth, g == 0);
+                        else w8a8::gemv64_int4<false>(x, w, dst, sx, sw, depth, g == 0);
+                        continue;
+                    }
+#endif
+                    for (int c = 0; c < 64; ++c) {
+                        std::int32_t sum = 0;
+                        for (std::size_t t = 0; t < depth; ++t) {
+                            const auto byte = w[(t/4)*128 + (c%32)*4 + t%4];
+                            const int q = ((byte >> (c < 32 ? 0 : 4)) & 15) - 8;
+                            sum += x[t] * q;
+                        }
+                        dst[c] = (g ? dst[c] : 0.f) + float(sum) * (sx * sw[c]);
+                    }
+                }
+            }
+        }
+        return;
+    }
     for (auto j = first; j < last; j += 64) {
         const auto pitch = std::min<std::size_t>(64, n - j);
         const auto* panel = rhs.int8_data() + j*width_;

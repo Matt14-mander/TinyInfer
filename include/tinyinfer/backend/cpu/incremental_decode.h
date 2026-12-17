@@ -19,7 +19,7 @@ struct DecoderConfig {
     std::optional<std::int64_t> kv_heads = std::nullopt;
 };
 
-// Used only for Int8Panel64. The embedding stays FP32 in both modes.
+// Shared by Int8Panel64 and experimental Int4K4. The embedding stays FP32 in both modes.
 struct Int8Options {
     std::size_t group_size = PackedMatMulRhs::quant_group;
     bool fp32_head = false;
@@ -45,6 +45,7 @@ public:
     // Maximum prompt rows per projection. Use 1 for the serial baseline.
     static constexpr std::int64_t default_chunk_size = 32;
     std::size_t packed_weight_bytes() const noexcept;
+    // Only reports the Int8Panel64 format, not Int4K4.
     std::optional<Int8Options> int8_options() const noexcept;
     // One-way preparation before sharing the plan or creating contexts.
     // Subsequent contexts use W8A8 automatically, including the scalar fallback.
@@ -73,7 +74,7 @@ struct DecodeProfile {
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
     // Joint calls are included only in qkv_ns and up_gate_ns.
     std::size_t joint_groups = 0;
-    // W8A8 projection calls only, including dispatch but excluding activation conversion.
+    // W8A8 or W4A8 projection calls only, including dispatch but excluding activation conversion.
     std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};
 };
 
@@ -82,15 +83,16 @@ class DecodeContext {
 public:
     // Set between calls. A null pool preserves single-thread execution.
     void set_thread_pool(std::shared_ptr<ThreadPool> pool) { pool_ = std::move(pool); }
-    // W8A8 decode only. Zero entries keep the original scheduling heuristic.
+    // W8A8 or W4A8 decode only. Zero entries keep the original scheduling heuristic.
     void set_decode_teams(DecodeTeams teams) noexcept { decode_teams_ = teams; }
-    // W8A8 decode with a pool. Each group shares its largest effective team.
+    // W8A8 or W4A8 decode with a pool. Each group shares its largest effective team.
     void enable_joint_decode(bool enabled = true) noexcept { joint_decode_ = enabled; }
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
     void enable_short_prefill(bool enabled) noexcept { use_short_prefill_ = enabled; }
-    // An empty INT8 context can opt into dynamic W8A8. Reset retains scratch.
+    // INT8 contexts can opt into dynamic A8. Int4K4 always uses this workspace.
+    // Reset retains scratch.
     void enable_w8a8(bool enabled = true, W8A8Kernel kernel = W8A8Kernel::Auto);
     std::optional<W8A8Kernel> w8a8_kernel() const noexcept {
         if (w8a8_) return w8a8_->kernel();

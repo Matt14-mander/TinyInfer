@@ -105,7 +105,8 @@ struct DecoderWeights {
           norm(parameter(g, legacy ? "norm_scale" : "final_norm_scale", {hidden_width()})),
           llama(options),
           head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]}), false,
-               options && options->layout == WeightLayout::Int8Panel64 && options->int8.fp32_head
+               options && options->int8.fp32_head &&
+                   (options->layout == WeightLayout::Int8Panel64 || options->layout == WeightLayout::Int4K4)
                    ? WeightLayout::Panel64 : (options ? options->layout : WeightLayout::RowMajor),
                options ? options->int8.group_size : PackedMatMulRhs::quant_group) {
         if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
@@ -229,12 +230,13 @@ void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {
     if (length_) throw std::logic_error("reset context before changing activation precision");
     if (!enabled) {
         if (weights_->layers.front().query.preinterleaved())
-            throw std::logic_error("preinterleaved weights require W8A8");
+            throw std::logic_error("preinterleaved weights require INT8 activations");
         w8a8_.reset();
         return;
     }
-    if (!weights_->llama || weights_->llama->layout != WeightLayout::Int8Panel64)
-        throw std::invalid_argument("W8A8 requires INT8 decoder weights");
+    if (!weights_->llama || (weights_->llama->layout != WeightLayout::Int8Panel64 &&
+                              weights_->llama->layout != WeightLayout::Int4K4))
+        throw std::invalid_argument("INT8 activations require quantized decoder weights");
     w8a8_ = W8A8Workspace(input_.shape()[0], std::max(input_.shape()[1], up_.shape()[1]),
                           weights_->llama->int8.group_size, input_.allocator(), kernel);
 }
@@ -418,7 +420,8 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
-    if (w8a8_ && weights_->head.layout() == WeightLayout::Int8Panel64) {
+    if (w8a8_ && (weights_->head.layout() == WeightLayout::Int8Panel64 ||
+                  weights_->head.layout() == WeightLayout::Int4K4)) {
         StageTimer quantization(active);
         w8a8_->quantize(last);
         quantization.finish(&DecodeProfile::quantize_ns);

@@ -19,7 +19,8 @@ struct MatMulBlockSize {
 
 // FP32 Panel64 falls back to [K,N] for unsupported widths. Int8Panel64
 // stores compact panels with an unpadded final panel and FP32 group scales.
-enum class WeightLayout { RowMajor, Panel64, Int8Panel64 };
+// Experimental Int4K4 is activation-INT8 only, with K divisible by 4 and N by 64.
+enum class WeightLayout { RowMajor, Panel64, Int8Panel64, Int4K4 };
 
 class PackedMatMulRhs {
 public:
@@ -35,12 +36,13 @@ public:
     // In-place conversion to W8A8-only K4 blocks. Logical shape and scales stay unchanged.
     void preinterleave_w8a8();
     bool preinterleaved() const noexcept { return preinterleaved_; }
+    const std::uint8_t* int4_data() const noexcept { return nibbles_.data(); }
     const std::int8_t* int8_data() const noexcept { return quantized_.data(); }
     // [ceil(K/group_size()), N], one symmetric scale per output column.
     const float* scales() const noexcept { return scales_.data(); }
     // FP32 accessors are unavailable for quantized weights.
     std::size_t row_stride() const noexcept {
-        if (layout_ == WeightLayout::Int8Panel64) return 0;
+        if (layout_ == WeightLayout::Int8Panel64 || layout_ == WeightLayout::Int4K4) return 0;
         return layout_ == WeightLayout::Panel64 ? 64 : columns_;
     }
     // Start of a column at k=0. Successive K values are row_stride() apart.
@@ -51,7 +53,7 @@ public:
     }
     const float* data() const noexcept { return data_.empty() ? nullptr : data_.data(); }
     std::size_t size_bytes() const noexcept {
-        return (data_.size() + scales_.size()) * sizeof(float) + quantized_.size();
+        return (data_.size() + scales_.size()) * sizeof(float) + quantized_.size() + nibbles_.size();
     }
 
 private:
@@ -64,6 +66,7 @@ private:
     std::size_t group_size_{0};
     std::vector<float> data_;
     std::vector<std::int8_t> quantized_;
+    std::vector<std::uint8_t> nibbles_;
     std::vector<float> scales_;
 };
 

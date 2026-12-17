@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6 SmolLM2 W4A8 feasibility](int4-feasibility/README.md) compares INT4
+  unpacking, streaming reads, Decode, memory and token logits against W8A8.
+
 - [P10.5.5 SmolLM2 adaptive waits](decode-adaptive/README.md) compares
   blocking, fixed and history-dependent spin budgets with joint dispatch.
 
