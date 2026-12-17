@@ -3,6 +3,7 @@
 
 #include <fstream>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <thread>
 #include <random>
@@ -189,7 +190,8 @@ void check_model(const char* name) {
 // Independent full-sequence reference: materialize the causal matrix per head
 // and finish every position of a layer before advancing to the next layer.
 void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
-    constexpr int f = 11, v = 7, c = 5;
+    const int f = h == 72 ? 75 : 11;
+    constexpr int v = 7, c = 5;
     const auto d = h / config.heads;
     const auto kv_heads = config.kv_heads.value_or(config.heads);
     const auto kv_width = kv_heads * d;
@@ -305,7 +307,7 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
         panel_options.layout = cpu::WeightLayout::Panel64;
         auto panels = cpu::DecoderPlan::llama(graph, config, panel_options);
         require(panels.packed_weight_bytes() == plan.packed_weight_bytes(), "plan packing bytes");
-        if (h == 64) {
+        if (h == 64 || h == 72) {
             auto fp = panels.create_context();
             rejects<std::invalid_argument>([&] { fp.enable_w8a8(); });
             rejects<std::invalid_argument>([&] { panels.preinterleave_w8a8(); });
@@ -334,7 +336,8 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     }
                     prepared.preinterleave_w8a8();
                     auto fast = prepared.create_context(default_allocator(), 2);
-                    fast.set_thread_pool(std::make_shared<cpu::ThreadPool>(3, cpu::ThreadPolicy::Hybrid));
+                    fast.set_thread_pool(std::make_shared<cpu::ThreadPool>(
+                        3, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12));
                     fast.set_decode_teams({3,1,1,2,3,2,3,16});
                     prepared.preinterleave_w8a8();
                     require(prepared.preinterleaved() && fast.w8a8_kernel() == cpu::default_w8a8_kernel() &&
@@ -361,7 +364,10 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     require(scratch && allocator->live == before + scratch, "activation storage accounting");
                     auto calls = allocator->calls;
                     auto chunked = dynamic.prefill(ids);
-                    auto optimized = fast.prefill(ids);
+                    fast.enable_joint_decode();
+                    cpu::DecodeProfile profile;
+                    auto optimized = fast.prefill(ids, &profile);
+                    require(!profile.joint_groups, "joint dispatch changed prefill");
                     require(!std::memcmp(optimized.data(), chunked.data(), chunked.size_bytes()),
                             "preinterleaved chunked prefill mismatch");
                     fast.reset();
@@ -384,7 +390,10 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                     for (std::size_t i = 1; i < ids.size(); ++i) {
                         auto logits = dynamic.decode(ids[i]);
                         auto scalar = oracle.decode(ids[i]);
-                        auto k4 = fast.decode(ids[i]);
+                        fast.enable_joint_decode(i != 2);
+                        auto k4 = fast.decode(ids[i], &profile);
+                        require(profile.joint_groups == (i == 2 ? 0 : 2 * config.layers),
+                                "unexpected joint decode group count");
                         require(!std::memcmp(logits.data(), k4.data(), k4.size_bytes()), "K4 decode mismatch");
                         require(!std::memcmp(logits.data(), scalar.data(), scalar.size_bytes()),
                                 "SIMD decode differs from scalar");
@@ -538,9 +547,9 @@ void short_prefill_shapes() {
     }
 }
 
-void thread_pool_contract(cpu::ThreadPolicy policy) {
+void thread_pool_contract(cpu::ThreadPolicy policy, unsigned spin_us = 0) {
     rejects<std::invalid_argument>([] { cpu::ThreadPool pool(0); });
-    cpu::ThreadPool pool(4, policy);
+    cpu::ThreadPool pool(4, policy, cpu::CoreAffinity::Unbound, spin_us);
     require(pool.size() == 4, "pool size excludes caller");
     pool.parallel_for(0, [](auto, auto) { throw std::runtime_error("empty range ran"); });
     const auto caller = std::this_thread::get_id();
@@ -573,6 +582,27 @@ void thread_pool_contract(cpu::ThreadPolicy policy) {
     pool.parallel_for(4, [&](auto begin, auto) {
         if (begin == 1) require(worker == std::this_thread::get_id(), "worker was recreated");
     });
+}
+
+void spin_transitions() {
+    cpu::ThreadPool pool(9, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12);
+    pool.begin_dispatch_profile();
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        if (cycle % 20 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (std::size_t team : {9, 1, 2, 8, 5, 4, 9}) {
+            std::atomic<int> counts[19]{};
+            std::atomic<std::size_t> participants{0};
+            pool.parallel_for(19, [&](auto first, auto last) {
+                ++participants;
+                for (auto j = first; j < last; ++j) ++counts[j];
+            }, team);
+            require(participants == team, "wrong spin team size");
+            for (auto& hits : counts) require(hits == 1, "lost or repeated spin task");
+        }
+    }
+    require(pool.end_dispatch_profile().submissions == 600, "wrong dispatch count");
+    pool.begin_dispatch_profile();
+    require(!pool.end_dispatch_profile().submissions, "dispatch profile not cleared");
 }
 
 void adaptive_teams() {
@@ -949,11 +979,15 @@ int main() {
     thread_pool_contract(cpu::ThreadPolicy::Fixed);
     thread_pool_contract(cpu::ThreadPolicy::Adaptive);
     thread_pool_contract(cpu::ThreadPolicy::Hybrid);
+    thread_pool_contract(cpu::ThreadPolicy::Hybrid, 12);
+    thread_pool_contract(cpu::ThreadPolicy::Fixed, 12);
+    spin_transitions();
     hybrid_teams();
     adaptive_teams();
     parallel_projections();
     short_prefill_shapes();
     stacked({4, 2, 2}, 64, true);
+    stacked({4, 2, 2}, 72, true);
     prefill_shapes();
     gemv_shapes();
     stacked({4, 2, 2}, 16, true);

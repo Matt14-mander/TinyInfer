@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.5.4 SmolLM2 dispatch](decode-dispatch/README.md) compares bounded
+  spin waits and joint W8A8 projections with blocking dispatch.
+
 - [P10.5.3 SmolLM2 W8A8 Decode](decode-scaling/README.md) covers projection
   scheduling, worker latency, LLC counters and read throughput.
 

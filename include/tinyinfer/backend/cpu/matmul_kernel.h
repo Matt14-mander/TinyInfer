@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <initializer_list>
 #include <cstdint>
 #include <vector>
 
@@ -84,6 +85,13 @@ public:
                  std::size_t team = 0) const;
     std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
 private:
+    friend class DecodeContext;
+    struct Target { const PackedMatMulRhs& weights; Tensor& output; std::size_t team; };
+    // Decoder owns the disjoint output buffers and the quantized input.
+    void project_joint(std::initializer_list<Target> targets, ThreadPool& pool) const;
+    void validate_projection(const PackedMatMulRhs& weights, const Tensor& output) const;
+    void project_range(const PackedMatMulRhs& weights, Tensor& output,
+                       std::size_t first, std::size_t last) const;
     W8A8Kernel kernel_;
     std::size_t group_, rows_ = 0, width_ = 0;
     Tensor values_, scales_;

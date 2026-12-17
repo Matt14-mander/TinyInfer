@@ -845,6 +845,43 @@ void W8A8Workspace::quantize(const Tensor& input) {
 
 void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool,
                             std::size_t team) const {
+    validate_projection(rhs, output);
+    split_columns(pool, rows_, rhs, 64, [&](std::size_t first, std::size_t last) {
+        project_range(rhs, output, first, last);
+    }, team);
+}
+
+void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadPool& pool) const {
+    // Concatenate tile indices, never the tensors. Use the largest requested
+    // team in the group, preserving the serial path for small projections.
+    std::size_t tiles = 0, team = 1;
+    for (const auto& t : targets) {
+        validate_projection(t.weights, t.output);
+        const auto n = t.weights.columns();
+        const auto count = (n + 63) / 64;
+        tiles += count;
+        const auto requested = t.team ? t.team :
+            projection_threads(pool, rows_, width_ * n * sizeof(float), count);
+        team = std::max(team, std::min(requested, count));
+    }
+    auto run = [&](std::size_t begin, std::size_t end) {
+        std::size_t offset = 0;
+        for (const auto& t : targets) {
+            const auto n = t.weights.columns();
+            const auto next = offset + (n + 63) / 64;
+            if (begin < next && end > offset) {
+                const auto first = (std::max(begin, offset) - offset) * 64;
+                const auto last = std::min(n, (end - offset) * 64);
+                project_range(t.weights, t.output, first, last);
+            }
+            offset = next;
+        }
+    };
+    if (team == 1) run(0, tiles);
+    else pool.parallel_for(tiles, run, team);
+}
+
+void W8A8Workspace::validate_projection(const PackedMatMulRhs& rhs, const Tensor& output) const {
     if (!rows_) throw std::logic_error("W8A8 requires a quantized input");
     const auto n = rhs.columns();
     if (rhs.layout() != WeightLayout::Int8Panel64 || rhs.inner() != width_ ||
@@ -853,69 +890,72 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
         static_cast<std::size_t>(output.shape()[0]) != rows_ ||
         static_cast<std::size_t>(output.shape()[1]) != n)
         throw std::invalid_argument("incompatible W8A8 projection");
+}
+
+void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
+                                   std::size_t first, std::size_t last) const {
+    const auto n = rhs.columns();
     const auto groups = 1 + (width_ - 1) / group_;
     auto* y = output.data<float>();
-    split_columns(pool, rows_, rhs, 64, [&](std::size_t first, std::size_t last) {
-        for (auto j = first; j < last; j += 64) {
-            const auto pitch = std::min<std::size_t>(64, n - j);
-            const auto* panel = rhs.int8_data() + j*width_;
-            for (std::size_t g = 0; g < groups; ++g) {
-                const auto k = g*group_;
-                const auto depth = std::min(group_, width_ - k);
-                const auto* sw = rhs.scales() + g*n + j;
-                const auto* sx = scales_.data<float>() + g;
-                const auto* input = values_.data<std::int8_t>() + k;
-                const auto* weights = panel + k*pitch;
-                const bool packed = rhs.preinterleaved() && depth % 4 == 0;
-                std::size_t c = 0;
+    for (auto j = first; j < last; j += 64) {
+        const auto pitch = std::min<std::size_t>(64, n - j);
+        const auto* panel = rhs.int8_data() + j*width_;
+        for (std::size_t g = 0; g < groups; ++g) {
+            const auto k = g*group_;
+            const auto depth = std::min(group_, width_ - k);
+            const auto* sw = rhs.scales() + g*n + j;
+            const auto* sx = scales_.data<float>() + g;
+            const auto* input = values_.data<std::int8_t>() + k;
+            const auto* weights = panel + k*pitch;
+            const bool packed = rhs.preinterleaved() && depth % 4 == 0;
+            std::size_t c = 0;
 #if defined(__AVX2__)
-                if (kernel_ != W8A8Kernel::Scalar && depth % 4 == 0) {
-                    const bool vnni = kernel_ == W8A8Kernel::AvxVnni;
-                    if (packed && rows_ == 1 && pitch == 64) {
-                        if (vnni) w8a8::gemv64<true>(input, weights, y+j, *sx, sw, depth, g == 0);
-                        else w8a8::gemv64<false>(input, weights, y+j, *sx, sw, depth, g == 0);
-                        continue;
-                    }
-                    const auto kernel = packed ?
-                        (vnni ? w8a8::panel32<true,true> : w8a8::panel32<false,true>) :
-                        (vnni ? w8a8::panel32<true> : w8a8::panel32<false>);
-                    for (; c + 32 <= pitch; c += 32)
-                        kernel(input, weights + (packed ? c*depth : c), y + j + c, sx, sw + c, rows_,
-                               width_, n, pitch, groups, depth, g == 0);
+            if (kernel_ != W8A8Kernel::Scalar && depth % 4 == 0) {
+                const bool vnni = kernel_ == W8A8Kernel::AvxVnni;
+                if (packed && rows_ == 1 && pitch == 64) {
+                    if (vnni) w8a8::gemv64<true>(input, weights, y+j, *sx, sw, depth, g == 0);
+                    else w8a8::gemv64<false>(input, weights, y+j, *sx, sw, depth, g == 0);
+                    continue;
                 }
+                const auto kernel = packed ?
+                    (vnni ? w8a8::panel32<true,true> : w8a8::panel32<false,true>) :
+                    (vnni ? w8a8::panel32<true> : w8a8::panel32<false>);
+                for (; c + 32 <= pitch; c += 32)
+                    kernel(input, weights + (packed ? c*depth : c), y + j + c, sx, sw + c, rows_,
+                           width_, n, pitch, groups, depth, g == 0);
+            }
 #endif
-                if (packed) {
-                    for (; c + 32 <= pitch; c += 32) {
-                        for (std::size_t r = 0; r < rows_; ++r) {
-                            std::int32_t sums[32]{};
-                            const auto* x = input + r*width_;
-                            for (std::size_t t = 0; t < depth; ++t) {
-                                const auto* w = weights + c*depth + (t/4)*128 + t%4;
-                                for (std::size_t i = 0; i < 32; ++i) sums[i] += x[t]*w[4*i];
-                            }
-                            auto* dst = y + r*n + j + c;
-                            for (std::size_t i = 0; i < 32; ++i)
-                                dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[c+i]);
+            if (packed) {
+                for (; c + 32 <= pitch; c += 32) {
+                    for (std::size_t r = 0; r < rows_; ++r) {
+                        std::int32_t sums[32]{};
+                        const auto* x = input + r*width_;
+                        for (std::size_t t = 0; t < depth; ++t) {
+                            const auto* w = weights + c*depth + (t/4)*128 + t%4;
+                            for (std::size_t i = 0; i < 32; ++i) sums[i] += x[t]*w[4*i];
                         }
+                        auto* dst = y + r*n + j + c;
+                        for (std::size_t i = 0; i < 32; ++i)
+                            dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[c+i]);
                     }
-                }
-                // A compact tail or a final group not divisible by four
-                // uses the same bounded INT32 reduction as the scalar oracle.
-                if (c == pitch) continue;
-                for (std::size_t r = 0; r < rows_; ++r) {
-                    std::int32_t sums[64]{};
-                    const auto* x = input + r*width_;
-                    for (std::size_t t = 0; t < depth; ++t) {
-                        const auto* w = packed ? weights + c*depth + t*(pitch-c) : weights + t*pitch + c;
-                        for (auto i = c; i < pitch; ++i) sums[i] += x[t]*w[i-c];
-                    }
-                    auto* dst = y + r*n + j;
-                    for (auto i = c; i < pitch; ++i)
-                        dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[i]);
                 }
             }
+            // A compact tail or a final group not divisible by four
+            // uses the same bounded INT32 reduction as the scalar oracle.
+            if (c == pitch) continue;
+            for (std::size_t r = 0; r < rows_; ++r) {
+                std::int32_t sums[64]{};
+                const auto* x = input + r*width_;
+                for (std::size_t t = 0; t < depth; ++t) {
+                    const auto* w = packed ? weights + c*depth + t*(pitch-c) : weights + t*pitch + c;
+                    for (auto i = c; i < pitch; ++i) sums[i] += x[t]*w[i-c];
+                }
+                auto* dst = y + r*n + j;
+                for (auto i = c; i < pitch; ++i)
+                    dst[i] = (g ? dst[i] : 0.f) + float(sums[i]) * (sx[r*groups] * sw[i]);
+            }
         }
-    }, team);
+    }
 }
 
 void gemv_packed_simd(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output,

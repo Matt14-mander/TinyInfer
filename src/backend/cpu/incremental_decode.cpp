@@ -324,6 +324,8 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
+    const bool joint = joint_decode_ && length_ && w8a8_ && pool_ && pool_->size() > 1;
+    auto team = [&](Projection kind) { return decode_teams_[static_cast<std::size_t>(kind)]; };
     auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
         if (!w8a8_ && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(kind, x, weights, out);
@@ -334,11 +336,18 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
-        project(Projection::Query, normalized, layer.query, projection);
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
-        project(Projection::Key, normalized, layer.key, key_rows);
-        project(Projection::Value, normalized, layer.value, value_rows);
+        if (joint) {
+            w8a8_->project_joint({{layer.query, projection, team(Projection::Query)},
+                                  {layer.key, key_rows, team(Projection::Key)},
+                                  {layer.value, value_rows, team(Projection::Value)}}, *pool_);
+            if (profile) ++profile->joint_groups;
+        } else {
+            project(Projection::Query, normalized, layer.query, projection);
+            project(Projection::Key, normalized, layer.key, key_rows);
+            project(Projection::Value, normalized, layer.value, value_rows);
+        }
         projected_rows_ += rows;
         timer.finish(&DecodeProfile::qkv_ns);
         if (w.llama) {
@@ -362,8 +371,14 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         w.normalize(normalized, residual, layer.ffn_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Up and Gate.
-        project_ffn(Projection::Up, normalized, layer.up, up);
-        if (layer.gate) project_ffn(Projection::Gate, normalized, *layer.gate, activated);
+        if (joint && layer.gate) {
+            w8a8_->project_joint({{layer.up, up, team(Projection::Up)},
+                                  {*layer.gate, activated, team(Projection::Gate)}}, *pool_);
+            if (profile) ++profile->joint_groups;
+        } else {
+            project_ffn(Projection::Up, normalized, layer.up, up);
+            if (layer.gate) project_ffn(Projection::Gate, normalized, *layer.gate, activated);
+        }
         timer.finish(&DecodeProfile::up_gate_ns);
         if (layer.gate) {
             ops::swiglu_out(activated, activated, up);

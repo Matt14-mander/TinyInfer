@@ -1,6 +1,11 @@
 #include "tinyinfer/backend/cpu/thread_pool.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -85,14 +90,23 @@ struct ThreadPool::Impl {
     // group zero. Only members below team participate in the barrier.
     static constexpr std::size_t group_size = 4;
     std::vector<std::condition_variable> wake;
-    bool stopping = false;
+    struct alignas(64) Signal {
+        std::atomic<bool> ready{false};
+        bool notify = false; // Used only by the serialized submitter.
+        bool parked = false; // Protected by state, including the transition to wait.
+    };
+    const unsigned spin_us;
+    std::vector<Signal> signals;
+    std::atomic<std::size_t> remaining{0};
+    std::atomic<bool> stopping{false};
     std::size_t epoch = 0, pending = 0, count = 0, team = 0;
     const Task* task = nullptr;
     std::exception_ptr error;
 
-    Impl(std::size_t threads, ThreadPolicy mode, CoreAffinity affinity)
+    Impl(std::size_t threads, ThreadPolicy mode, CoreAffinity affinity, unsigned spin)
         : policy(mode), cpus(core_cpus(affinity)), wake(mode != ThreadPolicy::Fixed && threads
-                                ? 1 + (threads - 1) / group_size : 0) {
+                                ? 1 + (threads - 1) / group_size : 0),
+          spin_us(spin), signals(spin ? threads : 0) {
         if (!threads) throw std::invalid_argument("thread count must be positive");
         if (affinity != CoreAffinity::Unbound && cpus.size() < threads)
             throw std::invalid_argument("insufficient allowed cores for requested affinity");
@@ -115,13 +129,30 @@ struct ThreadPool::Impl {
         {
             std::lock_guard<std::mutex> lock(state);
             stopping = true;
+            // Interrupt even a long configured spin budget on destruction.
+            for (auto& signal : signals) signal.ready.store(true, std::memory_order_release);
         }
         start.notify_all();
         for (auto& event : wake) event.notify_all();
         for (auto& worker : workers) worker.join();
     }
 
+    using Clock = std::chrono::steady_clock;
+    struct alignas(64) Stamp { Clock::time_point time; };
+    std::vector<Stamp> stamps;
+    DispatchProfile profile{};
+
+    void record_dispatch() {
+        if (stamps.empty() || team <= 1) return;
+        auto last = stamps[1].time;
+        for (std::size_t id = 2; id < team; ++id) last = std::max(last, stamps[id].time);
+        ++profile.submissions;
+        profile.last_worker_ns +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(last - stamps[0].time).count();
+    }
+
     void execute(std::size_t id) {
+        if (id && !stamps.empty()) stamps[id].time = Clock::now();
         const auto base = count / team, extra = count % team;
         const auto begin = id * base + std::min(id, extra);
         const auto end = begin + base + (id < extra);
@@ -136,8 +167,51 @@ struct ThreadPool::Impl {
         in_team = false;
     }
 
+    template<class Ready>
+    bool spin_until(Ready ready) const {
+        if (ready()) return true;
+        const auto limit = Clock::now() + std::chrono::microseconds(spin_us);
+        do {
+            for (int i = 0; i < 16; ++i) {
+                if (ready()) return true;
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86)
+                _mm_pause();
+#elif defined(__aarch64__)
+                __asm__ volatile("yield");
+#else
+                std::this_thread::yield();
+#endif
+            }
+        } while (Clock::now() < limit);
+        return ready();
+    }
+
+    void spin_worker(std::size_t id, std::condition_variable& event) {
+        auto& signal = signals[id];
+        auto ready = [&] { return signal.ready.load(std::memory_order_acquire); };
+        bool active = false;
+        for (;;) {
+            if (!active || !spin_until(ready)) {
+                std::unique_lock<std::mutex> lock(state);
+                signal.parked = true;
+                event.wait(lock, [&] { return stopping || ready(); });
+                signal.parked = false;
+            }
+            if (stopping.load(std::memory_order_relaxed)) return;
+            active = true;
+            signal.ready.store(false, std::memory_order_relaxed);
+            execute(id);
+            // The last decrement publishes every worker's output to the caller.
+            if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> lock(state);
+                done.notify_one();
+            }
+        }
+    }
+
     void worker(std::size_t id) {
         auto& event = wake.empty() ? start : wake[id / group_size];
+        if (spin_us) return spin_worker(id, event);
         std::size_t seen = 0;
         std::unique_lock<std::mutex> lock(state);
         for (;;) {
@@ -157,7 +231,9 @@ struct ThreadPool::Impl {
 ThreadPool::ThreadPool(std::size_t threads, ThreadPolicy policy)
     : ThreadPool(threads, policy, CoreAffinity::Unbound) {}
 ThreadPool::ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity)
-    : impl_(std::make_unique<Impl>(threads, policy, affinity)) {}
+    : ThreadPool(threads, policy, affinity, 0) {}
+ThreadPool::ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us)
+    : impl_(std::make_unique<Impl>(threads, policy, affinity, spin_us)) {}
 ThreadPool::~ThreadPool() = default;
 std::size_t ThreadPool::size() const noexcept { return impl_->workers.size() + 1; }
 ThreadPolicy ThreadPool::policy() const noexcept { return impl_->policy; }
@@ -185,6 +261,20 @@ ThreadPool::CallerBinding::~CallerBinding() {
 #endif
 }
 
+void ThreadPool::begin_dispatch_profile() {
+    if (in_team) throw std::logic_error("cannot change profiling during a task");
+    std::lock_guard<std::mutex> lock(impl_->submit);
+    impl_->stamps.resize(size());
+    impl_->profile = {};
+}
+
+ThreadPool::DispatchProfile ThreadPool::end_dispatch_profile() {
+    if (in_team) throw std::logic_error("cannot change profiling during a task");
+    std::lock_guard<std::mutex> lock(impl_->submit);
+    impl_->stamps.clear();
+    return impl_->profile;
+}
+
 void ThreadPool::parallel_for(std::size_t count, const Task& task, std::size_t max_threads) {
     if (!count) return;
     if (in_team) return task(0, count);
@@ -192,22 +282,50 @@ void ThreadPool::parallel_for(std::size_t count, const Task& task, std::size_t m
     std::lock_guard<std::mutex> submission(p.submit);
     CallerBinding caller(this);
     std::unique_lock<std::mutex> lock(p.state);
+    if (!p.stamps.empty()) p.stamps[0].time = Impl::Clock::now();
     p.task = &task;
     p.count = count;
     p.error = nullptr;
     p.team = std::min(count, max_threads ? std::min(size(), max_threads) : size());
-    p.pending = p.team - 1;
-    ++p.epoch;
-    lock.unlock();
-    if (p.wake.empty()) {
-        p.start.notify_all();
-    } else if (p.team > 1) {
-        for (std::size_t id = 0; id < p.team; id += Impl::group_size)
-            p.wake[id / Impl::group_size].notify_all();
+    if (p.spin_us) {
+        p.remaining.store(p.team - 1, std::memory_order_relaxed);
+        // Publish only to participants. A spinning worker may skip arbitrary
+        // smaller teams without touching their task or joining their barrier.
+        for (std::size_t id = 1; id < p.team; ++id) {
+            auto& signal = p.signals[id];
+            signal.notify = signal.parked;
+            signal.ready.store(true, std::memory_order_release);
+        }
+        lock.unlock();
+        // Woken groups can acquire state immediately while the next group wakes.
+        std::condition_variable* notified = nullptr;
+        for (std::size_t id = 1; id < p.team; ++id) {
+            if (!p.signals[id].notify) continue;
+            auto& event = p.wake.empty() ? p.start : p.wake[id / Impl::group_size];
+            if (&event != notified) event.notify_all();
+            notified = &event;
+        }
+        p.execute(0);
+        auto complete = [&] { return !p.remaining.load(std::memory_order_acquire); };
+        if (!p.spin_until(complete)) {
+            lock.lock();
+            p.done.wait(lock, complete);
+        }
+    } else {
+        p.pending = p.team - 1;
+        ++p.epoch;
+        lock.unlock();
+        if (p.wake.empty()) {
+            p.start.notify_all();
+        } else if (p.team > 1) {
+            for (std::size_t id = 0; id < p.team; id += Impl::group_size)
+                p.wake[id / Impl::group_size].notify_all();
+        }
+        p.execute(0);
+        lock.lock();
+        p.done.wait(lock, [&] { return !p.pending; });
     }
-    p.execute(0);
-    lock.lock();
-    p.done.wait(lock, [&] { return !p.pending; });
+    p.record_dispatch();
     p.task = nullptr;
     if (p.error) std::rethrow_exception(p.error);
 }

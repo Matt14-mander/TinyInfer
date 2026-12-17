@@ -23,11 +23,21 @@ public:
     // Explicit pinning requires enough distinct cores. The submitting
     // thread's previous mask is restored before parallel_for returns.
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity);
+    // A zero budget keeps blocking waits. Spin only after work or before joining.
+    ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us);
     ~ThreadPool();
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
     std::size_t size() const noexcept;
     ThreadPolicy policy() const noexcept;
+    // Optional pool-wide diagnostics. Call between submissions, outside tasks.
+    // Last worker entry overlaps useful work and is not additive wall time.
+    struct DispatchProfile {
+        std::size_t submissions = 0;
+        std::uint64_t last_worker_ns = 0;
+    };
+    void begin_dispatch_profile();
+    DispatchProfile end_dispatch_profile();
     // Hold the caller on its assigned core across several submissions.
     // Construct and destroy on the same thread, in stack order.
     class CallerBinding {

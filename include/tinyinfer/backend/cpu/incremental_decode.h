@@ -71,6 +71,8 @@ struct DecodeProfile {
     std::size_t chunks = 0, layer_batches = 0;
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
+    // Joint calls are included only in qkv_ns and up_gate_ns.
+    std::size_t joint_groups = 0;
     // W8A8 projection calls only, including dispatch but excluding activation conversion.
     std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};
 };
@@ -82,6 +84,8 @@ public:
     void set_thread_pool(std::shared_ptr<ThreadPool> pool) { pool_ = std::move(pool); }
     // W8A8 decode only. Zero entries keep the original scheduling heuristic.
     void set_decode_teams(DecodeTeams teams) noexcept { decode_teams_ = teams; }
+    // W8A8 decode with a pool. Each group shares its largest effective team.
+    void enable_joint_decode(bool enabled = true) noexcept { joint_decode_ = enabled; }
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
@@ -119,6 +123,7 @@ private:
     Tensor scores_, probabilities_, up_, activated_;
     std::optional<W8A8Workspace> w8a8_;
     DecodeTeams decode_teams_{};
+    bool joint_decode_ = false;
     void project_w8a8(Projection projection, const PackedMatMulRhs& weights, Tensor& output,
                       DecodeProfile* profile);
     std::size_t length_ = 0, projected_rows_ = 0;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -47,6 +48,59 @@ void wake(ThreadPool& pool) {
             }
         }
     }
+}
+
+constexpr unsigned spin_us = 40;
+
+std::shared_ptr<ThreadPool> spin_pool() {
+    return std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound, spin_us);
+}
+
+// Consecutive dispatches to a stable team. Keep formatting and I/O outside each burst.
+void dispatch_bench(ThreadPool& blocking) {
+    auto spinning = spin_pool();
+    struct alignas(64) Stamp { Clock::time_point value; };
+    std::array<Stamp,16> stamps;
+    struct Sample { double last, join; };
+    std::array<Sample,40> samples;
+    std::cout << "team,idle_ms,spin_us,round,trial,last_worker_us,join_us\n";
+    for (int n : {2,4,6,9,16}) {
+        for (int idle : {0,2}) {
+            for (int round = 0; round < 4; ++round) {
+                for (int slot = 0; slot < 2; ++slot) {
+                    const bool spin = (round+slot)%2;
+                    auto& pool = spin ? *spinning : blocking;
+                    for (int i = -1; i < static_cast<int>(samples.size()); ++i) {
+                        if (idle) std::this_thread::sleep_for(std::chrono::milliseconds(idle));
+                        const auto start = Clock::now();
+                        pool.parallel_for(n, [&](auto id, auto) { stamps[id].value = Clock::now(); }, n);
+                        const auto end = Clock::now();
+                        auto last = stamps[1].value;
+                        for (int j = 2; j < n; ++j) last = std::max(last, stamps[j].value);
+                        if (i >= 0) samples[i] = {us(start,last), us(start,end)};
+                    }
+                    int trial = 0;
+                    for (const auto& sample : samples)
+                        std::cout << n << ',' << idle << ',' << (spin ? spin_us : 0) << ',' << round
+                                  << ',' << trial++ << ',' << sample.last << ',' << sample.join << '\n';
+                }
+            }
+        }
+    }
+}
+
+double process_ms() {
+#ifdef _WIN32
+    FILETIME start, end, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &start, &end, &kernel, &user))
+        throw std::runtime_error("GetProcessTimes failed");
+    auto ticks = [](FILETIME t) { return (std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    return (ticks(kernel) + ticks(user)) / 10000.0;
+#else
+    const auto ticks = std::clock();
+    if (ticks == std::clock_t(-1)) throw std::runtime_error("process clock unavailable");
+    return 1000.0 * ticks / CLOCKS_PER_SEC;
+#endif
 }
 
 // Independent read-only streaming calibration, not a hardware DRAM counter.
@@ -101,15 +155,18 @@ void latency() {
 struct Result {
     std::vector<Tensor> logits;
     std::array<double,8> projections{};
-    double ms;
+    double ms, cpu_ms;
 };
 
-Result run(DecodeContext& ctx, const Tokens& ids, DecodeTeams teams, bool profile, int steps) {
+Result run(DecodeContext& ctx, const Tokens& ids, DecodeTeams teams, bool profile, int steps, bool cpu = false,
+           ThreadPool* profile_pool = nullptr) {
     ctx.reset();
     ctx.set_decode_teams(teams);
     Result r;
     r.logits.resize(steps+1);
     r.logits[0] = ctx.prefill(Tokens(ids.begin(),ids.begin()+32));
+    if (profile_pool) profile_pool->begin_dispatch_profile();
+    const auto before = cpu ? process_ms() : 0.0;
     const auto start = Clock::now();
     for (int s = 0; s < steps; ++s) {
         DecodeProfile p;
@@ -119,6 +176,7 @@ Result run(DecodeContext& ctx, const Tokens& ids, DecodeTeams teams, bool profil
                 r.projections[i] += p.projection_ns[i]/(1e6*steps);
     }
     r.ms = us(start)/(1000*steps);
+    r.cpu_ms = cpu ? (process_ms()-before)/steps : 0.0;
     return r;
 }
 
@@ -172,8 +230,13 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         return;
     }
 #endif
+    const bool measure_wake = mode == "model-wake";
+    const bool dispatch = measure_wake || mode == "dispatch";
+    auto spinning = dispatch ? spin_pool() : nullptr;
+    constexpr const char* policies[] = {"baseline", "spin", "joint", "both"};
     std::vector<DecodeTeams> variants;
-    if (sweep) {
+    if (dispatch) variants.assign(4, candidate);
+    else if (sweep) {
         for (int n : candidates) {
             DecodeTeams team{};
             team.fill(n);
@@ -188,7 +251,9 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         if (!in.eof()) throw std::invalid_argument("too many team sizes");
         variants = {DecodeTeams{},manual};
     }
-    std::cout << "text,trial,slot,policy,decode_ms,query,key,value,output,up,gate,down,head\n";
+    if (measure_wake) std::cout << "text,trial,slot,policy,submissions_per_step,last_worker_us\n";
+    else if (dispatch) std::cout << "text,trial,slot,policy,decode_ms,cpu_ms\n";
+    else std::cout << "text,trial,slot,policy,decode_ms,query,key,value,output,up,gate,down,head\n";
     std::ifstream input(samples);
     int texts = 0;
     for (std::string line; std::getline(input,line);) {
@@ -199,17 +264,38 @@ void model_bench(const char* model_path, const char* samples, const std::string&
         Tokens ids;
         for (int id; row >> id;) ids.push_back(id);
         if (ids.size() < 32+steps) throw std::runtime_error("short text");
+        ctx.enable_joint_decode(false);
         ctx.set_thread_pool(nullptr);
         const auto ref = run(ctx,ids,{},false,steps);
         ctx.set_thread_pool(pool);
         const int count = static_cast<int>(variants.size());
-        for (int trial = -1; trial < (sweep ? 3 : 6); ++trial) {
+        for (int trial = -1; trial < (dispatch ? 4 : sweep ? 3 : 6); ++trial) {
             for (int slot = 0; slot < count; ++slot) {
                 const int id = (slot + trial + count + 3*texts) % count;
                 auto teams = variants[id];
-                const auto result = run(ctx,ids,teams,sweep,steps);
+                if (dispatch) {
+                    ctx.set_thread_pool(id & 1 ? spinning : pool);
+                    ctx.enable_joint_decode(id >= 2);
+                }
+                auto* profile_pool = measure_wake ? (id & 1 ? spinning.get() : pool.get()) : nullptr;
+                const auto result = run(ctx,ids,teams,sweep,steps,dispatch && !measure_wake,profile_pool);
+                if (measure_wake) {
+                    auto stats = profile_pool->end_dispatch_profile();
+                    check(ref,result);
+                    if (!stats.submissions) throw std::runtime_error("no parallel dispatches");
+                    if (trial >= 0)
+                        std::cout << name << ',' << trial << ',' << slot << ',' << policies[id] << ','
+                                  << double(stats.submissions)/steps << ','
+                                  << stats.last_worker_ns/(1000.0*stats.submissions) << std::endl;
+                    continue;
+                }
                 check(ref,result);
                 if (trial < 0) continue;
+                if (dispatch) {
+                    std::cout << name << ',' << trial << ',' << slot << ',' << policies[id] << ','
+                              << result.ms << ',' << result.cpu_ms << std::endl;
+                    continue;
+                }
                 std::cout << name << ',' << trial << ',' << slot << ','
                           << (sweep ? std::to_string(teams[0]) : id ? "manual" : "hybrid") << ',' << result.ms;
                 for (auto ms : result.projections) {
@@ -229,11 +315,12 @@ int main(int argc, char** argv) try {
     std::cout << std::setprecision(10);
     auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid);
     if (argc == 2 && std::string(argv[1]) == "wake") wake(*pool);
+    else if (argc == 2 && std::string(argv[1]) == "dispatch") dispatch_bench(*pool);
     else if (argc == 2 && std::string(argv[1]) == "bandwidth") bandwidth(*pool);
     else if (argc == 2 && std::string(argv[1]) == "latency") latency();
     else if (argc == 4 || (argc == 5 && std::string(argv[4]) == "64"))
         model_bench(argv[1],argv[2],argv[3],pool,argc == 5 ? 64 : 8);
-    else throw std::invalid_argument("usage: tinyinfer_decode_scaling wake|bandwidth|latency OR model.mpfq samples.txt sweep|probe(Windows)|\"Q K V O Up Gate Down Head\" [64]");
+    else throw std::invalid_argument("usage: tinyinfer_decode_scaling wake|bandwidth|latency|dispatch OR model.mpfq samples.txt sweep|dispatch|model-wake|probe(Windows)|\"Q K V O Up Gate Down Head\" [64]");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
