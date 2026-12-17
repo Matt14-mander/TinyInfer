@@ -44,9 +44,11 @@ public:
     // Maximum prompt rows per projection. Use 1 for the serial baseline.
     static constexpr std::int64_t default_chunk_size = 32;
     std::size_t packed_weight_bytes() const noexcept;
+    std::optional<Int8Options> int8_options() const noexcept;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:
+    friend class PackedCheckpoint;
     explicit DecoderPlan(std::shared_ptr<const DecoderWeights> weights);
     std::shared_ptr<const DecoderWeights> weights_;
 };

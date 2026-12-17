@@ -51,12 +51,14 @@ public:
     }
 
 private:
+    friend class PackedCheckpoint;
+    PackedMatMulRhs() = default;
     std::size_t inner_{0};
     std::size_t columns_{0};
     WeightLayout layout_{WeightLayout::RowMajor};
+    std::size_t group_size_{0};
     std::vector<float> data_;
     std::vector<std::int8_t> quantized_;
-    std::size_t group_size_{0};
     std::vector<float> scales_;
 };
 

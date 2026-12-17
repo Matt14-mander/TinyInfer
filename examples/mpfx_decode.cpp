@@ -5,7 +5,7 @@
 
 int main(int argc, char** argv) try {
     if (argc < 3) {
-        std::cerr << "usage: tinyinfer_mpfx_decode model.mpf token_id [token_id ...]\n";
+        std::cerr << "usage: tinyinfer_mpfx_decode model.mpf|model.mpfq token_id [token_id ...]\n";
         return 2;
     }
     std::vector<std::int32_t> ids;

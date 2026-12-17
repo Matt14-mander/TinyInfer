@@ -1,4 +1,5 @@
 #include "tinyinfer/backend/cpu/incremental_decode.h"
+#include "packed_checkpoint.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/ops/basic_ops.h"
 
@@ -54,6 +55,13 @@ struct DecoderLayer {
 
     std::optional<PackedMatMulRhs> gate;
 
+    DecoderLayer(PackedCheckpoint& reader, const mpfx::ModelConfig& c)
+        : attention_norm(reader.tensor({c.hidden})), ffn_norm(reader.tensor({c.hidden})),
+          query(reader.matrix(c.hidden, c.hidden)), key(reader.matrix(c.hidden, c.kv_width())),
+          value(reader.matrix(c.hidden, c.kv_width())), output(reader.matrix(c.hidden, c.hidden)),
+          up(reader.matrix(c.hidden, c.intermediate)), down(reader.matrix(c.intermediate, c.hidden)),
+          gate(reader.matrix(c.hidden, c.intermediate)) {}
+
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
                  std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout,
                  std::size_t group_size)
@@ -80,6 +88,16 @@ struct DecoderWeights {
     std::vector<DecoderLayer> layers;
     std::int64_t head_width, kv_width, group_size;
     float attention_scale;
+
+    DecoderWeights(PackedCheckpoint& reader, const mpfx::ModelConfig& c)
+        : embedding(reader.tensor({c.vocabulary, c.hidden})), norm(reader.tensor({c.hidden})),
+          llama(reader.options), capacity(reader.options.capacity),
+          head(reader.matrix(c.hidden, c.vocabulary, reader.options.int8.fp32_head)),
+          head_width(c.head_dimension()), kv_width(c.kv_width()), group_size(c.heads / c.kv_heads),
+          attention_scale(static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)))) {
+        layers.reserve(c.layers);
+        for (int i = 0; i < c.layers; ++i) layers.emplace_back(reader, c);
+    }
 
     DecoderWeights(const Graph& g, DecoderConfig config, bool legacy,
                    std::optional<LlamaOptions> options = std::nullopt)
@@ -127,6 +145,12 @@ struct DecoderWeights {
     std::int64_t hidden_width() const { return embedding.shape()[1]; }
 };
 
+MpfxDecoder PackedCheckpoint::load() {
+    auto weights = std::make_shared<DecoderWeights>(*this, config);
+    finish();
+    return {config, DecoderPlan(std::move(weights))};
+}
+
 DecoderPlan::DecoderPlan(const Graph& graph)
     : weights_(std::make_shared<DecoderWeights>(graph, DecoderConfig{1, 1}, true)) {}
 
@@ -137,6 +161,12 @@ DecoderPlan::DecoderPlan(std::shared_ptr<const DecoderWeights> weights) : weight
 
 DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOptions options) {
     return DecoderPlan(std::make_shared<DecoderWeights>(graph, config, false, options));
+}
+
+std::optional<Int8Options> DecoderPlan::int8_options() const noexcept {
+    const auto& llama = weights_->llama;
+    if (llama && llama->layout == WeightLayout::Int8Panel64) return llama->int8;
+    return std::nullopt;
 }
 
 std::size_t DecoderPlan::packed_weight_bytes() const noexcept {

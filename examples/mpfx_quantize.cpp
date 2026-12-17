@@ -1,0 +1,30 @@
+#include "tinyinfer/backend/cpu/mpfx_decoder.h"
+
+#include <iostream>
+#include <string_view>
+
+int main(int argc, char** argv) try {
+    if (argc < 3 || argc > 5) {
+        std::cerr << "usage: tinyinfer_mpfx_quantize source.mpf new.mpfq [32|64|128] [int8|fp32]\n";
+        return 2;
+    }
+    tinyinfer::cpu::Int8Options options;
+    if (argc >= 4) {
+        const std::string_view group(argv[3]);
+        if (group != "32" && group != "64" && group != "128")
+            throw std::invalid_argument("expected group size 32, 64 or 128");
+        options.group_size = std::stoul(argv[3]);
+    }
+    if (argc == 5) {
+        const std::string_view head(argv[4]);
+        if (head != "int8" && head != "fp32") throw std::invalid_argument("expected int8 or fp32 head");
+        options.fp32_head = head == "fp32";
+    }
+    tinyinfer::cpu::export_int8_mpfx(argv[1], argv[2], options);
+    std::cout << "MPFQ0001 group=" << options.group_size
+              << " head=" << (options.fp32_head ? "fp32" : "int8") << '\n';
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

@@ -1,6 +1,7 @@
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,7 +16,7 @@ void write(std::ofstream& out, T value) {
 }
 
 // Zero residual branches isolate embedding lookup, final RMS and head orientation.
-void fixture(bool tied, float scale = 1.f) {
+void fixture(bool tied, float scale = 1.f, bool dense = false) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.write("MPFX0001", 8);
@@ -35,6 +36,10 @@ void fixture(bool tied, float scale = 1.f) {
             n *= dim;
         }
         write<std::uint64_t>(out, n * sizeof(float));
+        if (dense && values.empty()) {
+            for (std::size_t j = 0; j < n; ++j)
+                values.push_back((static_cast<int>((j + name.size()) % 11) - 5) / 16.f);
+        }
         values.resize(n);
         for (float value : values) write(out, value);
     };
@@ -61,6 +66,61 @@ void check(const tinyinfer::Tensor& result, std::vector<float> expected) {
     for (std::size_t i = 0; i < expected.size(); ++i)
         if (!(std::abs(result.at(i) - expected[i]) < 1e-5f)) throw std::runtime_error("wrong logits");
 }
+
+void offline_roundtrip(bool tied) {
+    using namespace tinyinfer::cpu;
+    fixture(tied, 1.f, true);
+    const std::string file = std::string(path) + "q";
+    rejects<std::invalid_argument>([&] { export_int8_mpfx(path, file, {0, false}); });
+    for (std::size_t group : {32, 64, 128}) {
+        for (bool mixed : {false, true}) {
+            const Int8Options options{group, mixed};
+            auto online = load_mpfx_decoder(path, 3, WeightLayout::Int8Panel64, options);
+            export_int8_mpfx(path, file, options);
+            rejects<std::runtime_error>([&] { export_int8_mpfx(path, file, options); });
+            auto offline = load_mpfx_decoder(file, 3);
+            const auto actual = offline.plan.int8_options();
+            if (!actual || actual->group_size != group || actual->fp32_head != mixed ||
+                offline.config.tied != tied || offline.config.context != 4 ||
+                offline.plan.packed_weight_bytes() != online.plan.packed_weight_bytes())
+                throw std::runtime_error("wrong MPFQ metadata or storage");
+            rejects<std::invalid_argument>([&] { load_mpfx_decoder(file, 0); });
+            rejects<std::invalid_argument>([&] { load_mpfx_decoder(file, 5); });
+            rejects<std::runtime_error>([&] { load_mpfx_decoder(file, 3, WeightLayout::Int8Panel64); });
+            auto a = online.plan.create_context();
+            auto b = offline.plan.create_context();
+            // The plan owns its buffers even after the file is closed.
+            auto equal = [](const tinyinfer::Tensor& x, const tinyinfer::Tensor& y) {
+                if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+                    throw std::runtime_error("offline logits mismatch");
+            };
+            equal(a.prefill({0, 1}), b.prefill({0, 1}));
+            equal(a.decode(2), b.decode(2));
+            rejects<std::length_error>([&] { b.decode(0); });
+            if (!mixed && group == 128) {
+                std::ifstream input(file, std::ios::binary);
+                const std::string original((std::istreambuf_iterator<char>(input)), {});
+                input.close();
+                auto malformed = [&](std::string bytes) {
+                    std::ofstream(file, std::ios::binary | std::ios::trunc).write(bytes.data(), bytes.size());
+                    rejects<std::exception>([&] { load_mpfx_decoder(file); });
+                };
+                malformed(original.substr(0, 12));
+                malformed(original.substr(0, original.size()-1));
+                malformed(original + "x");
+                for (int offset : {7, 8, 48, 52, 88, 94}) {
+                    auto bytes = original;
+                    bytes[offset] ^= 0x40;
+                    malformed(bytes);
+                }
+                auto bytes = original;
+                bytes.back() ^= 1;
+                malformed(bytes);
+            }
+            std::filesystem::remove(file);
+        }
+    }
+}
 }  // namespace
 
 int main() try {
@@ -77,6 +137,21 @@ int main() try {
         auto quant = int8.plan.create_context();
         const auto pref = quant.prefill({0});
         const auto dec = quant.decode(1);
+        for (std::size_t group : {32, 64, 128}) {
+            auto mixed = load_mpfx_decoder(path, 2, tinyinfer::cpu::WeightLayout::Int8Panel64,
+                                           {group, true});
+            auto exact = mixed.plan.create_context();
+            // The zero residual branches isolate the head. Both tied and
+            // untied orientations must match the FP32 model exactly.
+            check(exact.prefill({0}), tied ? std::vector<float>{1, 0, 3} : std::vector<float>{5, 6, 7});
+            check(exact.decode(1), tied ? std::vector<float>{0, 2, 8} : std::vector<float>{16, 18, 20});
+            // K=2, N=3: FP32 uses 24 bytes, INT8 uses 6 + 12.
+            if (mixed.plan.packed_weight_bytes() != int8.plan.packed_weight_bytes() + 6)
+                throw std::runtime_error("mixed head storage mismatch");
+        }
+        rejects<std::invalid_argument>([&] {
+            load_mpfx_decoder(path, 2, tinyinfer::cpu::WeightLayout::Int8Panel64, {0, true});
+        });
         const std::vector<float> expected = tied ? std::vector<float>{1, 0, 3, 0, 2, 8}
                                                  : std::vector<float>{5, 6, 7, 16, 18, 20};
         for (std::size_t i = 0; i < 3; ++i) {
@@ -85,6 +160,7 @@ int main() try {
                 throw std::runtime_error("INT8 MPFX logits outside quantization tolerance");
         }
         rejects<std::length_error>([&]{ ctx.decode(1); });
+        offline_roundtrip(tied);
     }
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 0); });
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 5); });
