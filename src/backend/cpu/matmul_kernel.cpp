@@ -172,7 +172,8 @@ void accumulate_simd_dot(float* output, const float* lhs_row,
 PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs)
     : PackedMatMulRhs(rhs, false) {}
 
-PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout) {
+PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout,
+                                 std::size_t group_size) {
     if (rhs.dtype() != DataType::Float32 || rhs.rank() != 2) {
         throw std::invalid_argument(
             "PackedMatMulRhs expects a rank-2 float32 tensor");
@@ -184,14 +185,17 @@ PackedMatMulRhs::PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout
     const auto column_stride = static_cast<std::size_t>(rhs.strides()[transpose ? 0 : 1]);
     if (layout == WeightLayout::Int8Panel64) {
         layout_ = layout;
+        if (group_size != 32 && group_size != 64 && group_size != 128)
+            throw std::invalid_argument("INT8 group size must be 32, 64 or 128");
+        group_size_ = group_size;
         if (!inner_ || !columns_) return;
         quantized_.resize(inner_ * columns_);
-        scales_.resize((1 + (inner_ - 1) / quant_group) * columns_);
+        scales_.resize((1 + (inner_ - 1) / group_size) * columns_);
         for (std::size_t j = 0; j < columns_; j += 64) {
             const auto width = std::min<std::size_t>(64, columns_ - j);
-            for (std::size_t k = 0; k < inner_; k += quant_group) {
-                const auto depth = std::min(quant_group, inner_ - k);
-                auto* scale = scales_.data() + k / quant_group * columns_ + j;
+            for (std::size_t k = 0; k < inner_; k += group_size) {
+                const auto depth = std::min(group_size, inner_ - k);
+                auto* scale = scales_.data() + k / group_size * columns_ + j;
                 auto* dst = quantized_.data() + j * inner_ + k * width;
                 const auto* src = source + k * inner_stride + j * column_stride;
                 for (std::size_t r = 0; r < depth; ++r) {
@@ -640,7 +644,7 @@ void gemv_panel64(const float* x, std::size_t stride, const Weight* w,
 
 namespace {
 void project_int8(const Tensor& lhs, const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool) {
-    constexpr auto group = PackedMatMulRhs::quant_group;
+    const auto group = rhs.group_size();
     const auto m = static_cast<std::size_t>(lhs.shape()[0]);
     const auto n = rhs.columns(), inner = rhs.inner();
     if (!m || !n) return;

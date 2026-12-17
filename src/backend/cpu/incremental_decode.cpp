@@ -55,18 +55,19 @@ struct DecoderLayer {
     std::optional<PackedMatMulRhs> gate;
 
     DecoderLayer(const Graph& g, const std::string& prefix, std::int64_t h,
-                 std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout)
+                 std::int64_t kv_width, std::int64_t f, bool gated, WeightLayout layout,
+                 std::size_t group_size)
         : attention_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "attention_norm_scale", {h})),
           ffn_norm(parameter(g, prefix.empty() ? "norm_scale" : prefix + "ffn_norm_scale", {h})),
-          query(parameter(g, prefix + "query_weight", {h, h}), false, layout),
-          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, layout),
-          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, layout),
-          output(parameter(g, prefix + "out_weight", {h, h}), false, layout),
-          up(parameter(g, prefix + "up_weight", {h, f}), false, layout),
-          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false, layout) {
+          query(parameter(g, prefix + "query_weight", {h, h}), false, layout, group_size),
+          key(parameter(g, prefix + "key_weight", {h, kv_width}), false, layout, group_size),
+          value(parameter(g, prefix + "value_weight", {h, kv_width}), false, layout, group_size),
+          output(parameter(g, prefix + "out_weight", {h, h}), false, layout, group_size),
+          up(parameter(g, prefix + "up_weight", {h, f}), false, layout, group_size),
+          down(parameter(g, prefix + "down_weight", {static_cast<std::int64_t>(up.columns()), h}), false, layout, group_size) {
         if (gated)
             gate.emplace(parameter(g, prefix + "gate_weight", {h, static_cast<std::int64_t>(up.columns())}),
-                         false, layout);
+                         false, layout, group_size);
     }
 };
 
@@ -86,7 +87,9 @@ struct DecoderWeights {
           norm(parameter(g, legacy ? "norm_scale" : "final_norm_scale", {hidden_width()})),
           llama(options),
           head(parameter(g, "lm_head", {hidden_width(), embedding.shape()[0]}), false,
-               options ? options->layout : WeightLayout::RowMajor) {
+               options && options->layout == WeightLayout::Int8Panel64 && options->int8.fp32_head
+                   ? WeightLayout::Panel64 : (options ? options->layout : WeightLayout::RowMajor),
+               options ? options->int8.group_size : PackedMatMulRhs::quant_group) {
         if (config.layers <= 0 || config.heads <= 0 || hidden_width() % config.heads != 0)
             throw std::invalid_argument("invalid decoder layer count or attention heads");
         const auto kv_heads = config.kv_heads.value_or(config.heads);
@@ -110,7 +113,8 @@ struct DecoderWeights {
         for (std::int64_t i = 0; i < config.layers; ++i) {
             const auto prefix = legacy ? "" : "layers." + std::to_string(i) + ".";
             layers.emplace_back(g, prefix, hidden_width(), kv_width, f, llama.has_value(),
-                                llama ? llama->layout : WeightLayout::RowMajor);
+                                llama ? llama->layout : WeightLayout::RowMajor,
+                                llama ? llama->int8.group_size : PackedMatMulRhs::quant_group);
             f = static_cast<std::int64_t>(layers.back().up.columns());
         }
     }

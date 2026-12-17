@@ -18,11 +18,18 @@ struct DecoderConfig {
     std::optional<std::int64_t> kv_heads = std::nullopt;
 };
 
+// Used only for Int8Panel64. The embedding stays FP32 in both modes.
+struct Int8Options {
+    std::size_t group_size = PackedMatMulRhs::quant_group;
+    bool fp32_head = false;
+};
+
 struct LlamaOptions {
     std::int64_t capacity = 0;
     float rms_epsilon = 1e-5f;
     float rope_theta = 10000.f;
     WeightLayout layout = WeightLayout::RowMajor;
+    Int8Options int8{};
 };
 
 // Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.

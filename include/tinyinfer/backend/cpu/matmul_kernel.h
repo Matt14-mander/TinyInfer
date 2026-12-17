@@ -23,14 +23,16 @@ enum class WeightLayout { RowMajor, Panel64, Int8Panel64 };
 class PackedMatMulRhs {
 public:
     explicit PackedMatMulRhs(const Tensor& rhs);
-    PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout = WeightLayout::RowMajor);
+    static constexpr std::size_t quant_group = 128;  // P10 default
+    PackedMatMulRhs(const Tensor& rhs, bool transpose, WeightLayout layout = WeightLayout::RowMajor,
+                    std::size_t group_size = quant_group);
 
     std::size_t inner() const noexcept { return inner_; }
     std::size_t columns() const noexcept { return columns_; }
     WeightLayout layout() const noexcept { return layout_; }
-    static constexpr std::size_t quant_group = 128;
+    std::size_t group_size() const noexcept { return group_size_; }
     const std::int8_t* int8_data() const noexcept { return quantized_.data(); }
-    // [ceil(K/quant_group), N], one symmetric scale per output column.
+    // [ceil(K/group_size()), N], one symmetric scale per output column.
     const float* scales() const noexcept { return scales_.data(); }
     // FP32 accessors are unavailable for quantized weights.
     std::size_t row_stride() const noexcept {
@@ -54,6 +56,7 @@ private:
     WeightLayout layout_{WeightLayout::RowMajor};
     std::vector<float> data_;
     std::vector<std::int8_t> quantized_;
+    std::size_t group_size_{0};
     std::vector<float> scales_;
 };
 

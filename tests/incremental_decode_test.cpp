@@ -305,6 +305,30 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
         panel_options.layout = cpu::WeightLayout::Panel64;
         auto panels = cpu::DecoderPlan::llama(graph, config, panel_options);
         require(panels.packed_weight_bytes() == plan.packed_weight_bytes(), "plan packing bytes");
+        if (h == 64) {
+            auto quant = panel_options;
+            quant.layout = cpu::WeightLayout::Int8Panel64;
+            for (std::size_t group : {32, 64, 128}) {
+                for (bool fp_head : {false, true}) {
+                    quant.int8 = {group, fp_head};
+                    auto mixed = cpu::DecoderPlan::llama(graph, config, quant);
+                    auto bytes = [group](std::size_t k, std::size_t n) {
+                        return n * (k + ((k + group - 1) / group) * sizeof(float));
+                    };
+                    const auto layer = 2*bytes(h, h) + 2*bytes(h, kv_width)
+                                     + 2*bytes(h, f) + bytes(f, h);
+                    const auto head = fp_head ? h*v*sizeof(float) : bytes(h, v);
+                    require(mixed.packed_weight_bytes() == config.layers * layer + head,
+                            "group or head setting lost in decoder plan");
+                    auto ctx = mixed.create_context();
+                    auto first = ctx.prefill(ids);
+                    ctx.reset();
+                    auto replay = ctx.prefill(ids);
+                    require(!std::memcmp(first.data(), replay.data(), first.size_bytes()),
+                            "mixed precision prefill changed after reset");
+                }
+            }
+        }
         auto row_ctx = plan.create_context();
         auto panel_ctx = panels.create_context();
         for (int t = 0; t < c; ++t) {
@@ -647,7 +671,7 @@ void panel_weights() {
     require(y.at(127) == 0, "empty panel projection");
 }
 
-void int8_weights() {
+void int8_weights(int group) {
     using cpu::PackedMatMulRhs;
     constexpr auto layout = cpu::WeightLayout::Int8Panel64;
     cpu::ThreadPool pool(5, cpu::ThreadPolicy::Hybrid);
@@ -658,6 +682,9 @@ void int8_weights() {
     special.at(3) = -0.5f;
     special.at(4) = 0.f;
     PackedMatMulRhs rounded(special, false, layout);
+    require(rounded.group_size() == 128, "P10 default group changed");
+    for (int bad : {0, 1, 31, 48, 256})
+        rejects<std::invalid_argument>([&] { PackedMatMulRhs invalid(special, false, layout, bad); });
     const auto* q = rounded.int8_data();
     require(q[0] == 127 && q[1] == -127 && q[2] == 1 && q[3] == -1 && q[4] == 0,
             "INT8 rounding or signed range");
@@ -673,18 +700,20 @@ void int8_weights() {
                 storage.data<float>()[c*2*k + 2*r] = c == 0 ? 0.f :
                     ((r*29 + c*17) % 71 - 35) * (1 + r/128) / 73.f;
         auto w = storage.slice(1, 0, 2*k, 2);
-        PackedMatMulRhs packed(w, true, layout);
-        require(packed.size_bytes() == n * (k + 3*sizeof(float)) && !packed.data() &&
+        PackedMatMulRhs packed(w, true, layout, group);
+        require(packed.group_size() == static_cast<std::size_t>(group), "INT8 group not retained");
+        const auto groups = (k + group - 1) / group;
+        require(packed.size_bytes() == n * (k + groups*sizeof(float)) && !packed.data() &&
                 !packed.column_data(0), "INT8 retained FP32 payload or padding");
         // Build an independent dense oracle from the original, transposed source.
         for (int c = 0; c < n; ++c) {
-            for (int start = 0; start < k; start += 128) {
-                const int end = std::min(start + 128, k);
+            for (int start = 0; start < k; start += group) {
+                const int end = std::min(start + group, k);
                 float peak = 0;
                 for (int i = start; i < end; ++i)
                     peak = std::max(peak, std::abs(storage.data<float>()[c*2*k + 2*i]));
                 const float scale = peak ? peak / 127.f : 1.f;
-                require(packed.scales()[start/128*n+c] == scale, "INT8 group scale");
+                require(packed.scales()[start/group*n+c] == scale, "INT8 group scale");
                 for (int i = start; i < end; ++i)
                     dequant.data<float>()[i*n+c] = std::round(storage.data<float>()[c*2*k + 2*i] / scale) * scale;
             }
@@ -717,7 +746,7 @@ void int8_weights() {
 }
 
 int main() {
-    int8_weights();
+    for (int group : {32, 64, 128}) int8_weights(group);
     panel_weights();
     thread_pool_contract(cpu::ThreadPolicy::Fixed);
     thread_pool_contract(cpu::ThreadPolicy::Adaptive);
