@@ -384,6 +384,57 @@ void segmented_roundtrip(bool tied) {
         auto baseline = ref.plan.create_context();
         const auto first = baseline.prefill({0, 32, 67});
         const auto next = baseline.decode(127);
+        if (group == 64) {
+            auto pool = std::make_shared<ThreadPool>(3);
+            auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+            auto ctx = ref.plan.create_context();
+            rejects<std::invalid_argument>([&] { ctx.set_projection_scheduler(scheduler); });
+            ctx.set_thread_pool(pool);
+            ctx.enable_joint_decode();
+            ctx.set_decode_teams({2});
+            ctx.set_projection_scheduler(scheduler);
+            if (ctx.decode_teams()[0] != 2) throw std::runtime_error("manual override lost");
+            ctx.set_decode_teams({});
+            const auto cached = ctx.decode_teams();
+            if (cached == DecodeTeams{}) throw std::runtime_error("absent automatic teams");
+            pool->begin_dispatch_profile();
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                ctx.reset();
+                ctx.set_projection_scheduler(scheduler);
+                ctx.set_thread_pool(pool);
+                ctx.enable_joint_decode(repeat == 0);
+                const auto pre = ctx.prefill({0, 32, 67});
+                const auto dec = ctx.decode(127);
+                if (std::memcmp(pre.data(), first.data(), pre.size_bytes()) ||
+                    std::memcmp(dec.data(), next.data(), dec.size_bytes()))
+                    throw std::runtime_error("automatic logits mismatch");
+            }
+            ctx.enable_joint_decode();
+            if (ctx.decode_teams() != cached) throw std::runtime_error("cache lost after reset");
+            // This fixture's matrices are below both the Prefill dispatch
+            // threshold and the smallest automatic team. Any submission
+            // would mean calibration ran again or a stale override survived.
+            if (pool->end_dispatch_profile().submissions)
+                throw std::runtime_error("cached tiny projection dispatched");
+            ctx.reset();
+            ctx.set_decode_teams({2});
+            pool->begin_dispatch_profile();
+            ctx.prefill({0, 32, 67});
+            if (pool->end_dispatch_profile().submissions)
+                throw std::runtime_error("decode override changed prefill");
+            pool->begin_dispatch_profile();
+            ctx.decode(127);
+            if (pool->end_dispatch_profile().submissions != 2)
+                throw std::runtime_error("manual joint dispatch ignored");
+            ctx.set_decode_teams({});
+            ctx.set_projection_scheduler(nullptr);
+            if (ctx.decode_teams() != DecodeTeams{}) throw std::runtime_error("legacy not restored");
+            ctx.set_projection_scheduler(scheduler);
+            ctx.set_decode_teams({0,0,0,2});
+            ctx.set_thread_pool(std::make_shared<ThreadPool>(3));
+            if (ctx.decode_teams() != DecodeTeams{0,0,0,2})
+                throw std::runtime_error("stale decisions or manual override lost");
+        }
         for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch,
                             WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             auto model = map_segmented_mpfx(file, 4, policy);

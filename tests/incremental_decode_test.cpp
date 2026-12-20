@@ -650,6 +650,42 @@ void spin_transitions(cpu::SpinPolicy policy) {
             "dispatch profile not cleared");
 }
 
+void projection_scheduler() {
+    using Scheduler = cpu::ProjectionScheduler;
+    rejects<std::invalid_argument>([] { Scheduler bad(nullptr); });
+    Scheduler one(std::make_shared<cpu::ThreadPool>(1));
+    require(one.calibration().samples.empty() && one.team(128*1024*1024, 128) == 1,
+            "single-thread calibration");
+    const Scheduler::Calibration low{0.1, {{2, 1000}, {4, 3000}, {8, 5000}}};
+    const Scheduler::Calibration high{0.1, {{2, 50000}, {4, 60000}, {8, 70000}}};
+    require(Scheduler::select(low, 0, 16) == 1 &&
+            Scheduler::select(low, 200*1024, 16) == 1 &&
+            Scheduler::select(low, 400*1024, 16) == 2 &&
+            Scheduler::select(high, 400*1024, 16) == 1 &&
+            Scheduler::select(high, 16*1024*1024, 16) == 8 &&
+            Scheduler::select(low, 16*1024*1024, 3) == 2, "size, dispatch or tile cap");
+    Scheduler odd(std::make_shared<cpu::ThreadPool>(3));
+    require(odd.calibration().samples.size() == 2 &&
+            odd.calibration().samples.back().team == 3 && odd.calibration().ns_per_byte > 0,
+            "non-power-of-two pool");
+    Scheduler::Decisions decisions{{2,1,1,1,2,2,3,8}, {4,4,4,1,4,4,3,8}};
+    const cpu::DecodeTeams sizes{300000, 60000, 60000, 200000, 500000, 500000, 500000, 30000000};
+    const cpu::DecodeTeams tiles{9,3,3,9,24,24,9,768};
+    auto burst = decisions;
+    burst.joint.back() = 16;
+    burst.prefer_common_team({0.06, {{8, 20000, 60000, 40000}}}, sizes, tiles);
+    require(burst.joint[0] == 4, "expensive common team");
+    burst.prefer_common_team({0.06, {{8, 20000, 1000, 39000}}}, sizes, tiles);
+    require(burst.joint == cpu::DecodeTeams{8,8,8,8,8,8,8,16} && burst.separate == decisions.separate,
+            "fast common team");
+    const cpu::DecodeTeams manual{1,0,0,0,0,2,0,7};
+    require(decisions.resolve({}, true) == decisions.joint &&
+            decisions.resolve({}, false) == decisions.separate &&
+            decisions.resolve(manual, true) == cpu::DecodeTeams{1,1,1,1,1,2,3,7} &&
+            decisions.resolve(manual, false) == cpu::DecodeTeams{1,1,1,1,2,2,3,7},
+            "manual and joint resolution");
+}
+
 void adaptive_teams() {
     cpu::ThreadPool pool(16, cpu::ThreadPolicy::Adaptive), fixed(5);
     constexpr std::size_t q = 576 * 576 * sizeof(float);
@@ -1190,6 +1226,7 @@ int main() {
     spin_transitions(cpu::SpinPolicy::Fixed);
     spin_transitions(cpu::SpinPolicy::Adaptive);
     hybrid_teams();
+    projection_scheduler();
     adaptive_teams();
     parallel_projections();
     short_prefill_shapes();

@@ -3,6 +3,7 @@
 #include "tinyinfer/model/model.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/thread_pool.h"
+#include "tinyinfer/backend/cpu/projection_scheduler.h"
 
 #include <array>
 #include <optional>
@@ -26,7 +27,6 @@ struct Int8Options {
     bool fp32_head = false;
 };
 
-enum class Projection : std::size_t { Query, Key, Value, Output, Up, Gate, Down, Head, Count };
 using LayerPrecision = std::array<bool, static_cast<std::size_t>(Projection::Head)>;
 
 // Int4K4 only. Overrides retain the same group size and A8 workspace.
@@ -89,8 +89,6 @@ private:
     std::shared_ptr<DecoderWeights> weights_;
 };
 
-using DecodeTeams = std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>;
-
 // Per-call CPU wall time in nanoseconds. softmax_ns is included in attention_ns.
 // Pass an output pointer to enable measurement. Published only on success.
 struct DecodeProfile {
@@ -112,11 +110,16 @@ struct DecodeProfile {
 class DecodeContext {
 public:
     // Set between calls. A null pool preserves single-thread execution.
-    void set_thread_pool(std::shared_ptr<ThreadPool> pool) { pool_ = std::move(pool); }
-    // W8A8 or W4A8 decode only. Zero entries keep the original scheduling heuristic.
-    void set_decode_teams(DecodeTeams teams) noexcept { decode_teams_ = teams; }
+    void set_thread_pool(std::shared_ptr<ThreadPool> pool) noexcept;
+    // Opt in after setting the matching pool. Passing null or replacing the
+    // pool clears the automatic decisions. Reset keeps them.
+    void set_projection_scheduler(std::shared_ptr<const ProjectionScheduler> scheduler);
+    // Nonzero entries take precedence. In a joint group any manual entry
+    // overrides the automatic group. All zeros restore automatic or legacy.
+    void set_decode_teams(DecodeTeams teams) noexcept;
+    const DecodeTeams& decode_teams() const noexcept { return decode_teams_; }
     // W8A8 or W4A8 decode with a pool. Each group shares its largest effective team.
-    void enable_joint_decode(bool enabled = true) noexcept { joint_decode_ = enabled; }
+    void enable_joint_decode(bool enabled = true) noexcept;
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
@@ -154,7 +157,10 @@ private:
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
     std::optional<W8A8Workspace> w8a8_;
-    DecodeTeams decode_teams_{};
+    void resolve_teams() noexcept;
+    std::shared_ptr<const ProjectionScheduler> scheduler_;
+    ProjectionScheduler::Decisions decisions_{};
+    DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
     void project_w8a8(Projection projection, const PackedMatMulRhs& weights, Tensor& output,
                       DecodeProfile* profile);

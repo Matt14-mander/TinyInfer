@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.7.2 calibrated projection scheduler](int4-scheduler/README.md) compares
+  cached Decode teams with the original and frozen P10.7.1 configurations,
+  including startup calibration costs on Windows and Linux.
 - [P10.7.1 INT4 projection thread scaling](int4-scaling/README.md) compares
   projection costs, worker entry latency and effective bandwidth against
   held-out Decode performance on Linux and Windows.

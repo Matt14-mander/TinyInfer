@@ -103,6 +103,7 @@ static WeightLayout head_layout(const std::optional<LlamaOptions>& options) {
 }
 
 struct DecoderWeights {
+    std::array<std::size_t, static_cast<std::size_t>(Projection::Count)> projection_bytes() const noexcept;
     std::shared_ptr<const CheckedBlocks> segments;
     Tensor embedding, norm;
     std::optional<Tensor> position;
@@ -280,12 +281,17 @@ std::size_t DecoderPlan::packed_weight_bytes() const noexcept {
 
 std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>
 DecoderPlan::projection_bytes() const noexcept {
+    return weights_->projection_bytes();
+}
+
+std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>
+DecoderWeights::projection_bytes() const noexcept {
     std::array<std::size_t, static_cast<std::size_t>(Projection::Count)> bytes{};
     auto add = [&](Projection kind, const PackedMatMulRhs& matrix) {
         bytes[static_cast<std::size_t>(kind)] += matrix.size_bytes();
     };
-    add(Projection::Head, weights_->head);
-    for (const auto& layer : weights_->layers) {
+    add(Projection::Head, head);
+    for (const auto& layer : layers) {
         add(Projection::Query, layer.query);
         add(Projection::Key, layer.key);
         add(Projection::Value, layer.value);
@@ -321,6 +327,49 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
                           Tensor(kv_shape, DataType::Float32, allocator)});
     }
     if (weights_->layers.front().query.preinterleaved()) enable_w8a8();
+}
+
+void DecodeContext::set_thread_pool(std::shared_ptr<ThreadPool> pool) noexcept {
+    if (pool == pool_) return;
+    pool_ = std::move(pool);
+    scheduler_.reset();
+    resolve_teams();
+}
+
+void DecodeContext::set_projection_scheduler(std::shared_ptr<const ProjectionScheduler> scheduler) {
+    if (scheduler == scheduler_) return;
+    if (scheduler && scheduler->pool() != pool_)
+        throw std::invalid_argument("scheduler calibrated for a different pool");
+    scheduler_ = std::move(scheduler);
+    if (scheduler_) {
+        // The immutable plan fixes K, N, layout and scales. Cache the mean
+        // per-layer cost of mixed weights, not the entire stack's size.
+        const auto& layer = weights_->layers.front();
+        const PackedMatMulRhs* matrices[] = {&layer.query, &layer.key, &layer.value,
+            &layer.output, &layer.up, layer.gate ? &*layer.gate : nullptr, &layer.down, &weights_->head};
+        auto bytes = weights_->projection_bytes();
+        DecodeTeams tiles{};
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            if (i != static_cast<std::size_t>(Projection::Head)) bytes[i] /= weights_->layers.size();
+            if (matrices[i]) tiles[i] = (matrices[i]->columns()+63)/64;
+        }
+        decisions_ = scheduler_->plan(bytes, tiles);
+    }
+    resolve_teams();
+}
+
+void DecodeContext::set_decode_teams(DecodeTeams teams) noexcept {
+    manual_ = teams;
+    resolve_teams();
+}
+
+void DecodeContext::enable_joint_decode(bool enabled) noexcept {
+    joint_decode_ = enabled;
+    resolve_teams();
+}
+
+void DecodeContext::resolve_teams() noexcept {
+    decode_teams_ = scheduler_ ? decisions_.resolve(manual_, joint_decode_) : manual_;
 }
 
 void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {

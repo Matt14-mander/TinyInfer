@@ -108,13 +108,39 @@ void scan(const MpfxDecoder& model, DecodeContext& ctx, ThreadPool& pool, const 
     }
 }
 
-void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candidate) {
-    const Groups variants[] = {baseline, serial, candidate};
-    const char* labels[] = {"baseline", "serial", "selected"};
+void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candidate, bool automatic) {
+    const Groups variants[] = {baseline, automatic ? Groups{} : serial, candidate};
+    const char* labels[] = {"baseline", automatic ? "auto" : "serial", "selected"};
     int order[] = {0,1,2};
     int trial = 0;
     std::cout << "trial,slot,mode,step,ns,identical_logits\n";
     do {
+        if (automatic) {
+            // Each trial starts with a fresh pool. All variants share the pool
+            // and model, but only the zero-override variant uses the cache.
+            auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                                     40, SpinPolicy::Adaptive);
+            ctx.reset();
+            ctx.set_thread_pool(pool);
+            ctx.enable_joint_decode();
+            ctx.set_decode_teams({});
+            const auto start = Clock::now();
+            auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+            const auto calibrated = Clock::now();
+            ctx.set_projection_scheduler(scheduler);
+            const auto planned = Clock::now();
+            const auto& c = scheduler->calibration();
+            const auto& teams = ctx.decode_teams();
+            std::cout << "calibration," << trial << ','
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(calibrated-start).count() << ','
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(planned-calibrated).count() << ','
+                      << c.ns_per_byte;
+            for (const auto& cost : c.samples) std::cout << ',' << cost.dispatch_ns;
+            for (const auto& cost : c.samples)
+                std::cout << ',' << cost.short_gap_ns << ',' << cost.long_gap_ns;
+            for (int index : {0, 3, 4, 6, 7}) std::cout << ',' << teams[index];
+            std::cout << '\n';
+        }
         const auto& ids = texts.at(trial+1);
         const auto ref = reference(ctx, ids, 64);
         for (int slot = 0; slot < 3; ++slot) {
@@ -140,8 +166,9 @@ void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candid
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3 && argc != 8)
-        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head]");
+    const bool automatic = argc == 9 && std::string(argv[8]) == "--auto";
+    if (argc != 3 && argc != 8 && !automatic)
+        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head [--auto]]");
     std::ifstream file(argv[2]);
     std::vector<Tokens> texts;
     for (std::string line; std::getline(file, line);) {
@@ -156,9 +183,12 @@ int main(int argc, char** argv) try {
     if (texts.size() < 7) throw std::runtime_error("need seven samples");
     auto model = map_segmented_mpfx(argv[1], 96, WeightLoading::AsyncFixed);
     auto ctx = model.plan.create_context();
-    auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
-                                             40, SpinPolicy::Adaptive);
-    ctx.set_thread_pool(pool);
+    std::shared_ptr<ThreadPool> pool;
+    if (!automatic) {
+        pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                            40, SpinPolicy::Adaptive);
+        ctx.set_thread_pool(pool);
+    }
     if (argc == 3) scan(model, ctx, *pool, texts.front());
     else {
         Groups candidate{};
@@ -167,7 +197,7 @@ int main(int argc, char** argv) try {
             if (!(input >> candidate[i]) || !input.eof() || !candidate[i] || candidate[i] > 16)
                 throw std::invalid_argument("expected thread count 1..16");
         }
-        compare(ctx, texts, candidate);
+        compare(ctx, texts, candidate, automatic);
     }
     return 0;
 } catch (const std::exception& e) {
