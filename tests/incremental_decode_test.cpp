@@ -469,6 +469,34 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
     check_row(first, full, 0);
     require(alloc->calls == initial_calls + c + 1, "unexpected per-token allocations");
     require(alloc->live == scratch + kv + v * sizeof(float), "unexpected retained storage");
+    // A failed multi-chunk continuation can leave physical rows past
+    // length(), but must never expose them to a shorter, different retry.
+    ctx.reset();
+    using cpu::AppendMode;
+    rejects<std::logic_error>([&]{ ctx.append({1}, AppendMode::Decode); });
+    rejects<std::invalid_argument>([&]{ ctx.append({}); });
+    check_row(ctx.append({ids[0]}), full, 0);
+    const auto before = ctx.projected_rows();
+    profile.chunks = 77;
+    rejects<std::invalid_argument>([&]{ ctx.append({1,2}, AppendMode::Decode); });
+    rejects<std::invalid_argument>([&]{ ctx.append({2,3,-1}, &profile); });
+    rejects<std::length_error>([&]{ ctx.append(ids, &profile); });
+    require(ctx.length() == 1 && ctx.projected_rows() == before && profile.chunks == 77,
+            "append validation touched committed state");
+    alloc->armed = true;
+    rejects<std::bad_alloc>([&]{ ctx.append({2,4,5}, &profile); });
+    require(ctx.length() == 1 && ctx.projected_rows() == before + 3*config.layers &&
+            profile.chunks == 77, "failed continuation committed a chunk or profile");
+    check_row(ctx.append({ids[1],ids[2]}, &profile), full, 2);
+    require(profile.chunks == 1 && ctx.length() == 3, "append retry did not commit");
+    check_row(ctx.append({ids[3]}, AppendMode::Prefill), full, 3);
+    check_row(ctx.append({ids[4]}, AppendMode::Decode), full, 4);
+    rejects<std::length_error>([&]{ ctx.append({0}); });
+    ctx.reset();
+    ctx.append({ids[0],ids[1]});
+    check_row(ctx.append({ids[2],ids[3],ids[4]}, &profile), full, 4);
+    require(profile.chunks == 2 && ctx.length() == 5, "lost incremental tail chunk");
+    check_row(first, full, 0);
     if (config.heads > 1) {
         const auto wrong_width = kv_heads == 1 ? config.heads : 1;
         rejects<std::invalid_argument>([&]{

@@ -406,14 +406,23 @@ void DecodeContext::enable_w8a8(bool enabled, W8A8Kernel kernel) {
                           weights_->llama->int8.group_size, input_.allocator(), kernel);
 }
 
+Tensor DecodeContext::append(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {
+    const auto mode = length_ && tokens.size() == 1 ? AppendMode::Decode : AppendMode::Prefill;
+    return append(tokens, mode, profile);
+}
+
+Tensor DecodeContext::append(const std::vector<std::int32_t>& tokens, AppendMode mode,
+                             DecodeProfile* profile) {
+    return append_impl(tokens.data(), tokens.size(), mode, profile);
+}
+
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {
     if (length_) throw std::logic_error("prefill requires an empty context");
-    return append(tokens.data(), tokens.size(), profile);
+    return append(tokens, AppendMode::Prefill, profile);
 }
 
 Tensor DecodeContext::decode(std::int32_t token, DecodeProfile* profile) {
-    if (!length_) throw std::logic_error("decode requires a committed prefix");
-    return append(&token, 1, profile);
+    return append_impl(&token, 1, AppendMode::Decode, profile);
 }
 
 void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixed,
@@ -443,10 +452,9 @@ void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixe
 }
 
 void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& weights,
-                                  Tensor& output, DecodeProfile* profile) {
+                                  Tensor& output, AppendMode mode, DecodeProfile* profile) {
     const auto index = static_cast<std::size_t>(projection);
-    // Only decode has a committed prefix, even for the last short chunk of a prefill.
-    const auto team = length_ ? decode_teams_[index] : 0;
+    const auto team = mode == AppendMode::Decode ? decode_teams_[index] : 0;
     using Clock = std::chrono::steady_clock;
     const auto start = profile ? Clock::now() : Clock::time_point{};
     w8a8_->project(weights, output, pool_.get(), team);
@@ -456,7 +464,7 @@ void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& w
 }
 
 void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
-                                  DecodeProfile* profile) {
+                                  AppendMode mode, DecodeProfile* profile) {
     StageTimer timer(profile);
     if (profile) {
         ++profile->chunks;
@@ -486,13 +494,13 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         if (profile) ++profile->activation_quantizations;
     };
     auto project = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (w8a8_) project_w8a8(kind, weights, out, profile);
+        if (w8a8_) project_w8a8(kind, weights, out, mode, profile);
         else if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
-    const bool joint = joint_decode_ && length_ && w8a8_ && pool_ && pool_->size() > 1;
+    const bool joint = joint_decode_ && mode == AppendMode::Decode && w8a8_ && pool_ && pool_->size() > 1;
     auto team = [&](Projection kind) { return decode_teams_[static_cast<std::size_t>(kind)]; };
     auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
         if (!w8a8_ && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
@@ -572,7 +580,14 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     }
 }
 
-Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, DecodeProfile* profile) {
+Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
+                                  DecodeProfile* profile) {
+    if (mode == AppendMode::Decode) {
+        if (count != 1) throw std::invalid_argument("decode requires one token");
+        if (!length_) throw std::logic_error("decode requires a committed prefix");
+    } else if (mode != AppendMode::Prefill) {
+        throw std::invalid_argument("invalid decoder append mode");
+    }
     if (!count) throw std::invalid_argument("empty decoder input");
     if (count > static_cast<std::size_t>(weights_->capacity) - length_)
         throw std::length_error("decoder context capacity exceeded");
@@ -584,11 +599,13 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     DecodeProfile measured;
     auto* active = profile ? &measured : nullptr;
     const auto limit = static_cast<std::size_t>(input_.shape()[0]);
+    // Only write beyond the committed prefix. On failure the next append
+    // overwrites staged rows before causal attention can observe them.
     std::size_t rows = 0;
     for (std::size_t start = 0; start < count; start += rows) {
         rows = std::min(limit, count - start);
         forward_chunk(tokens + start, static_cast<std::int64_t>(length_ + start),
-                      static_cast<std::int64_t>(rows), active);
+                      static_cast<std::int64_t>(rows), mode, active);
     }
     StageTimer timer(active);
     auto last = normalized_.narrow(0, 0, 1);
@@ -603,7 +620,7 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
         w8a8_->quantize(last);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (active) ++active->activation_quantizations;
-        project_w8a8(Projection::Head, weights_->head, row, active);
+        project_w8a8(Projection::Head, weights_->head, row, mode, active);
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);

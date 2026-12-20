@@ -110,6 +110,8 @@ struct DecodeProfile {
     std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};
 };
 
+enum class AppendMode { Prefill, Decode };
+
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
 class DecodeContext {
 public:
@@ -138,6 +140,13 @@ public:
     std::size_t w8a8_workspace_bytes() const { return w8a8_ ? w8a8_->size_bytes() : 0; }
     DecodeContext(const DecodeContext&) = delete;
     DecodeContext& operator=(const DecodeContext&) = delete;
+    // One transaction across all internal chunks. Return only the final logits.
+    // Auto: a single token after a committed prefix is Decode, otherwise Prefill.
+    // Explicit Prefill also accepts one-token continuations. Decode requires
+    // a prefix and exactly one token. Failure preserves committed KV and profile.
+    Tensor append(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
+    Tensor append(const std::vector<std::int32_t>& tokens, AppendMode mode, DecodeProfile* profile = nullptr);
+    // Legacy prefill remains initial-only.
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
     Tensor decode(std::int32_t token, DecodeProfile* profile = nullptr);
     void reset() noexcept { length_ = 0; }
@@ -148,9 +157,10 @@ private:
     friend class DecoderPlan;
     DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator,
                   std::int64_t chunk_size);
-    Tensor append(const std::int32_t* tokens, std::size_t count, DecodeProfile* profile);
-    void forward_chunk(const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
+    Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
                        DecodeProfile* profile);
+    void forward_chunk(const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
+                       AppendMode mode, DecodeProfile* profile);
     std::shared_ptr<const DecoderWeights> weights_;
     // Each layer stores two [capacity, kv_heads * head_width] projections.
     struct Cache { Tensor keys, values; };
@@ -167,7 +177,7 @@ private:
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
     void project_w8a8(Projection projection, const PackedMatMulRhs& weights, Tensor& output,
-                      DecodeProfile* profile);
+                      AppendMode mode, DecodeProfile* profile);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;

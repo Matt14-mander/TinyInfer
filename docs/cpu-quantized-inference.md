@@ -54,6 +54,27 @@ prefill 只返回最后位置的词表 logits。每次从 logits 选一个 ID，
 上下文创建时分配完整的连续 FP32 KV，`model.plan.dense_kv_bytes()` 仅统计 K/V。
 reset 清除已提交长度并复用内存。每条活跃序列独占一个上下文，计划和线程池可以共享。
 
+## 多 Token 追加
+
+使用统一的 append 接口可以在已有历史上继续 Prefill。例子中的 ctx 从空上下文开始。
+
+```cpp
+using namespace tinyinfer::cpu;
+DecodeProfile profile;
+auto first_chunk = ctx.append({100, 200});
+auto suffix = ctx.append({300, 400, 500}, &profile);
+auto last_prompt = ctx.append({600}, AppendMode::Prefill);
+auto next_step = ctx.append({700});
+```
+
+自动模式在已有历史且只追加一个 Token 时选择 Decode，其余非空输入选择 Prefill。
+调度器已知阶段时可显式传 AppendMode::Prefill 或 AppendMode::Decode，
+后者要求已有历史且仅一个 Token。原 prefill 仍只允许空上下文，decode 仍要求已有历史。
+每次返回最后位置的独立 logits。一次调用可跨多个内部块，失败后该调用整体不提交，
+已有历史和调用方传入的 profile 不变。[回滚语义与逐位置验证](benchmarks/cpu-append/README.md)。
+
+## 离线映射
+
 以下命令生成可直接映射的混合权重，输出必须是新文件。Windows 可在可执行文件名后补 .exe。
 
 ```sh

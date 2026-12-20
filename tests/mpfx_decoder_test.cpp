@@ -418,6 +418,24 @@ void segmented_roundtrip(bool tied) {
             // would mean calibration ran again or a stale override survived.
             if (pool->end_dispatch_profile().submissions)
                 throw std::runtime_error("cached tiny projection dispatched");
+            auto continued = ref.plan.create_context(tinyinfer::default_allocator(), 1);
+            continued.set_thread_pool(pool);
+            continued.enable_joint_decode();
+            continued.set_decode_teams({2});
+            DecodeProfile profile;
+            continued.append({0});
+            const auto tail = continued.append({32,67}, &profile);
+            if (profile.chunks != 2 || profile.joint_groups ||
+                std::memcmp(tail.data(),first.data(),first.size_bytes()))
+                throw std::runtime_error("incremental prefill entered joint decode");
+            const auto automatic = continued.append({127}, &profile);
+            if (profile.joint_groups != 4 || std::memcmp(automatic.data(),next.data(),next.size_bytes()))
+                throw std::runtime_error("automatic decode did not reuse incremental KV");
+            continued.reset();
+            continued.prefill({0,32,67});
+            const auto explicit_tail = continued.append({127}, AppendMode::Prefill, &profile);
+            if (profile.joint_groups || std::memcmp(explicit_tail.data(),next.data(),next.size_bytes()))
+                throw std::runtime_error("explicit single-row prefill used decode teams");
             ctx.reset();
             ctx.set_decode_teams({2});
             pool->begin_dispatch_profile();
@@ -506,12 +524,22 @@ void segmented_roundtrip(bool tied) {
         for (auto policy : {WeightLoading::OnDemand, WeightLoading::Prefetch,
                             WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             // The context alone retains both the mapping and the validation state.
-            auto ctx = map_segmented_mpfx(file, 4, policy).plan.create_context();
+            auto ctx = map_segmented_mpfx(file, 4, policy).plan.create_context(tinyinfer::default_allocator(), 1);
             if (offset < head) {
                 ctx.prefill({1, 2});
                 rejects<std::runtime_error>([&] { ctx.decode(127); });
                 if (ctx.length() != 2) throw std::runtime_error("failed decode committed");
-                ctx.decode(31);
+                const auto staged = ctx.projected_rows();
+                DecodeProfile profile;
+                profile.chunks = 99;
+                rejects<std::runtime_error>([&] { ctx.append({32,127}, &profile); });
+                if (ctx.length() != 2 || ctx.projected_rows() != staged+2 || profile.chunks != 99)
+                    throw std::runtime_error("corrupt second chunk published earlier work");
+                auto clean = map_segmented_mpfx(file, 4, WeightLoading::OnDemand).plan.create_context();
+                const auto expected = clean.prefill({1,2,31,40});
+                const auto retry = ctx.append({31,40});
+                if (std::memcmp(expected.data(), retry.data(), expected.size_bytes()))
+                    throw std::runtime_error("retry observed uncommitted KV");
             } else {
                 for (int attempt = 0; attempt < 2; ++attempt)
                     rejects<std::runtime_error>([&] { ctx.prefill({1}); });

@@ -8,6 +8,21 @@ from pathlib import Path
 import cpu_acceptance as c
 
 
+class AppendTests(unittest.TestCase):
+    def test_all_append_positions(self):
+        rows = c.q.read(c.SOURCE.parent/"cpu-append"/"positions.csv")
+        expected = [(mode, text, i) for mode in c.MODES for text in ("english", "chinese", "python")
+                    for i in range(1, 97)]
+        actual = [(r["mode"], r["text"], int(r["position"])) for r in rows]
+        self.assertCountEqual(actual, expected)
+        for r in rows:
+            end = int(r["position"])
+            start = max(0, end-4)
+            self.assertEqual(int(r["start"]), start)
+            self.assertEqual(int(r["chunks"]), (end-start+2)//3)
+            self.assertEqual((r["vocab"], r["identical"]), ("49152", "1"))
+
+
 class AcceptanceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

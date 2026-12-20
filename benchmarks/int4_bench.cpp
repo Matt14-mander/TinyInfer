@@ -316,6 +316,52 @@ void acceptance_timing(const char* path, const char* input, const char* plan,
     }
 }
 
+// Offset four-token windows so every position is observed as an append
+// endpoint. A three-row workspace forces a one-row tail in each full window.
+void verify_append(const char* path, const char* input, const char* plan) {
+    auto pool = std::make_shared<ThreadPool>(4);
+    const auto texts = samples(input);
+    constexpr int length = prompt + steps;
+    std::cout << "mode,text,position,start,chunks,vocab,identical\n";
+    for (auto mode : modes) {
+        auto model = acceptance_model(path,mode,plan);
+        auto ref = model.plan.create_context();
+        auto ctx = model.plan.create_context(default_allocator(),3);
+        configure(ref,pool,mode);
+        configure(ctx,pool,mode);
+        for (const auto& [name,ids] : texts) {
+            ref.reset();
+            std::vector<Tensor> expected;
+            expected.push_back(ref.prefill({ids.front()}));
+            for (int i = 1; i < length; ++i) expected.push_back(ref.decode(ids[i]));
+            for (int offset = 1; offset <= 4; ++offset) {
+                ctx.reset();
+                int start = 0;
+                for (int end = offset; end <= length; end += 4) {
+                    DecodeProfile profile;
+                    auto actual = ctx.append(Tokens(ids.begin()+start,ids.begin()+end), &profile);
+                    const auto& target = expected[end-1];
+                    if (ctx.length() != static_cast<std::size_t>(end) ||
+                        profile.chunks != static_cast<std::size_t>((end-start+2)/3) ||
+                        profile.joint_groups || actual.shape() != target.shape() ||
+                        std::memcmp(actual.data(),target.data(),target.size_bytes()))
+                        throw std::runtime_error(std::string(mode)+" append mismatch: "+name+" at "+std::to_string(end));
+                    std::cout << mode << ',' << name << ',' << end << ',' << start << ','
+                              << profile.chunks << ',' << target.numel() << ",1\n";
+                    start = end;
+                }
+                // A subsequent automatic one-token append must see the same KV.
+                if (start < length) {
+                    auto next = ctx.append({ids[start]});
+                    if (next.shape() != expected[start].shape() ||
+                        std::memcmp(next.data(),expected[start].data(),next.size_bytes()))
+                        throw std::runtime_error("decode after incremental prefill mismatch");
+                }
+            }
+        }
+    }
+}
+
 void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir,
            const char* plan_path = nullptr) {
     auto candidate = load_variant(path,name,plan_path);
@@ -438,7 +484,9 @@ void micro(int k, int n, int loops) {
 
 int main(int argc, char** argv) try {
     std::cout << std::setprecision(10);
-    if (argc == 7 && std::string(argv[3]) == "score") {
+    if (argc == 5 && std::string(argv[3]) == "verify-append") {
+        verify_append(argv[1],argv[2],argv[4]);
+    } else if (argc == 7 && std::string(argv[3]) == "score") {
         score_mode(argv[1],argv[2],argv[4],argv[5],argv[6]);
     } else if (argc == 6 && std::string(argv[3]) == "accept") {
         acceptance_timing(argv[1],argv[2],argv[4],argv[5]);
@@ -460,7 +508,7 @@ int main(int argc, char** argv) try {
         sweep(argv[1],argv[2],argv[4],argv[5],argc == 7 ? argv[6] : nullptr);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt accept plan dir|score plan mode dir|w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt verify-append plan|accept plan dir|score plan mode dir|w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

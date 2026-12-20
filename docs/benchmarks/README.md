@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.1 transactional CPU append and per-position parity](cpu-append/README.md)
+
 - [P10.7.4 CPU quantization acceptance and P11 review](cpu-acceptance/README.md)
 
 - [P10.7.3 multi-shape calibration and tail latency](int4-stable/README.md)
