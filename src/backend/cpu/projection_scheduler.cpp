@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace tinyinfer::cpu {
@@ -26,9 +27,10 @@ double median_ns(F run, Prepare prepare) {
 }
 } // namespace
 
-ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool)
+ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool, Policy policy)
     : pool_(std::move(pool)) {
     if (!pool_) throw std::invalid_argument("projection calibration requires a pool");
+    calibration_.policy = policy;
     if (pool_->size() == 1) return;
 
     // A small K4 GEMV measures the active SIMD kernel without faulting real
@@ -57,21 +59,69 @@ ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool)
         calibration_.samples.push_back({t, (warm + idle) / 2, warm, idle});
         if (t == limit) break;
     }
+    if (policy == Policy::GapOnly) return;
+
+    // Nine 64-column tiles expose the partial final wave hidden by the
+    // power-of-two microkernel. Time the actual K4 kernel, including join.
+    constexpr int depth = 512, width = 576;
+    Tensor matrix({depth,width}), x({1,depth}), y({1,width}), reference({1,width});
+    auto* w = matrix.data<float>();
+    for (int i = 0; i < depth*width; ++i) w[i] = (i%31-15)*0.0625f;
+    for (int i = 0; i < depth; ++i) x.data<float>()[i] = (i%17-8)*0.125f;
+    PackedMatMulRhs rhs(matrix, false, WeightLayout::Int4K4, 64);
+    W8A8Workspace probe(1, depth, 64);
+    probe.quantize(x);
+    calibration_.serial_gemv_ns = median_ns([&] { probe.project(rhs, reference); }, [] {});
+    for (auto& sample : calibration_.samples) {
+        if (sample.team > width/64) continue;
+        auto project = [&] { probe.project(rhs, y, pool_.get(), sample.team); };
+        project();
+        std::array<double, 7> times{};
+        for (auto& ns : times) {
+            gemv();
+            const auto start = Clock::now();
+            project();
+            ns = std::chrono::duration<double, std::nano>(Clock::now()-start).count();
+            if (std::memcmp(reference.data(), y.data(), y.size_bytes()))
+                throw std::runtime_error("parallel GEMV probe mismatch");
+        }
+        std::sort(times.begin(), times.end());
+        sample.gemv_ns = times[3];
+        sample.gemv_upper_ns = times[5];
+    }
+}
+
+double ProjectionScheduler::busiest(std::size_t tiles, std::size_t team) noexcept {
+    if (!tiles || !team) return 1.0;
+    return static_cast<double>(1 + (tiles-1)/team) / tiles;
 }
 
 std::size_t ProjectionScheduler::select(const Calibration& costs, std::size_t bytes,
-                                        std::size_t tiles) noexcept {
-    // Account for diminishing returns on shared bandwidth. Require a 10%
-    // margin before adding workers. Small projections are especially
-    // sensitive to waking a team for only a handful of columns.
+                                        std::size_t tiles, std::size_t cap) noexcept {
     if (!bytes || tiles < 2 || !(costs.ns_per_byte > 0)) return 1;
     const double serial = bytes * costs.ns_per_byte;
     double best = serial;
     std::size_t selected = 1;
     for (const auto& sample : costs.samples) {
         const auto t = sample.team;
-        if (t < 2 || t > tiles || bytes/t < 128*1024) continue;
-        const double estimate = serial/std::sqrt(static_cast<double>(t)) + sample.dispatch_ns;
+        if (t < 2 || t > tiles || t > cap || bytes/t < 128*1024) continue;
+        double estimate = serial/std::sqrt(static_cast<double>(t)) + sample.dispatch_ns;
+        if (costs.policy == Policy::Measured) {
+            // For wide streaming matrices a small, cache-resident probe
+            // cannot bound bandwidth. Keep the dispatch model there.
+            const double share = busiest(tiles, t);
+            estimate = serial*std::sqrt(share) + sample.dispatch_ns;
+            if (bytes < 2*1024*1024) {
+                if (!(sample.gemv_ns > 0 && sample.gemv_upper_ns >= sample.gemv_ns &&
+                      costs.serial_gemv_ns > 0)) continue;
+                // The probe already includes synchronization. Use it as a
+                // lower bound on cost, not another additive dispatch charge.
+                const double ratio = sample.gemv_upper_ns / costs.serial_gemv_ns;
+                if (ratio >= 0.95) continue;
+                const double measured = serial * ratio * std::sqrt(share / busiest(9, t));
+                estimate = std::max(measured, serial*share + sample.dispatch_ns);
+            }
+        }
         if (estimate < best*0.90) {
             best = estimate;
             selected = t;
@@ -93,18 +143,20 @@ ProjectionScheduler::Decisions ProjectionScheduler::plan(const DecodeTeams& byte
     auto combine = [&](Projection first, Projection last) {
         const auto begin = static_cast<std::size_t>(first);
         const auto end = static_cast<std::size_t>(last)+1;
-        std::size_t size = 0, cap = 0;
+        std::size_t size = 0, cap = 0, total = 0;
         for (auto i = begin; i < end; ++i) {
             size += bytes[i];
+            total += tiles[i];
             cap = std::max(cap, tiles[i]);
         }
-        const auto team = this->team(size, cap);
+        const auto team = select(calibration_, size,
+                                 calibration_.policy == Policy::GapOnly ? cap : total, cap);
         for (auto i = begin; i < end; ++i) result.joint[i] = team;
     };
     combine(Projection::Query, Projection::Value);
     if (tiles[static_cast<std::size_t>(Projection::Gate)]) {
         combine(Projection::Up, Projection::Gate);
-        result.prefer_common_team(calibration_, bytes, tiles);
+        if (calibration_.policy == Policy::GapOnly) result.prefer_common_team(calibration_, bytes, tiles);
     }
     return result;
 }

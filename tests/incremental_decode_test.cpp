@@ -656,7 +656,7 @@ void projection_scheduler() {
     Scheduler one(std::make_shared<cpu::ThreadPool>(1));
     require(one.calibration().samples.empty() && one.team(128*1024*1024, 128) == 1,
             "single-thread calibration");
-    const Scheduler::Calibration low{0.1, {{2, 1000}, {4, 3000}, {8, 5000}}};
+    const Scheduler::Calibration low{0.1, {{2, 1000}, {4, 3000}, {8, 5000}}, 0, Scheduler::Policy::GapOnly};
     const Scheduler::Calibration high{0.1, {{2, 50000}, {4, 60000}, {8, 70000}}};
     require(Scheduler::select(low, 0, 16) == 1 &&
             Scheduler::select(low, 200*1024, 16) == 1 &&
@@ -664,10 +664,29 @@ void projection_scheduler() {
             Scheduler::select(high, 400*1024, 16) == 1 &&
             Scheduler::select(high, 16*1024*1024, 16) == 8 &&
             Scheduler::select(low, 16*1024*1024, 3) == 2, "size, dispatch or tile cap");
+    require(Scheduler::busiest(9, 8) == 2./9 && Scheduler::busiest(9, 4) == 3./9 &&
+            Scheduler::busiest(48, 8) == 1./8 && Scheduler::busiest(0, 0) == 1.,
+            "unbalanced final wave");
+    Scheduler::Calibration measured{0.1, {{2, 1000, 0, 0, 600, 700},
+                                          {4, 1200, 0, 0, 450, 500}}, 1000};
+    require(Scheduler::select(measured, 600000, 9) == 4 &&
+            Scheduler::select(measured, 600000, 9, 2) == 2, "measured gain and joint cap");
+    // A fourth thread leaves three tiles on the busiest worker for nine
+    // output tiles. Nine and twelve tiles therefore have different gains.
+    measured.samples[1].gemv_upper_ns = 660;
+    require(Scheduler::select(measured, 600000, 9) == 2 &&
+            Scheduler::select(measured, 600000, 12) == 4, "tail imbalance ignored");
+    measured.samples[1].gemv_upper_ns = 990;
+    require(Scheduler::select(measured, 600000, 9) == 2, "noisy larger team");
+    measured.samples[0].gemv_upper_ns = 0;
+    require(Scheduler::select(measured, 600000, 9) == 1, "missing probe should stay serial");
     Scheduler odd(std::make_shared<cpu::ThreadPool>(3));
     require(odd.calibration().samples.size() == 2 &&
             odd.calibration().samples.back().team == 3 && odd.calibration().ns_per_byte > 0,
             "non-power-of-two pool");
+    for (const auto& sample : odd.calibration().samples)
+        require(sample.gemv_ns > 0 && sample.gemv_upper_ns >= sample.gemv_ns,
+                "missing parallel GEMV sample");
     Scheduler::Decisions decisions{{2,1,1,1,2,2,3,8}, {4,4,4,1,4,4,3,8}};
     const cpu::DecodeTeams sizes{300000, 60000, 60000, 200000, 500000, 500000, 500000, 30000000};
     const cpu::DecodeTeams tiles{9,3,3,9,24,24,9,768};

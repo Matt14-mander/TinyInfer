@@ -108,6 +108,64 @@ void scan(const MpfxDecoder& model, DecodeContext& ctx, ThreadPool& pool, const 
     }
 }
 
+// The two online policies calibrate the same pool in alternating order.
+// Rotate execution slots and direct predecessors independently of that order.
+void compare_probe(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups offline) {
+    using Policy = ProjectionScheduler::Policy;
+    const char* labels[] = {"baseline", "offline", "gap", "measured"};
+    const int offsets[] = {0, 1, 3, 2};
+    for (int trial = 0; trial < 12; ++trial) {
+        const auto& ids = texts.at(trial+1);
+        auto pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                                 40, SpinPolicy::Adaptive);
+        ctx.reset();
+        ctx.set_thread_pool(pool);
+        ctx.enable_joint_decode();
+        ctx.set_decode_teams({});
+        std::shared_ptr<ProjectionScheduler> schedulers[4];
+        for (int j = 0; j < 2; ++j) {
+            const int m = 2 + ((trial/2+j) % 2);
+            const auto start = Clock::now();
+            schedulers[m] = std::make_shared<ProjectionScheduler>(
+                pool, m == 2 ? Policy::GapOnly : Policy::Measured);
+            const auto ready = Clock::now();
+            ctx.set_projection_scheduler(schedulers[m]);
+            const auto bound = Clock::now();
+            const auto& costs = schedulers[m]->calibration();
+            const auto& teams = ctx.decode_teams();
+            std::cout << "calibration," << trial << ',' << j << ',' << labels[m] << ','
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(ready-start).count() << ','
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(bound-ready).count()
+                      << ',' << costs.serial_gemv_ns;
+            for (const auto& sample : costs.samples)
+                std::cout << ',' << sample.dispatch_ns << ',' << sample.gemv_ns
+                          << ',' << sample.gemv_upper_ns;
+            for (auto index : {0,3,4,6,7}) std::cout << ',' << teams[index];
+            std::cout << '\n';
+        }
+        ctx.set_projection_scheduler(nullptr);
+        const auto ref = reference(ctx, ids, 64);
+        for (int slot = 0; slot < 4; ++slot) {
+            const auto mode = (trial+offsets[slot])%4;
+            ctx.set_projection_scheduler(schedulers[mode]);
+            prepare(ctx, ids, ref, mode == 0 ? baseline : mode == 1 ? offline : Groups{});
+            Outputs outputs;
+            outputs.reserve(64);
+            std::uint64_t times[64];
+            for (int i = 0; i < 64; ++i) {
+                const auto start = Clock::now();
+                outputs.emplace_back(ctx.decode(ids[32+i]));
+                times[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+            }
+            for (int i = 0; i < 64; ++i) {
+                equal(outputs[i], ref[i+1]);
+                std::cout << "decode," << trial << ',' << slot << ',' << labels[mode] << ','
+                          << i << ',' << times[i] << ',' << ref[i+1].numel() << '\n';
+            }
+        }
+    }
+}
+
 void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candidate, bool automatic) {
     const Groups variants[] = {baseline, automatic ? Groups{} : serial, candidate};
     const char* labels[] = {"baseline", automatic ? "auto" : "serial", "selected"};
@@ -125,7 +183,7 @@ void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candid
             ctx.enable_joint_decode();
             ctx.set_decode_teams({});
             const auto start = Clock::now();
-            auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+            auto scheduler = std::make_shared<ProjectionScheduler>(pool, ProjectionScheduler::Policy::GapOnly);
             const auto calibrated = Clock::now();
             ctx.set_projection_scheduler(scheduler);
             const auto planned = Clock::now();
@@ -167,8 +225,9 @@ void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candid
 
 int main(int argc, char** argv) try {
     const bool automatic = argc == 9 && std::string(argv[8]) == "--auto";
-    if (argc != 3 && argc != 8 && !automatic)
-        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head [--auto]]");
+    const bool probe = argc == 9 && std::string(argv[8]) == "--probe";
+    if (argc != 3 && argc != 8 && !automatic && !probe)
+        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head [--auto|--probe]]");
     std::ifstream file(argv[2]);
     std::vector<Tokens> texts;
     for (std::string line; std::getline(file, line);) {
@@ -184,7 +243,7 @@ int main(int argc, char** argv) try {
     auto model = map_segmented_mpfx(argv[1], 96, WeightLoading::AsyncFixed);
     auto ctx = model.plan.create_context();
     std::shared_ptr<ThreadPool> pool;
-    if (!automatic) {
+    if (!automatic && !probe) {
         pool = std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
                                             40, SpinPolicy::Adaptive);
         ctx.set_thread_pool(pool);
@@ -197,7 +256,8 @@ int main(int argc, char** argv) try {
             if (!(input >> candidate[i]) || !input.eof() || !candidate[i] || candidate[i] > 16)
                 throw std::invalid_argument("expected thread count 1..16");
         }
-        compare(ctx, texts, candidate, automatic);
+        if (probe) compare_probe(ctx, texts, candidate);
+        else compare(ctx, texts, candidate, automatic);
     }
     return 0;
 } catch (const std::exception& e) {
