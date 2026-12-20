@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.9 cost-based layer warmup](cost-int4/README.md) measures cold startup
+  and controls Linux Decode mapping order and thread affinity.
 - [P10.6.8 asynchronous layer warmup](warmup-int4/README.md) compares
   full prefetch with fixed and adaptive lookahead, including cold TTFT tails,
   peak memory, continuous Decode and byte-for-byte logits checks.

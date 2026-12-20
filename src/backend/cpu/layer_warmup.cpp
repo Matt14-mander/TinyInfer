@@ -15,9 +15,10 @@ namespace tinyinfer::cpu {
 class LayerWarmup {
 public:
     LayerWarmup(const CheckedBlocks& blocks, std::shared_ptr<const unsigned char> mapping,
-                bool adaptive)
-        : blocks_(blocks), mapping_(std::move(mapping)), window_(adaptive),
-          completed_(blocks.boundaries.size()-1, 0) {
+                WeightLoading policy)
+        : blocks_(blocks), mapping_(std::move(mapping)), window_(policy == WeightLoading::AsyncAdaptive),
+          completed_(blocks.boundaries.size()-1, 0),
+          checks_(policy == WeightLoading::AsyncCost ? completed_.size() : 0) {
         stats_.window = stats_.peak_window = std::min<std::size_t>(2, completed_.size());
         limit_ = stats_.window;
         try {
@@ -35,7 +36,7 @@ public:
         return stats_;
     }
 
-    void require(std::size_t group) {
+    bool require(std::size_t group) {
         const auto job = group ? group-1 : completed_.size()-1;
         std::unique_lock<std::mutex> lock(mutex_);
         if (job >= limit_) throw std::logic_error("out-of-order warmup request");
@@ -43,20 +44,32 @@ public:
         const auto start = Clock::now();
         if (late) changed_.wait(lock, [&] { return completed_[job] == 2 || error_; });
         if (error_) std::rethrow_exception(error_);
-        if (job < consumed_) return;
+        if (job < consumed_) return false;
         if (late) {
             ++stats_.waits;
             stats_.wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
                 Clock::now()-start).count();
         }
         consumed_ = job+1;
-        if (consumed_ == completed_.size()) return;
+        if (consumed_ == completed_.size()) return false;
         window_.observe(late, stats_);
-        limit_ = std::min(completed_.size(), consumed_+stats_.window);
-        changed_.notify_all();
+        advance();
+        return !checks_.empty();
+    }
+
+    void computed(std::size_t group, std::uint64_t ns) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cost_.observe(ns, checks_.at(group-1), stats_);
+        advance();
     }
 
 private:
+    void advance() {
+        // Shrinking never revokes outstanding jobs.
+        limit_ = std::max(limit_, std::min(completed_.size(), consumed_+stats_.window));
+        changed_.notify_all();
+    }
+
     using Clock = std::chrono::steady_clock;
 
     void stop() {
@@ -82,6 +95,8 @@ private:
                 const auto first = blocks_.boundaries[group];
                 const auto end = blocks_.boundaries[group+1];
                 lock.unlock();
+                const bool measure = !hint && !checks_.empty();
+                const auto begin_check = measure ? Clock::now() : Clock::time_point{};
                 if (hint) {
                     const auto* begin = blocks_.blocks[first].data;
                     const auto& last = blocks_.blocks[end-1];
@@ -89,7 +104,10 @@ private:
                 } else {
                     for (auto i = first; i < end; ++i) blocks_.check(i);
                 }
+                const auto elapsed = measure ? Clock::now()-begin_check : Clock::duration::zero();
                 lock.lock();
+                if (measure) checks_[job] =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
                 // The hint may still be in flight on the other worker. Never
                 // publish a group while either operation could still fail.
                 if (++completed_[job] == 2) {
@@ -111,7 +129,9 @@ private:
     detail::WarmupWindow window_;
     std::mutex mutex_;
     std::condition_variable changed_;
+    detail::CostWindow cost_;
     std::vector<unsigned char> completed_;
+    std::vector<std::uint64_t> checks_;
     std::size_t next_ = 0, hinted_ = 0, consumed_ = 0, limit_ = 0;
     bool stopping_ = false;
     std::exception_ptr error_;
@@ -119,16 +139,21 @@ private:
     std::array<std::thread, 2> workers_;
 };
 
-void CheckedBlocks::start(std::shared_ptr<const unsigned char> mapping, bool adaptive) {
-    warmup = std::make_shared<LayerWarmup>(*this, std::move(mapping), adaptive);
+void CheckedBlocks::start(std::shared_ptr<const unsigned char> mapping, WeightLoading policy) {
+    warmup = std::make_shared<LayerWarmup>(*this, std::move(mapping), policy);
 }
 
 WarmupStats CheckedBlocks::stats() const {
     return warmup ? warmup->stats() : WarmupStats{};
 }
 
-void CheckedBlocks::group(std::size_t index) const {
+bool CheckedBlocks::group(std::size_t index) const {
     if (warmup) return warmup->require(index);
     for (auto i = boundaries.at(index); i < boundaries.at(index+1); ++i) check(i);
+    return false;
+}
+
+void CheckedBlocks::computed(std::size_t index, std::uint64_t ns) const {
+    warmup->computed(index, ns);
 }
 } // namespace tinyinfer::cpu

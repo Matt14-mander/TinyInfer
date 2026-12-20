@@ -420,7 +420,9 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
         // Dense weights are covered by the first successful chunk of this context.
-        if (w.segments && pos == 0) w.segments->group(i+1);
+        const bool sample = pos == 0 && w.segments && w.segments->group(i+1);
+        using Clock = std::chrono::steady_clock;
+        const auto begin = sample ? Clock::now() : Clock::time_point{};
         const auto& layer = w.layers[i];
         auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
@@ -481,6 +483,8 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         timer.finish(&DecodeProfile::down_ns);
         ops::add_out(input, residual, projection);
         timer.finish(&DecodeProfile::residual_ns);
+        if (sample) w.segments->computed(i+1,
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count());
     }
 }
 

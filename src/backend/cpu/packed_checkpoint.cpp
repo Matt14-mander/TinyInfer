@@ -309,8 +309,9 @@ void PackedCheckpoint::finish() {
                 const auto* start = blocks.at(segments->boundaries.front()).data;
                 const auto& last = blocks.back();
                 prefetch_weights(start, last.data + last.size - start);
-            } else if (policy_ == WeightLoading::AsyncFixed || policy_ == WeightLoading::AsyncAdaptive) {
-                segments->start(mapping_, policy_ == WeightLoading::AsyncAdaptive);
+            } else if (policy_ == WeightLoading::AsyncFixed || policy_ == WeightLoading::AsyncAdaptive ||
+                       policy_ == WeightLoading::AsyncCost) {
+                segments->start(mapping_, policy_);
             } else if (policy_ != WeightLoading::OnDemand) {
                 throw std::invalid_argument("invalid weight loading policy");
             }

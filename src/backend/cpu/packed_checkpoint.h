@@ -23,8 +23,10 @@ struct CheckedBlocks {
     std::vector<std::size_t> boundaries;
     std::unique_ptr<std::once_flag[]> flags;
     void check(std::size_t index) const;
-    void group(std::size_t index) const;
-    void start(std::shared_ptr<const unsigned char> mapping, bool adaptive);
+    // True only for the first context consuming a cost-sampled layer.
+    bool group(std::size_t index) const;
+    void computed(std::size_t index, std::uint64_t ns) const;
+    void start(std::shared_ptr<const unsigned char> mapping, WeightLoading policy);
     WarmupStats stats() const;
     // Last member: join workers before destroying flags, descriptors or mapping.
     std::shared_ptr<LayerWarmup> warmup;

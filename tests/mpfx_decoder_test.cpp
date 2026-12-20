@@ -344,6 +344,29 @@ void warmup_window() {
     }
 }
 
+void cost_window() {
+    using namespace tinyinfer::cpu;
+    detail::CostWindow window;
+    WarmupStats stats;
+    stats.window = stats.peak_window = 2;
+    window.observe(100, 200, stats);
+    if (stats.window != 3) throw std::runtime_error("missing cost margin");
+    window.observe(100, 20, stats);
+    if (stats.window != 2) throw std::runtime_error("incorrect EWMA");
+    window.observe(1, 5000, stats);
+    if (stats.window != 6) throw std::runtime_error("unbounded lookahead");
+    window.observe(5000, 1, stats);
+    if (stats.window != 5) throw std::runtime_error("abrupt contraction");
+    for (int i = 0; i < 8; ++i) window.observe(5000, 1, stats);
+    if (stats.window != 2 || stats.peak_window != 6 || stats.samples != 12 ||
+        stats.compute_ns != 45201 || stats.check_ns != 5229)
+        throw std::runtime_error("invalid cost stats");
+    detail::CostWindow zero;
+    WarmupStats empty;
+    zero.observe(0, 0, empty);
+    if (empty.window != 2) throw std::runtime_error("zero duration sample");
+}
+
 void segmented_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
     fixture(tied, 1.f, true, true);
@@ -362,7 +385,7 @@ void segmented_roundtrip(bool tied) {
         const auto first = baseline.prefill({0, 32, 67});
         const auto next = baseline.decode(127);
         for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch,
-                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive}) {
+                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             auto model = map_segmented_mpfx(file, 4, policy);
             auto run = [&] {
                 auto ctx = model.plan.create_context();
@@ -379,11 +402,19 @@ void segmented_roundtrip(bool tied) {
             run();
             concurrent.get();
             const auto stats = model.plan.warmup_stats();
-            if (policy == WeightLoading::AsyncFixed || policy == WeightLoading::AsyncAdaptive) {
+            if (policy == WeightLoading::AsyncFixed || policy == WeightLoading::AsyncAdaptive ||
+                policy == WeightLoading::AsyncCost) {
                 if (stats.validated != 3 || stats.waits > 3 || stats.peak_window < 2 ||
                     stats.window < 1 || stats.window > stats.peak_window || stats.peak_window > 6 ||
                     (policy == WeightLoading::AsyncFixed && (stats.window != 2 || stats.peak_window != 2)))
                     throw std::runtime_error("invalid shared warmup counters");
+                if (policy == WeightLoading::AsyncCost) {
+                    if (stats.samples != 2 || !stats.compute_ns || !stats.check_ns ||
+                        stats.window_sum < 4 || stats.window_sum > 12 || stats.window < 2)
+                        throw std::runtime_error("cost samples duplicated or missing");
+                } else if (stats.samples || stats.compute_ns || stats.check_ns || stats.window_sum) {
+                    throw std::runtime_error("unexpected cost sampling");
+                }
                 // Abandon before first use, including workers blocked on the window.
                 for (int i = 0; i < 3; ++i) map_segmented_mpfx(file, 4, policy);
             } else if (stats.validated || stats.waits || stats.window || stats.peak_window || stats.wait_ns) {
@@ -410,7 +441,7 @@ void segmented_roundtrip(bool tied) {
         replace(data);
         rejects<std::runtime_error>([&] { map_segmented_mpfx(file, 4); });
         for (auto policy : {WeightLoading::OnDemand, WeightLoading::Prefetch,
-                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive}) {
+                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             // The context alone retains both the mapping and the validation state.
             auto ctx = map_segmented_mpfx(file, 4, policy).plan.create_context();
             if (offset < head) {
@@ -429,7 +460,7 @@ void segmented_roundtrip(bool tied) {
         auto data = original;
         data[offset] ^= 1;
         replace(data);
-        for (auto policy : {WeightLoading::OnDemand, WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive})
+        for (auto policy : {WeightLoading::OnDemand, WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost})
             rejects<std::exception>([&] { map_segmented_mpfx(file, 4, policy); });
     }
     replace(original.substr(0, original.size()-1));
@@ -502,6 +533,7 @@ int main() try {
     segmented_tail();
     immutable_buffer();
     warmup_window();
+    cost_window();
     selection_file();
     for (bool tied : {true, false}) {
         fixture(tied);

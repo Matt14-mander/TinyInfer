@@ -52,6 +52,9 @@ struct LlamaOptions {
 struct WarmupStats {
     std::size_t validated = 0, waits = 0, window = 0, peak_window = 0;
     std::uint64_t wait_ns = 0;
+    // AsyncCost only. Excludes the head, queueing and foreground waits.
+    std::uint64_t compute_ns = 0, check_ns = 0;
+    std::size_t samples = 0, window_sum = 0;
 };
 
 // Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.

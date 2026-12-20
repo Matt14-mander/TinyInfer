@@ -20,14 +20,14 @@ TRIALS = 102
 FIELDS = (*COUNTERS, "validated", "waits", "wait_ns", "window", "peak_window")
 
 
-def measure(args, model):
+def startup(args, model, orders, trials, extra=()):
     samples = SOURCE / "samples.txt"
     linux = sys.platform.startswith("linux")
     cache = "cold" if linux else "warm"
     rows = []
     with model.open("rb", buffering=0) as file:
-        for trial in range(TRIALS):
-            for slot, mode in enumerate(ORDERS[trial % 6]):
+        for trial in range(trials):
+            for slot, mode in enumerate(orders[trial % len(orders)]):
                 for attempt in range(5):
                     try:
                         pages, count = prepare(file, linux)
@@ -39,24 +39,36 @@ def measure(args, model):
                 line = subprocess.check_output([args.bench, "warmup", model, samples, mode],
                                                timeout=60, text=True)
                 values = line.strip().split(",")
-                if len(values) != len(FIELDS):
+                fields = FIELDS + extra if mode == "cost" else FIELDS
+                if len(values) != len(fields):
                     raise ValueError("unexpected measurement")
-                counters = dict(zip(FIELDS, values))
+                counters = dict.fromkeys(extra, "0")
+                counters.update(zip(fields, values))
                 if linux:
                     counters["private"] = ""
                 else:
                     counters["major"] = counters["load_major"] = ""
                 rows.append(dict(cache=cache, trial=trial, slot=slot, mode=mode,
                                  resident=pages, pages=count, **counters))
-            if (trial+1) % 6 == 0:
+            if (trial+1) % len(orders) == 0 or trial+1 == trials:
                 write(args.out / "startup.csv", rows)
                 print(cache, trial+1, flush=True)
+
+
+def measure(args, model):
+    startup(args, model, ORDERS, TRIALS)
+    samples = SOURCE / "samples.txt"
     print("continuous Decode", flush=True)
     raw = subprocess.check_output([args.bench, "continuous", model, samples], text=True, timeout=600)
     write(args.out / "decode.csv", [dict(trial=t, slot=s, mode=m, step=i, ms=v)
                                    for t, s, m, i, v in csv.reader(raw.splitlines())])
+    verify(args, model, MODES)
+
+
+def verify(args, model, modes):
+    samples = SOURCE / "samples.txt"
     checks = []
-    for mode in MODES:
+    for mode in modes:
         result = subprocess.check_output([args.bench, "verify-segments", args.reference,
                                           model, samples, mode], text=True, timeout=600)
         for name, steps, vocab in csv.reader(result.splitlines()):
@@ -131,8 +143,8 @@ def summarize(folder):
     write(folder / "summary.csv", summary)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(measure, summarize, description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("out", type=Path)
     parser.add_argument("--bench", type=Path)
     parser.add_argument("--reference", type=Path)
@@ -152,3 +164,7 @@ if __name__ == "__main__":
         else:
             measure(args, args.model)
     summarize(args.out)
+
+
+if __name__ == "__main__":
+    main(measure, summarize, __doc__)

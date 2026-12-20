@@ -6,11 +6,11 @@
 int main(int argc, char** argv) try {
     using namespace tinyinfer::cpu;
     const std::string mode = argc >= 2 ? argv[1] : "";
-    const bool segmented = mode == "--async" || mode == "--adaptive" ||
+    const bool segmented = mode == "--cost" || mode == "--async" || mode == "--adaptive" ||
                            mode == "--eager" || mode == "--demand" || mode == "--prefetch";
     const bool mapped = segmented || mode == "--map";
     if (argc < (mapped ? 4 : 3)) {
-        std::cerr << "usage: tinyinfer_mpfx_decode [--map|--eager|--demand|--prefetch|--async|--adaptive] model.mpf|model.mpfq token_id [token_id ...]\n";
+        std::cerr << "usage: tinyinfer_mpfx_decode [--map|--eager|--demand|--prefetch|--async|--adaptive|--cost] model.mpf|model.mpfq token_id [token_id ...]\n";
         return 2;
     }
     std::vector<std::int32_t> ids;
@@ -20,7 +20,8 @@ int main(int argc, char** argv) try {
         if (argv[i][end]) throw std::invalid_argument("invalid token ID");
         ids.push_back(id);
     }
-    const auto policy = mode == "--async" ? WeightLoading::AsyncFixed :
+    const auto policy = mode == "--cost" ? WeightLoading::AsyncCost :
+                        mode == "--async" ? WeightLoading::AsyncFixed :
                         mode == "--adaptive" ? WeightLoading::AsyncAdaptive :
                         mode == "--demand" ? WeightLoading::OnDemand :
                         mode == "--prefetch" ? WeightLoading::Prefetch : WeightLoading::Eager;
