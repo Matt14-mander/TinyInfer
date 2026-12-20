@@ -273,11 +273,26 @@ void DecoderPlan::preinterleave_w8a8() {
 }
 
 std::size_t DecoderPlan::packed_weight_bytes() const noexcept {
-    auto bytes = weights_->head.size_bytes();
+    std::size_t total = 0;
+    for (auto n : projection_bytes()) total += n;
+    return total;
+}
+
+std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>
+DecoderPlan::projection_bytes() const noexcept {
+    std::array<std::size_t, static_cast<std::size_t>(Projection::Count)> bytes{};
+    auto add = [&](Projection kind, const PackedMatMulRhs& matrix) {
+        bytes[static_cast<std::size_t>(kind)] += matrix.size_bytes();
+    };
+    add(Projection::Head, weights_->head);
     for (const auto& layer : weights_->layers) {
-        bytes += layer.query.size_bytes() + layer.key.size_bytes() + layer.value.size_bytes()
-               + layer.output.size_bytes() + layer.up.size_bytes() + layer.down.size_bytes();
-        if (layer.gate) bytes += layer.gate->size_bytes();
+        add(Projection::Query, layer.query);
+        add(Projection::Key, layer.key);
+        add(Projection::Value, layer.value);
+        add(Projection::Output, layer.output);
+        add(Projection::Up, layer.up);
+        if (layer.gate) add(Projection::Gate, *layer.gate);
+        add(Projection::Down, layer.down);
     }
     return bytes;
 }
@@ -431,9 +446,11 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         auto key_rows = cache.keys.narrow(0, pos, rows);
         auto value_rows = cache.values.narrow(0, pos, rows);
         if (joint) {
+            StageTimer dispatch(profile);
             w8a8_->project_joint({{layer.query, projection, team(Projection::Query)},
                                   {layer.key, key_rows, team(Projection::Key)},
                                   {layer.value, value_rows, team(Projection::Value)}}, *pool_);
+            dispatch.finish(&DecodeProfile::joint_qkv_ns);
             if (profile) ++profile->joint_groups;
         } else {
             project(Projection::Query, normalized, layer.query, projection);
@@ -464,8 +481,10 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Up and Gate.
         if (joint && layer.gate) {
+            StageTimer dispatch(profile);
             w8a8_->project_joint({{layer.up, up, team(Projection::Up)},
                                   {*layer.gate, activated, team(Projection::Gate)}}, *pool_);
+            dispatch.finish(&DecodeProfile::joint_up_gate_ns);
             if (profile) ++profile->joint_groups;
         } else {
             project_ffn(Projection::Up, normalized, layer.up, up);

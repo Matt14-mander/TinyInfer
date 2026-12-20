@@ -153,6 +153,8 @@ struct ThreadPool::Impl {
     struct alignas(64) Stamp { Clock::time_point time; unsigned budget = 0; };
     std::vector<Stamp> stamps;
     DispatchProfile profile{};
+    std::size_t trace_limit = 0;
+    std::vector<DispatchSample> trace;
 
     void record_dispatch() {
         if (stamps.empty() || team <= 1) return;
@@ -161,8 +163,10 @@ struct ThreadPool::Impl {
         for (std::size_t id = 1; id < team; ++id) profile.worker_budget_us += stamps[id].budget;
         profile.worker_tasks += team - 1;
         ++profile.submissions;
-        profile.last_worker_ns +=
+        const std::uint64_t ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(last - stamps[0].time).count();
+        profile.last_worker_ns += ns;
+        if (trace.size() < trace_limit) trace.push_back({team, ns});
     }
 
     void execute(std::size_t id) {
@@ -289,17 +293,22 @@ ThreadPool::CallerBinding::~CallerBinding() {
 #endif
 }
 
-void ThreadPool::begin_dispatch_profile() {
+void ThreadPool::begin_dispatch_profile(std::size_t trace_limit) {
     if (in_team) throw std::logic_error("cannot change profiling during a task");
     std::lock_guard<std::mutex> lock(impl_->submit);
+    impl_->trace.reserve(trace_limit);
+    impl_->trace.clear();
+    impl_->trace_limit = trace_limit;
     impl_->stamps.resize(size());
     impl_->profile = {};
 }
 
-ThreadPool::DispatchProfile ThreadPool::end_dispatch_profile() {
+ThreadPool::DispatchProfile ThreadPool::end_dispatch_profile(std::vector<DispatchSample>* trace) {
     if (in_team) throw std::logic_error("cannot change profiling during a task");
     std::lock_guard<std::mutex> lock(impl_->submit);
     impl_->stamps.clear();
+    if (trace) *trace = std::move(impl_->trace);
+    impl_->trace_limit = 0;
     return impl_->profile;
 }
 

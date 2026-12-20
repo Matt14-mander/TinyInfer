@@ -398,6 +398,11 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                         auto k4 = fast.decode(ids[i], &profile);
                         require(profile.joint_groups == (i == 2 ? 0 : 2 * config.layers),
                                 "unexpected joint decode group count");
+                        require(profile.joint_qkv_ns <= profile.qkv_ns &&
+                                profile.joint_up_gate_ns <= profile.up_gate_ns,
+                                "joint timer outside projection stage");
+                        if (i == 2) require(!profile.joint_qkv_ns && !profile.joint_up_gate_ns,
+                                            "non-joint projection recorded joint time");
                         require(!std::memcmp(logits.data(), k4.data(), k4.size_bytes()), "K4 decode mismatch");
                         require(!std::memcmp(logits.data(), scalar.data(), scalar.size_bytes()),
                                 "SIMD decode differs from scalar");
@@ -619,7 +624,7 @@ void spin_budget() {
 
 void spin_transitions(cpu::SpinPolicy policy) {
     cpu::ThreadPool pool(9, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12, policy);
-    pool.begin_dispatch_profile();
+    pool.begin_dispatch_profile(3);
     for (int cycle = 0; cycle < 100; ++cycle) {
         if (cycle % 20 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         for (std::size_t team : {9, 1, 2, 8, 5, 4, 9}) {
@@ -633,9 +638,16 @@ void spin_transitions(cpu::SpinPolicy policy) {
             for (auto& hits : counts) require(hits == 1, "lost or repeated spin task");
         }
     }
-    require(pool.end_dispatch_profile().submissions == 600, "wrong dispatch count");
+    std::vector<cpu::ThreadPool::DispatchSample> trace;
+    const auto profile = pool.end_dispatch_profile(&trace);
+    require(profile.submissions == 600, "wrong dispatch count");
+    require(trace.size() == 3 && trace[0].team == 9 && trace[1].team == 2 &&
+            trace[2].team == 8, "trace order, serial filtering or cap");
+    require(trace[0].last_worker_ns + trace[1].last_worker_ns + trace[2].last_worker_ns
+            <= profile.last_worker_ns, "trace exceeds total");
     pool.begin_dispatch_profile();
-    require(!pool.end_dispatch_profile().submissions, "dispatch profile not cleared");
+    require(!pool.end_dispatch_profile(&trace).submissions && trace.empty(),
+            "dispatch profile not cleared");
 }
 
 void adaptive_teams() {
@@ -1125,7 +1137,7 @@ void dynamic_int8(int group) {
     // Independent dense reference, with no access to packed bytes or stored scales.
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < n; ++c) {
-            float reference = 0;
+            float reference = 0, fused = 0;
             for (int start = 0; start < k; start += group) {
                 const int end = std::min(k, start + group);
                 float a = 0, b = 0;
@@ -1140,8 +1152,13 @@ void dynamic_int8(int group) {
                 for (int i = start; i < end; ++i)
                     dot += int(std::round(input.at({r,i})/a)) * int(std::round(w.at({i,c})/b));
                 reference += dot * (a*b);
+                fused = std::fma(static_cast<float>(dot), a*b, fused);
             }
-            require(std::abs(result.at({r,c}) - reference) <= 1e-5f*(1+std::abs(reference)),
+            // Native kernels may contract the group accumulation even when
+            // the test executable is compiled without native ISA flags.
+            const float actual = result.at({r,c});
+            require(std::abs(actual - reference) <= 1e-5f*(1+std::abs(reference)) ||
+                    std::abs(actual - fused) <= 1e-5f*(1+std::abs(fused)),
                     "W8A8 dense reference mismatch");
         }
     }

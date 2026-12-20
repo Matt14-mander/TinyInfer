@@ -387,6 +387,14 @@ void segmented_roundtrip(bool tied) {
         for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch,
                             WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             auto model = map_segmented_mpfx(file, 4, policy);
+            const auto bytes = model.plan.projection_bytes();
+            std::size_t total = 0;
+            for (auto n : bytes) total += n;
+            const auto head_codes = group == 64 ? 128*128 : 128*128/2;
+            const std::size_t head_bytes = group == 128 ? 128*128*4 : head_codes + 128*128/group*4;
+            if (bytes != ref.plan.projection_bytes() || total != model.plan.packed_weight_bytes() ||
+                bytes.back() != head_bytes)
+                throw std::runtime_error("projection byte breakdown mismatch");
             auto run = [&] {
                 auto ctx = model.plan.create_context();
                 auto equal = [](const tinyinfer::Tensor& x, const tinyinfer::Tensor& y) {

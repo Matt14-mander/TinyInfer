@@ -69,6 +69,9 @@ public:
     // Maximum prompt rows per projection. Use 1 for the serial baseline.
     static constexpr std::int64_t default_chunk_size = 32;
     std::size_t packed_weight_bytes() const noexcept;
+    // Physical codes and scales, summed over all layers in Projection order.
+    std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>
+    projection_bytes() const noexcept;
     // Only reports the Int8Panel64 format, not Int4K4.
     std::optional<Int8Options> int8_options() const noexcept;
     // One-way preparation before sharing the plan or creating contexts.
@@ -98,7 +101,8 @@ struct DecodeProfile {
     std::size_t chunks = 0, layer_batches = 0;
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
-    // Joint calls are included only in qkv_ns and up_gate_ns.
+    // Subsets of qkv_ns and up_gate_ns, excluding activation quantization.
+    std::uint64_t joint_qkv_ns = 0, joint_up_gate_ns = 0;
     std::size_t joint_groups = 0;
     // W8A8 or W4A8 projection calls only, including dispatch but excluding activation conversion.
     std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};

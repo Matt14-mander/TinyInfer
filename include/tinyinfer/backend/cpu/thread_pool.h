@@ -43,8 +43,11 @@ public:
         // Sum of assigned budgets, not elapsed spin time. Excludes the caller.
         std::uint64_t worker_budget_us = 0, worker_tasks = 0;
     };
-    void begin_dispatch_profile();
-    DispatchProfile end_dispatch_profile();
+    // Optionally retain the first trace_limit parallel submissions, in order.
+    // Single-participant tasks have no worker entry and produce no sample.
+    struct DispatchSample { std::size_t team; std::uint64_t last_worker_ns; };
+    void begin_dispatch_profile(std::size_t trace_limit = 0);
+    DispatchProfile end_dispatch_profile(std::vector<DispatchSample>* trace = nullptr);
     // Hold the caller on its assigned core across several submissions.
     // Construct and destroy on the same thread, in stack order.
     class CallerBinding {

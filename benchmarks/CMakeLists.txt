@@ -54,6 +54,9 @@ endif()
 
 add_executable(tinyinfer_projection_bench projection_bench.cpp)
 add_executable(tinyinfer_thread_bench thread_bench.cpp)
+add_executable(tinyinfer_int4_scaling int4_scaling.cpp)
+target_link_libraries(tinyinfer_int4_scaling PRIVATE TinyInfer::tinyinfer)
+
 add_executable(tinyinfer_decode_scaling decode_scaling.cpp)
 target_link_libraries(tinyinfer_decode_scaling PRIVATE TinyInfer::tinyinfer)
 add_executable(tinyinfer_int4_bench int4_bench.cpp)

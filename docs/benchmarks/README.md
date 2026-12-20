@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.7.1 INT4 projection thread scaling](int4-scaling/README.md) compares
+  projection costs, worker entry latency and effective bandwidth against
+  held-out Decode performance on Linux and Windows.
 - [P10.6.9 cost-based layer warmup](cost-int4/README.md) measures cold startup
   and controls Linux Decode mapping order and thread affinity.
 - [P10.6.8 asynchronous layer warmup](warmup-int4/README.md) compares
