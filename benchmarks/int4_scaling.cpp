@@ -110,9 +110,9 @@ void scan(const MpfxDecoder& model, DecodeContext& ctx, ThreadPool& pool, const 
 
 // The two online policies calibrate the same pool in alternating order.
 // Rotate execution slots and direct predecessors independently of that order.
-void compare_probe(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups offline) {
+void compare_probe(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups offline, bool stable) {
     using Policy = ProjectionScheduler::Policy;
-    const char* labels[] = {"baseline", "offline", "gap", "measured"};
+    const char* labels[] = {"baseline", "offline", stable ? "measured" : "gap", stable ? "stable" : "measured"};
     const int offsets[] = {0, 1, 3, 2};
     for (int trial = 0; trial < 12; ++trial) {
         const auto& ids = texts.at(trial+1);
@@ -127,7 +127,8 @@ void compare_probe(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups 
             const int m = 2 + ((trial/2+j) % 2);
             const auto start = Clock::now();
             schedulers[m] = std::make_shared<ProjectionScheduler>(
-                pool, m == 2 ? Policy::GapOnly : Policy::Measured);
+                pool, stable ? (m == 2 ? Policy::Measured : Policy::Stable)
+                             : (m == 2 ? Policy::GapOnly : Policy::Measured));
             const auto ready = Clock::now();
             ctx.set_projection_scheduler(schedulers[m]);
             const auto bound = Clock::now();
@@ -135,11 +136,23 @@ void compare_probe(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups 
             const auto& teams = ctx.decode_teams();
             std::cout << "calibration," << trial << ',' << j << ',' << labels[m] << ','
                       << std::chrono::duration_cast<std::chrono::nanoseconds>(ready-start).count() << ','
-                      << std::chrono::duration_cast<std::chrono::nanoseconds>(bound-ready).count()
-                      << ',' << costs.serial_gemv_ns;
-            for (const auto& sample : costs.samples)
-                std::cout << ',' << sample.dispatch_ns << ',' << sample.gemv_ns
-                          << ',' << sample.gemv_upper_ns;
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(bound-ready).count();
+            if (stable) {
+                std::cout << ',' << costs.expired;
+                for (auto* p : {&costs.square, &costs.qkv, &costs.down, &costs.gate_up}) {
+                    std::cout << ',' << p->serial_ns;
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        if (i < p->timings.size())
+                            std::cout << ',' << p->timings[i].gemv_ns << ',' << p->timings[i].gemv_upper_ns;
+                        else std::cout << ",0,0";
+                    }
+                }
+            } else {
+                std::cout << ',' << costs.serial_gemv_ns;
+                for (const auto& sample : costs.samples)
+                    std::cout << ',' << sample.dispatch_ns << ',' << sample.gemv_ns
+                              << ',' << sample.gemv_upper_ns;
+            }
             for (auto index : {0,3,4,6,7}) std::cout << ',' << teams[index];
             std::cout << '\n';
         }
@@ -225,9 +238,10 @@ void compare(DecodeContext& ctx, const std::vector<Tokens>& texts, Groups candid
 
 int main(int argc, char** argv) try {
     const bool automatic = argc == 9 && std::string(argv[8]) == "--auto";
-    const bool probe = argc == 9 && std::string(argv[8]) == "--probe";
+    const bool stable = argc == 9 && std::string(argv[8]) == "--stable";
+    const bool probe = stable || (argc == 9 && std::string(argv[8]) == "--probe");
     if (argc != 3 && argc != 8 && !automatic && !probe)
-        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head [--auto|--probe]]");
+        throw std::invalid_argument("model.mpfq samples.txt [qkv o gate_up down head [--auto|--probe|--stable]]");
     std::ifstream file(argv[2]);
     std::vector<Tokens> texts;
     for (std::string line; std::getline(file, line);) {
@@ -256,7 +270,7 @@ int main(int argc, char** argv) try {
             if (!(input >> candidate[i]) || !input.eof() || !candidate[i] || candidate[i] > 16)
                 throw std::invalid_argument("expected thread count 1..16");
         }
-        if (probe) compare_probe(ctx, texts, candidate);
+        if (probe) compare_probe(ctx, texts, candidate, stable);
         else compare(ctx, texts, candidate, automatic);
     }
     return 0;

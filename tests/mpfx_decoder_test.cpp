@@ -386,7 +386,7 @@ void segmented_roundtrip(bool tied) {
         const auto next = baseline.decode(127);
         if (group == 64) {
             auto pool = std::make_shared<ThreadPool>(3);
-            auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+            auto scheduler = std::make_shared<ProjectionScheduler>(pool, ProjectionScheduler::Policy::Stable);
             auto ctx = ref.plan.create_context();
             rejects<std::invalid_argument>([&] { ctx.set_projection_scheduler(scheduler); });
             ctx.set_thread_pool(pool);

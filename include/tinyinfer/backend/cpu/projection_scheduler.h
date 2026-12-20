@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstdint>
+#include <chrono>
+#include <vector>
 #include <memory>
 
 namespace tinyinfer::cpu {
@@ -16,18 +18,25 @@ using DecodeTeams = std::array<std::size_t, static_cast<std::size_t>(Projection:
 class ProjectionScheduler {
 public:
     // GapOnly retains the P10.7.2 policy for controlled comparisons.
-    enum class Policy { Measured, GapOnly };
+    enum class Policy { Measured, GapOnly, Stable };
     struct Sample {
         std::size_t team;
         double dispatch_ns;
         double short_gap_ns = 0, long_gap_ns = 0;
         double gemv_ns = 0, gemv_upper_ns = 0;
     };
+    struct Profile {
+        std::size_t tiles = 0;
+        double serial_ns = 0;
+        std::vector<Sample> timings;
+    };
     struct Calibration {
         double ns_per_byte = 0;
         std::vector<Sample> samples;
         double serial_gemv_ns = 0;
         Policy policy = Policy::Measured;
+        Profile square{}, qkv{}, gate_up{}, down{};
+        bool expired = false;
     };
 
     struct Decisions {
@@ -37,8 +46,11 @@ public:
         DecodeTeams resolve(const DecodeTeams& manual, bool combine) const noexcept;
     };
 
+    // Stable opts into multi-shape calibration with a soft deadline.
+    // Measured and GapOnly retain their original unbudgeted probes.
     explicit ProjectionScheduler(std::shared_ptr<ThreadPool> pool,
-                                 Policy policy = Policy::Measured);
+                                 Policy policy = Policy::Measured,
+                                 std::chrono::microseconds budget = std::chrono::milliseconds(10));
     const std::shared_ptr<ThreadPool>& pool() const noexcept { return pool_; }
     const Calibration& calibration() const noexcept { return calibration_; }
 
@@ -51,9 +63,11 @@ public:
     // Fraction of the tile range assigned to the busiest worker.
     static double busiest(std::size_t tiles, std::size_t team) noexcept;
     static std::size_t select(const Calibration& costs, std::size_t packed_bytes,
-                              std::size_t tiles, std::size_t cap = SIZE_MAX) noexcept;
+                              std::size_t tiles, std::size_t cap = SIZE_MAX,
+                              const Profile* joint = nullptr) noexcept;
 
 private:
+    void calibrate(std::chrono::steady_clock::time_point deadline);
     std::shared_ptr<ThreadPool> pool_;
     Calibration calibration_;
 };

@@ -27,11 +27,20 @@ double median_ns(F run, Prepare prepare) {
 }
 } // namespace
 
-ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool, Policy policy)
+ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool, Policy policy,
+                                         std::chrono::microseconds budget)
     : pool_(std::move(pool)) {
     if (!pool_) throw std::invalid_argument("projection calibration requires a pool");
     calibration_.policy = policy;
     if (pool_->size() == 1) return;
+
+    if (policy == Policy::Stable) {
+        const auto start = Clock::now();
+        const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::time_point::max() - start);
+        calibrate(start + std::clamp(budget, std::chrono::microseconds::zero(), remaining));
+        return;
+    }
 
     // A small K4 GEMV measures the active SIMD kernel without faulting real
     // weights into memory or using a request's activation/KV workspace.
@@ -91,14 +100,139 @@ ProjectionScheduler::ProjectionScheduler(std::shared_ptr<ThreadPool> pool, Polic
     }
 }
 
+// A soft deadline: never abandon an in-flight pool job or publish partial samples.
+void ProjectionScheduler::calibrate(Clock::time_point deadline) {
+    auto& c = calibration_;
+    auto expired = [&] { return c.expired = Clock::now() >= deadline; };
+    if (expired()) return;
+    const auto limit = std::min<std::size_t>(16, pool_->size());
+    // Sample dispatch before the layer probes so a slow pool can still
+    // parallelize streaming projections with a complete dispatch sample.
+    for (std::size_t t = 2;; t = std::min(2*t, limit)) {
+        std::array<double, 5> times{};
+        for (auto& ns : times) {
+            if (expired()) return;
+            auto start = Clock::now();
+            pool_->parallel_for(t, [](auto, auto) {}, t);
+            ns = std::chrono::duration<double, std::nano>(Clock::now()-start).count();
+        }
+        std::sort(times.begin(), times.end());
+        c.samples.push_back({t, times[3], times[2], times[4]});
+        if (t == limit) break;
+    }
+
+    // Construct synthetic G64 K4 panels directly. Quantizing FP32 weights
+    // would dominate startup and depends on the conversion kernel.
+    auto packed = [](int k, int n, unsigned char pattern) {
+        PackedMatMulRhs w;
+        w.inner_ = k;
+        w.columns_ = n;
+        w.group_size_ = 64;
+        w.layout_ = WeightLayout::Int4K4;
+        w.preinterleaved_ = true;
+        w.nibbles_.assign(k*n/2, pattern);
+        w.scales_.assign(k*n/64, 0.0625f);
+        return w;
+    };
+    auto probe = [&](Profile& profile, int k, int n, int side, int count) {
+        if (expired()) return;
+        auto a = packed(k,n,0x35);
+        auto b = packed(k,side,0x24);
+        auto d = packed(k,count == 3 ? side : 0,0x61);
+        Tensor x({1,k}), y({1,n}), z({1,std::max(side,1)}), v({1,std::max(side,1)});
+        for (int i=0; i<k; ++i) x.data<float>()[i] = (i%17-8)*0.125f;
+        W8A8Workspace scratch(1,k,64);
+        scratch.quantize(x);
+        auto run = [&](std::size_t t) {
+            if (count == 3) scratch.project_joint({{a,y,t},{b,z,t},{d,v,t}}, *pool_);
+            else if (count == 2) scratch.project_joint({{a,y,t},{b,z,t}}, *pool_);
+            else scratch.project(a,y,pool_.get(),t);
+        };
+        if (expired()) return;
+        run(1);
+        auto snapshot = [](Tensor& out) {
+            return std::vector<float>(out.data<float>(), out.data<float>()+out.numel());
+        };
+        const auto ry = snapshot(y);
+        const auto rz = count >= 2 ? snapshot(z) : std::vector<float>{};
+        const auto rv = count == 3 ? snapshot(v) : std::vector<float>{};
+        auto measure = [&](std::size_t t, Sample& result) {
+            std::array<double, 9> times{};
+            for (std::size_t i = 0; i < times.size(); ++i) {
+                if (expired()) return false;
+                // A layer interposes serial work between submissions. Include
+                // two wakeups beyond the usual 40 us spin window in the
+                // upper order statistic, excluding preparation from timing.
+                if (t > 1 && (i == 3 || i == 7)) {
+                    const auto until = std::min(deadline, Clock::now()+std::chrono::microseconds(48));
+                    do { run(1); } while (Clock::now() < until);
+                    if (expired()) return false;
+                }
+                const auto start = Clock::now();
+                run(t);
+                times[i] = std::chrono::duration<double, std::nano>(Clock::now()-start).count();
+                if (std::memcmp(ry.data(), y.data(), y.size_bytes()) ||
+                    (count >= 2 && std::memcmp(rz.data(), z.data(), z.size_bytes())) ||
+                    (count == 3 && std::memcmp(rv.data(), v.data(), v.size_bytes())))
+                    throw std::runtime_error("projection calibration mismatch");
+            }
+            std::sort(times.begin(), times.end());
+            result = {t, 0, 0, 0, times[4], times[7]};
+            return true;
+        };
+        Sample serial{};
+        if (!measure(1, serial)) return;
+        profile.tiles = (n + (count-1)*side)/64;
+        profile.serial_ns = serial.gemv_ns;
+        if (!c.ns_per_byte) c.ns_per_byte = profile.serial_ns/a.size_bytes();
+        for (const auto& dispatch : c.samples) {
+            if (dispatch.team > 8) break;
+            Sample result{};
+            if (!measure(dispatch.team, result)) return;
+            profile.timings.push_back(result);
+            if (result.gemv_ns >= profile.serial_ns) break;
+        }
+    };
+    probe(c.square, 576,576,0,1);
+    probe(c.qkv, 576,576,192,3);
+    probe(c.down, 1536,576,0,1);
+    probe(c.gate_up, 576,1536,1536,2);
+    expired();
+}
+
 double ProjectionScheduler::busiest(std::size_t tiles, std::size_t team) noexcept {
     if (!tiles || !team) return 1.0;
     return static_cast<double>(1 + (tiles-1)/team) / tiles;
 }
 
 std::size_t ProjectionScheduler::select(const Calibration& costs, std::size_t bytes,
-                                        std::size_t tiles, std::size_t cap) noexcept {
+                                        std::size_t tiles, std::size_t cap,
+                                        const Profile* joint) noexcept {
     if (!bytes || tiles < 2 || !(costs.ns_per_byte > 0)) return 1;
+    if (costs.policy == Policy::Stable && bytes < 2*1024*1024) {
+        const auto& p = joint ? *joint :
+            (bytes/tiles > 32*1024 ? costs.down : costs.square);
+        if (!p.tiles || !(p.serial_ns > 0)) return 1;
+        double best = 1;
+        std::size_t selected = 1;
+        for (const auto& s : p.timings) {
+            const auto t = s.team;
+            if (t < 2 || t > tiles || t > cap || bytes/t < 128*1024 ||
+                !(s.gemv_ns > 0 && s.gemv_upper_ns >= s.gemv_ns &&
+                  s.gemv_upper_ns <= 3*s.gemv_ns &&
+                  s.gemv_upper_ns <= 2*p.serial_ns)) break;
+            // Penalize jitter and require extra headroom for larger teams
+            // which can be fast while spinning but costly after a gap.
+            // Two of nine submissions include an idle gap. Charge the
+            // tail premium in that proportion, even on a fast warm pool.
+            const double risk = s.gemv_ns + (2./9)*(s.gemv_upper_ns - s.gemv_ns);
+            const double ratio = risk/p.serial_ns * std::sqrt(busiest(tiles,t)/busiest(p.tiles,t));
+            if (!(ratio < best*(t > 2 ? 0.55 : 0.90))) break;
+            best = ratio;
+            selected = t;
+        }
+        return selected;
+    }
     const double serial = bytes * costs.ns_per_byte;
     double best = serial;
     std::size_t selected = 1;
@@ -106,7 +240,7 @@ std::size_t ProjectionScheduler::select(const Calibration& costs, std::size_t by
         const auto t = sample.team;
         if (t < 2 || t > tiles || t > cap || bytes/t < 128*1024) continue;
         double estimate = serial/std::sqrt(static_cast<double>(t)) + sample.dispatch_ns;
-        if (costs.policy == Policy::Measured) {
+        if (costs.policy != Policy::GapOnly) {
             // For wide streaming matrices a small, cache-resident probe
             // cannot bound bandwidth. Keep the dispatch model there.
             const double share = busiest(tiles, t);
@@ -150,7 +284,8 @@ ProjectionScheduler::Decisions ProjectionScheduler::plan(const DecodeTeams& byte
             cap = std::max(cap, tiles[i]);
         }
         const auto team = select(calibration_, size,
-                                 calibration_.policy == Policy::GapOnly ? cap : total, cap);
+                                 calibration_.policy == Policy::GapOnly ? cap : total, cap,
+                                 first == Projection::Query ? &calibration_.qkv : &calibration_.gate_up);
         for (auto i = begin; i < end; ++i) result.joint[i] = team;
     };
     combine(Projection::Query, Projection::Value);

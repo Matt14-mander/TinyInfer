@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.7.3 multi-shape calibration and tail latency](int4-stable/README.md)
+
 - [P10.7.2.1 tile-aware GEMV calibration](int4-probe-teams/README.md)
 
 - [P10.7.2 calibrated projection scheduler](int4-scheduler/README.md) compares

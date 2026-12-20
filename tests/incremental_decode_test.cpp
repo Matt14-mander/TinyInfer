@@ -681,12 +681,40 @@ void projection_scheduler() {
     measured.samples[0].gemv_upper_ns = 0;
     require(Scheduler::select(measured, 600000, 9) == 1, "missing probe should stay serial");
     Scheduler odd(std::make_shared<cpu::ThreadPool>(3));
+    require(odd.calibration().policy == Scheduler::Policy::Measured, "default scheduler changed");
     require(odd.calibration().samples.size() == 2 &&
             odd.calibration().samples.back().team == 3 && odd.calibration().ns_per_byte > 0,
             "non-power-of-two pool");
     for (const auto& sample : odd.calibration().samples)
         require(sample.gemv_ns > 0 && sample.gemv_upper_ns >= sample.gemv_ns,
                 "missing parallel GEMV sample");
+    Scheduler disabled(odd.pool(), Scheduler::Policy::Stable, std::chrono::microseconds(0));
+    require(disabled.calibration().expired && disabled.calibration().samples.empty() &&
+            disabled.team(32000000,768) == 1, "zero budget must stay serial");
+    Scheduler stable(odd.pool(), Scheduler::Policy::Stable, std::chrono::seconds(5));
+    const auto& c = stable.calibration();
+    require(!c.expired && c.square.tiles == 9 && c.down.tiles == 9 &&
+            c.qkv.tiles == 15 && c.gate_up.tiles == 48, "missing calibration shape");
+    for (const auto* p : {&c.square, &c.qkv, &c.down, &c.gate_up})
+        require(p->serial_ns > 0 && !p->timings.empty() && p->timings.front().team == 2 &&
+                p->timings.back().team <= 3, "invalid calibration team");
+    Scheduler::Calibration risk{};
+    risk.policy = Scheduler::Policy::Stable;
+    risk.ns_per_byte = 0.1;
+    risk.square = {9, 1000, {{2,0,0,0,500,550}, {4,0,0,0,250,450}}};
+    require(Scheduler::select(risk, 280000, 9) == 2 &&
+            Scheduler::select(risk, 600000, 9) == 1 &&
+            Scheduler::select(risk, 280000, 9, 9, &risk.qkv) == 1,
+            "do not substitute square timings for missing deep or joint probes");
+    risk.down = risk.square;
+    require(Scheduler::select(risk, 600000, 9) == 2, "reject volatile four-thread probe");
+    risk.down.timings[1].gemv_upper_ns = 280;
+    require(Scheduler::select(risk, 600000, 9) == 4 &&
+            Scheduler::select(risk, 600000, 9, 2) == 2, "stable gain and thread cap");
+    risk.down.timings.front().gemv_upper_ns = 1100;
+    require(Scheduler::select(risk, 600000, 9, 2) == 2, "occasional wakeups should not dominate");
+    risk.down.timings.front().gemv_upper_ns = 1700;
+    require(Scheduler::select(risk, 600000, 9) == 1, "do not jump past a noisy team");
     Scheduler::Decisions decisions{{2,1,1,1,2,2,3,8}, {4,4,4,1,4,4,3,8}};
     const cpu::DecodeTeams sizes{300000, 60000, 60000, 200000, 500000, 500000, 500000, 30000000};
     const cpu::DecodeTeams tiles{9,3,3,9,24,24,9,768};

@@ -4,15 +4,15 @@ import tempfile
 import unittest
 
 from int4_deploy import ROOT
-from int4_probe_teams import read, summarize, write
+from int4_probe_teams import pool_runs, read, summarize, write
 
 
 class ProbeTests(unittest.TestCase):
-    def copy(self, platform):
+    def copy(self, platform, suite="int4-probe-teams"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
-        source = ROOT / "int4-probe-teams" / platform
+        source = ROOT / suite / platform
         for name in ("offline.txt", "calibration.csv", "decode.csv"):
             (folder / name).write_bytes((source / name).read_bytes())
         return folder, source
@@ -25,6 +25,29 @@ class ProbeTests(unittest.TestCase):
             for row in read(folder / "summary.csv"):
                 self.assertEqual(int(row["steps"]), 768)
                 self.assertLessEqual(float(row["amortized_tok_s"]), float(row["tok_s"]))
+
+    def test_stable_replay(self):
+        for system in ("windows1", "windows2", "linux1", "linux2"):
+            folder, source = self.copy(system, "int4-stable")
+            summarize(folder)
+            self.assertEqual((folder / "summary.csv").read_text(), (source / "summary.csv").read_text())
+            path = folder / "calibration.csv"
+            for field, value in (("expired", "2"), ("square_serial_ns", "nan"),
+                                 ("qkv_upper2_ns", "-1"), ("down_median4_ns", "inf"),
+                                 ("gate_up_serial_ns", "-1")):
+                rows = read(source / path.name)
+                rows[1][field] = value
+                write(path, rows)
+                with self.assertRaises(ValueError):
+                    summarize(folder)
+
+    def test_pool(self):
+        a, b, c = [self.copy(name, "int4-stable")[0] for name in ("linux1", "linux2", "windows1")]
+        for row in pool_runs([a, b]):
+            self.assertEqual(row["steps"], 1536)
+            self.assertIn("text_24_tok_s", row)
+        with self.assertRaises(ValueError):
+            pool_runs([a, c])
 
     def test_invalid_samples(self):
         folder, source = self.copy("linux")

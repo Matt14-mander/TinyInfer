@@ -61,6 +61,7 @@ public:
     }
 
 private:
+    friend class ProjectionScheduler;
     friend class PackedCheckpoint;
     PackedMatMulRhs() = default;
     std::size_t inner_{0};
@@ -96,6 +97,7 @@ public:
                  std::size_t team = 0) const;
     std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
 private:
+    friend class ProjectionScheduler;
     friend class DecodeContext;
     struct Target { const PackedMatMulRhs& weights; Tensor& output; std::size_t team; };
     // Decoder owns the disjoint output buffers and the quantized input.
