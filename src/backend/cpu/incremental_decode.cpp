@@ -240,6 +240,10 @@ std::optional<Int8Options> DecoderPlan::int8_options() const noexcept {
     return std::nullopt;
 }
 
+bool DecoderPlan::memory_mapped() const noexcept {
+    return weights_->embedding.storage().buffer()->read_only();
+}
+
 bool DecoderPlan::preinterleaved() const noexcept {
     return weights_->layers.front().query.preinterleaved();
 }

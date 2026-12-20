@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.6 read-only mapped INT4](mapped-int4/README.md) compares startup,
+  page faults, multi-process sharing and logits on Windows and Linux.
+
 - [P10.6.5 SmolLM2 offline INT4](offline-int4/README.md) measures direct loading
   of prepacked INT4 and mixed INT8 weights and verifies bitwise logits.
 

@@ -1,6 +1,7 @@
 #include "tinyinfer/core/memory/buffer.h"
 
 #include <new>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -24,8 +25,20 @@ Buffer::Buffer(std::size_t size_bytes, std::shared_ptr<Allocator> allocator,
 }
 
 // 释放内存
+Buffer::Buffer(std::shared_ptr<const void> view, std::size_t bytes, std::size_t alignment)
+    : size_bytes_(bytes), alignment_(alignment), allocator_(default_allocator()), view_(std::move(view)) {
+    if (!view_ || !alignment || (alignment & (alignment-1)) ||
+        reinterpret_cast<std::uintptr_t>(view_.get()) % alignment)
+        throw std::invalid_argument("invalid read-only buffer");
+}
+
+void* Buffer::data() {
+    if (view_) throw std::logic_error("cannot modify read-only buffer");
+    return data_;
+}
+
 Buffer::~Buffer() {
-    allocator_->deallocate(data_, size_bytes_, alignment_);
+    if (!view_) allocator_->deallocate(data_, size_bytes_, alignment_);
 }
 
 }  // namespace tinyinfer

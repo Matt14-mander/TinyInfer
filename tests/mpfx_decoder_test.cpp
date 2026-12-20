@@ -90,6 +90,7 @@ void offline_roundtrip(bool tied) {
             auto online = load_mpfx_decoder(path, 3, WeightLayout::Int8Panel64, options);
             export_int8_mpfx(path, file, options);
             rejects<std::runtime_error>([&] { export_int8_mpfx(path, file, options); });
+            rejects<std::invalid_argument>([&] { map_mpfx_decoder(file); });
             auto offline = load_mpfx_decoder(file, 3);
             const auto actual = offline.plan.int8_options();
             if (!actual || actual->group_size != group || actual->fp32_head != mixed ||
@@ -205,6 +206,7 @@ void mixed_roundtrip(bool tied) {
             overrides.max_packed_bytes = bytes;
             export_int4_mpfx(path, file, plan);
             rejects<std::runtime_error>([&] { export_int4_mpfx(path, file, plan); });
+            rejects<std::invalid_argument>([&] { map_mpfx_decoder(file); });
             auto offline = load_mpfx_decoder(file, 3);
             if (!offline.plan.preinterleaved() || offline.plan.int8_options() ||
                 offline.config.tied != tied || offline.plan.packed_weight_bytes() != bytes ||
@@ -265,6 +267,84 @@ void mixed_roundtrip(bool tied) {
     }
 }
 
+void mapped_roundtrip(bool tied) {
+    using namespace tinyinfer::cpu;
+    fixture(tied, 1.f, true, true);
+    const std::string file = std::string(path) + ".aligned";
+    rejects<std::invalid_argument>([&] { map_mpfx_decoder(path); });
+    for (std::size_t group : {32, 64, 128}) {
+        Int4Plan plan;
+        plan.quantization = {group, group == 128};
+        plan.overrides.int8_head = group == 64;
+        plan.overrides.int8_layers.resize(2);
+        plan.overrides.int8_layers[0][5] = true;
+        plan.overrides.int8_layers[1][6] = true;
+        export_mapped_mpfx(path, file, plan);
+        rejects<std::invalid_argument>([&] { map_mpfx_decoder(file, 5); });
+        {
+            auto copied = load_mpfx_decoder(file, 3);
+            auto mapped = map_mpfx_decoder(file, 3);
+            if (!mapped.plan.memory_mapped() || copied.plan.memory_mapped() ||
+                mapped.plan.packed_weight_bytes() != copied.plan.packed_weight_bytes())
+                throw std::runtime_error("incorrect mapped storage");
+            auto a = copied.plan.create_context();
+            // The temporary model is destroyed before the first use of this context.
+            auto b = map_mpfx_decoder(file, 3).plan.create_context();
+            auto c = mapped.plan.create_context();
+            auto equal = [](const tinyinfer::Tensor& x, const tinyinfer::Tensor& y) {
+                if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+                    throw std::runtime_error("mapped logits mismatch");
+            };
+            equal(a.prefill({1, 67}), b.prefill({1, 67}));
+            equal(a.decode(72), b.decode(72));
+            rejects<std::length_error>([&] { b.decode(0); });
+            b.reset();
+            equal(b.prefill({1}), c.prefill({1}));
+            equal(b.decode(33), c.decode(33));
+        }
+        std::ifstream input(file, std::ios::binary);
+        const std::string original((std::istreambuf_iterator<char>(input)), {});
+        input.close();
+        if (original.substr(0,8) != "MPFQ0003") throw std::runtime_error("missing aligned tag");
+        auto malformed = [&](std::string data) {
+            std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), data.size());
+            rejects<std::exception>([&] { map_mpfx_decoder(file); });
+            rejects<std::exception>([&] { load_mpfx_decoder(file); });
+        };
+        malformed("");
+        malformed(original.substr(0, 9));
+        malformed(original.substr(0, original.size()-1));
+        malformed(original + "x");
+        for (auto offset : std::vector<std::size_t>{56, 58, 64, original.size()-1}) {
+            auto data = original;
+            data[offset] ^= 1;
+            malformed(data);
+        }
+        std::filesystem::remove(file);
+    }
+}
+
+void immutable_buffer() {
+    using namespace tinyinfer;
+    auto owner = std::make_shared<std::array<float, 2>>(std::array<float, 2>{4, 7});
+    std::weak_ptr<const void> weak = owner;
+    {
+        auto buffer = std::make_shared<Buffer>(std::shared_ptr<const void>(owner, owner->data()),
+                                               2*sizeof(float), alignof(float));
+        owner.reset();
+        auto t = Tensor::from_storage({2}, DataType::Float32, Storage(buffer, 0, 2*sizeof(float)));
+        auto slice = t.narrow(0, 1, 1);
+        rejects<std::logic_error>([&] { t.data<float>(); });
+        rejects<std::logic_error>([&] { slice.at(0) = 2; });
+        rejects<std::logic_error>([&] { buffer->data(); });
+        if (std::as_const(slice).at(0) != 7) throw std::runtime_error("bad immutable slice");
+        auto copy = slice;
+        copy.at(0) = 2;
+        if (std::as_const(slice).at(0) != 7) throw std::runtime_error("aliased deep copy");
+    }
+    if (!weak.expired()) throw std::runtime_error("immutable buffer leaked");
+}
+
 void selection_file() {
     using namespace tinyinfer::cpu;
     const std::string name = std::string(path) + ".plan";
@@ -284,6 +364,7 @@ void selection_file() {
 
 int main() try {
     using tinyinfer::cpu::load_mpfx_decoder;
+    immutable_buffer();
     selection_file();
     for (bool tied : {true, false}) {
         fixture(tied);
@@ -322,6 +403,7 @@ int main() try {
         rejects<std::length_error>([&]{ ctx.decode(1); });
         offline_roundtrip(tied);
         mixed_roundtrip(tied);
+        mapped_roundtrip(tied);
     }
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 0); });
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 5); });

@@ -36,10 +36,10 @@ public:
     // In-place conversion to W8A8-only K4 blocks. Logical shape and scales stay unchanged.
     void preinterleave_w8a8();
     bool preinterleaved() const noexcept { return preinterleaved_; }
-    const std::uint8_t* int4_data() const noexcept { return nibbles_.data(); }
-    const std::int8_t* int8_data() const noexcept { return quantized_.data(); }
+    const std::uint8_t* int4_data() const noexcept { return mapped_int4_ ? mapped_int4_.get() : nibbles_.data(); }
+    const std::int8_t* int8_data() const noexcept { return mapped_int8_ ? mapped_int8_.get() : quantized_.data(); }
     // [ceil(K/group_size()), N], one symmetric scale per output column.
-    const float* scales() const noexcept { return scales_.data(); }
+    const float* scales() const noexcept { return mapped_scales_ ? mapped_scales_.get() : scales_.data(); }
     // FP32 accessors are unavailable for quantized weights.
     std::size_t row_stride() const noexcept {
         if (layout_ == WeightLayout::Int8Panel64 || layout_ == WeightLayout::Int4K4) return 0;
@@ -47,12 +47,16 @@ public:
     }
     // Start of a column at k=0. Successive K values are row_stride() apart.
     const float* column_data(std::size_t col) const noexcept {
-        if (data_.empty()) return nullptr;
+        if (!data()) return nullptr;
         if (layout_ == WeightLayout::RowMajor) return data() + col;
         return data() + (col / 64) * inner_ * 64 + col % 64;
     }
-    const float* data() const noexcept { return data_.empty() ? nullptr : data_.data(); }
+    const float* data() const noexcept {
+        if (mapped_fp32_) return mapped_fp32_.get();
+        return data_.empty() ? nullptr : data_.data();
+    }
     std::size_t size_bytes() const noexcept {
+        if (mapped_bytes_) return mapped_bytes_;
         return (data_.size() + scales_.size()) * sizeof(float) + quantized_.size() + nibbles_.size();
     }
 
@@ -64,6 +68,10 @@ private:
     WeightLayout layout_{WeightLayout::RowMajor};
     bool preinterleaved_ = false;
     std::size_t group_size_{0};
+    std::shared_ptr<const float> mapped_fp32_, mapped_scales_;
+    std::shared_ptr<const std::int8_t> mapped_int8_;
+    std::shared_ptr<const std::uint8_t> mapped_int4_;
+    std::size_t mapped_bytes_ = 0;
     std::vector<float> data_;
     std::vector<std::int8_t> quantized_;
     std::vector<std::uint8_t> nibbles_;

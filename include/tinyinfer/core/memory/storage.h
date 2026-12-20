@@ -16,7 +16,7 @@ public:
     Storage(std::shared_ptr<Buffer> buffer, std::size_t byte_offset,
             std::size_t size_bytes);
 
-    void* data() noexcept;
+    void* data();
     const void* data() const noexcept;
     std::size_t size_bytes() const noexcept { return size_bytes_; }
     std::size_t byte_offset() const noexcept { return byte_offset_; }

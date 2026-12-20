@@ -66,6 +66,7 @@ public:
     // Subsequent contexts use W8A8 automatically, including the scalar fallback.
     void preinterleave_w8a8();
     bool preinterleaved() const noexcept;
+    bool memory_mapped() const noexcept;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:

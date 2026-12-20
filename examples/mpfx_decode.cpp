@@ -4,18 +4,20 @@
 #include <iostream>
 
 int main(int argc, char** argv) try {
-    if (argc < 3) {
-        std::cerr << "usage: tinyinfer_mpfx_decode model.mpf|model.mpfq token_id [token_id ...]\n";
+    const bool mapped = argc >= 2 && std::string(argv[1]) == "--map";
+    if (argc < (mapped ? 4 : 3)) {
+        std::cerr << "usage: tinyinfer_mpfx_decode [--map] model.mpf|model.mpfq token_id [token_id ...]\n";
         return 2;
     }
     std::vector<std::int32_t> ids;
-    for (int i = 2; i < argc; ++i) {
+    for (int i = mapped ? 3 : 2; i < argc; ++i) {
         std::size_t end = 0;
         const int id = std::stoi(argv[i], &end);
         if (argv[i][end]) throw std::invalid_argument("invalid token ID");
         ids.push_back(id);
     }
-    auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1]);
+    auto model = mapped ? tinyinfer::cpu::map_mpfx_decoder(argv[2])
+                        : tinyinfer::cpu::load_mpfx_decoder(argv[1]);
     auto ctx = model.plan.create_context();
     auto logits = ctx.prefill(ids);
     std::cout << "layers=" << model.config.layers << " vocab=" << model.config.vocabulary

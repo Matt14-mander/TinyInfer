@@ -10,7 +10,7 @@ struct MpfxDecoder {
     DecoderPlan plan;
 };
 
-// Auto-detect MPFX0001 (FP32) or packed MPFQ0001/MPFQ0002 checkpoints.
+// Auto-detect MPFX0001 (FP32) or packed MPFQ0001/MPFQ0002/MPFQ0003 checkpoints.
 MpfxDecoder load_mpfx_decoder(const std::string& path,
                               std::optional<std::int64_t> capacity = std::nullopt);
 // Explicit packing applies only to FP32 source files.
@@ -29,5 +29,11 @@ struct Int4Plan {
 Int4Plan read_int4_plan(const std::string& path);
 void export_int4_mpfx(const std::string& source, const std::string& destination,
                       Int4Plan plan = {});
+
+// MPFQ0003 only. Keep the backing file immutable while plans or contexts exist.
+MpfxDecoder map_mpfx_decoder(const std::string& path,
+                             std::optional<std::int64_t> capacity = std::nullopt);
+void export_mapped_mpfx(const std::string& source, const std::string& destination,
+                        Int4Plan plan = {});
 
 }  // namespace tinyinfer::cpu

@@ -44,6 +44,7 @@ add_library(tinyinfer
     src/model/mpfx.cpp
     src/backend/cpu/mpfx_decoder.cpp
     src/backend/cpu/packed_checkpoint.cpp
+    src/backend/cpu/mapped_file.cpp
     src/model/onnx/import_diagnostic.cpp
     src/model/onnx/operator_registry.cpp
     src/model/onnx/onnx_importer.cpp

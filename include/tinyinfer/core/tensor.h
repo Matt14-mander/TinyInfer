@@ -40,7 +40,7 @@ public:
     std::size_t numel() const noexcept { return layout_.numel(); }
     std::size_t size_bytes() const { return layout_.size_bytes(dtype_); }
     bool is_contiguous() const noexcept { return layout_.is_contiguous(); }
-    void* data() noexcept { return storage_.data(); }
+    void* data() { return storage_.data(); }
     const void* data() const noexcept { return storage_.data(); }
     template <typename T>
     T* data();

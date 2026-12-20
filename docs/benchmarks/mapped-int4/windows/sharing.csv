@@ -1,0 +1,15 @@
+mode,instances,slot,metric,bytes,token
+copy,1,0,private_commit,219025408,284
+copy,2,0,private_commit,219025408,284
+copy,2,1,private_commit,219041792,284
+copy,4,0,private_commit,219025408,284
+copy,4,1,private_commit,219041792,284
+copy,4,2,private_commit,219017216,284
+copy,4,3,private_commit,219013120,284
+map,1,0,private_commit,7315456,284
+map,2,0,private_commit,7315456,284
+map,2,1,private_commit,7290880,284
+map,4,0,private_commit,7315456,284
+map,4,1,private_commit,7290880,284
+map,4,2,private_commit,7307264,284
+map,4,3,private_commit,7278592,284

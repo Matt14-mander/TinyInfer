@@ -73,9 +73,59 @@ void deployment(const char* path, const char* samples, const char* selection) {
               << token << '\n';
 }
 
+struct Faults {
+    std::uint64_t total, major, private_bytes;
+};
+
+Faults faults() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX info{};
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&info),
+                              sizeof(info))) throw std::runtime_error("memory query failed");
+    return {info.PageFaultCount, 0, info.PrivateUsage};
+#elif defined(__linux__) || defined(__APPLE__)
+    rusage info{};
+    if (getrusage(RUSAGE_SELF, &info)) throw std::runtime_error("getrusage failed");
+    return {static_cast<std::uint64_t>(info.ru_minflt + info.ru_majflt),
+            static_cast<std::uint64_t>(info.ru_majflt), 0};
+#else
+    throw std::runtime_error("page fault counters unavailable");
+#endif
+}
+
+void startup(const char* path, const char* samples, std::string_view mode, bool hold) {
+    if (mode != "copy" && mode != "map") throw std::invalid_argument("expected copy or map");
+    std::ifstream input(samples);
+    std::string kind, name;
+    input >> kind >> name;
+    std::vector<std::int32_t> prompt(32);
+    for (auto& id : prompt)
+        if (!(input >> id) || kind != "text") throw std::runtime_error("bad prompt");
+    const auto before = faults();
+    const auto start = Clock::now();
+    auto model = mode == "map" ? map_mpfx_decoder(path, 96) : load_mpfx_decoder(path, 96);
+    const auto loaded = Clock::now();
+    if (model.plan.memory_mapped() != (mode == "map")) throw std::runtime_error("wrong load mode");
+    const auto at_load = faults();
+    auto ctx = model.plan.create_context();
+    ctx.set_thread_pool(std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
+                                                      40, SpinPolicy::Adaptive));
+    const auto y = ctx.prefill(prompt);
+    const auto* p = y.data<float>();
+    const auto token = std::max_element(p, p+y.numel()) - p;
+    const auto first = Clock::now();
+    const auto after = faults();
+    auto ms = [](auto d) { return std::chrono::duration<double,std::milli>(d).count(); };
+    std::cout << std::setprecision(12) << ms(loaded-start) << ',' << ms(first-loaded) << ','
+              << ms(first-start) << ',' << at_load.total-before.total << ','
+              << after.total-at_load.total << ',' << after.major-before.major << ','
+              << peak_bytes() << ',' << after.private_bytes << ',' << token << std::endl;
+    if (hold) std::cin.get();
+}
+
 void verify_mixed(const char* path, const char* packed, const char* plan, const char* samples) {
     auto online = mixed(path, plan);
-    auto offline = mixed(packed, nullptr);
+    auto offline = plan ? mixed(packed, nullptr) : map_mpfx_decoder(packed, 96);
     if (online.plan.packed_weight_bytes() != offline.plan.packed_weight_bytes())
         throw std::runtime_error("packed sizes differ");
     auto a = online.plan.create_context();
@@ -137,6 +187,14 @@ void compare(const MpfxDecoder& online, const MpfxDecoder& offline) {
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && (std::string_view(argv[1]) == "startup" || std::string_view(argv[1]) == "hold")) {
+        startup(argv[2], argv[3], argv[4], std::string_view(argv[1]) == "hold");
+        return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "verify-map") {
+        verify_mixed(argv[2], argv[2], nullptr, argv[3]);
+        return 0;
+    }
     if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "deploy") {
         deployment(argv[2], argv[3], argc == 5 ? argv[4] : nullptr);
         return 0;

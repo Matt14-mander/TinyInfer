@@ -26,14 +26,15 @@ Storage::Storage(std::shared_ptr<Buffer> buffer, std::size_t byte_offset,
 }
 
 // 数据访问接口
-void* Storage::data() noexcept {
+void* Storage::data() {
     if (!buffer_ || !buffer_->data()) return nullptr;
     return static_cast<unsigned char*>(buffer_->data()) + byte_offset_;
 }
 
 const void* Storage::data() const noexcept {
-    if (!buffer_ || !buffer_->data()) return nullptr;
-    return static_cast<const unsigned char*>(buffer_->data()) + byte_offset_;
+    const Buffer* buffer = buffer_.get();
+    if (!buffer || !buffer->data()) return nullptr;
+    return static_cast<const unsigned char*>(buffer->data()) + byte_offset_;
 }
 
 // 获取分配器
