@@ -68,6 +68,10 @@ public:
     static DecoderPlan llama(const Graph& weights, DecoderConfig config, LlamaOptions options);
     // Maximum prompt rows per projection. Use 1 for the serial baseline.
     static constexpr std::int64_t default_chunk_size = 32;
+    // Effective token limit, which may be lower than the checkpoint limit.
+    std::int64_t context_limit() const noexcept;
+    // FP32 K and V payload allocated per context, excluding scratch and allocator overhead.
+    std::size_t dense_kv_bytes() const;
     std::size_t packed_weight_bytes() const noexcept;
     // Physical codes and scales, summed over all layers in Projection order.
     std::array<std::size_t, static_cast<std::size_t>(Projection::Count)>

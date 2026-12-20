@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <limits>
 
 namespace tinyinfer::cpu {
 namespace {
@@ -271,6 +272,21 @@ void DecoderPlan::preinterleave_w8a8() {
         if (layer.gate) layer.gate->preinterleave_w8a8();
     }
     if (weights_->head.layout() == WeightLayout::Int8Panel64) weights_->head.preinterleave_w8a8();
+}
+
+std::int64_t DecoderPlan::context_limit() const noexcept {
+    return weights_->capacity;
+}
+
+std::size_t DecoderPlan::dense_kv_bytes() const {
+    std::size_t bytes = 2 * sizeof(float);
+    for (std::uint64_t factor : {std::uint64_t(context_limit()), std::uint64_t(weights_->kv_width),
+                                 std::uint64_t(weights_->layers.size())}) {
+        if (factor > std::numeric_limits<std::size_t>::max() / bytes)
+            throw std::overflow_error("dense KV payload size overflow");
+        bytes *= static_cast<std::size_t>(factor);
+    }
+    return bytes;
 }
 
 std::size_t DecoderPlan::packed_weight_bytes() const noexcept {

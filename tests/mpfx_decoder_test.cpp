@@ -97,6 +97,8 @@ void offline_roundtrip(bool tied) {
             const auto actual = offline.plan.int8_options();
             if (!actual || actual->group_size != group || actual->fp32_head != mixed ||
                 offline.config.tied != tied || offline.config.context != 4 ||
+                offline.plan.context_limit() != 3 || offline.plan.dense_kv_bytes() != 3*2*2*sizeof(float) ||
+                online.plan.dense_kv_bytes() != offline.plan.dense_kv_bytes() ||
                 offline.plan.packed_weight_bytes() != online.plan.packed_weight_bytes())
                 throw std::runtime_error("wrong MPFQ metadata or storage");
             rejects<std::invalid_argument>([&] { load_mpfx_decoder(file, 0); });
@@ -438,6 +440,8 @@ void segmented_roundtrip(bool tied) {
         for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch,
                             WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive, WeightLoading::AsyncCost}) {
             auto model = map_segmented_mpfx(file, 4, policy);
+            if (model.plan.context_limit() != 4 || model.plan.dense_kv_bytes() != 2*4*64*2*sizeof(float))
+                throw std::runtime_error("mapped GQA KV budget mismatch");
             const auto bytes = model.plan.projection_bytes();
             std::size_t total = 0;
             for (auto n : bytes) total += n;

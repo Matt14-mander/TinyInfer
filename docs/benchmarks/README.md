@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.7.4 CPU quantization acceptance and P11 review](cpu-acceptance/README.md)
+
 - [P10.7.3 multi-shape calibration and tail latency](int4-stable/README.md)
 
 - [P10.7.2.1 tile-aware GEMV calibration](int4-probe-teams/README.md)

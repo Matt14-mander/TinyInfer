@@ -79,7 +79,8 @@ Run run(DecodeContext& ctx, const Tokens& ids, const std::shared_ptr<ThreadPool>
     return result;
 }
 
-void errors(std::ostream& out, const std::string& name, const Run& ref, const Run& test) {
+void errors(std::ostream& out, const std::string& name, const Run& ref, const Run& test,
+            const char* mode = nullptr) {
     for (int i = 0; i <= steps; ++i) {
         const auto n = ref.logits[i].numel();
         if (n != test.logits[i].numel()) throw std::runtime_error("vocab size mismatch");
@@ -97,6 +98,7 @@ void errors(std::ostream& out, const std::string& name, const Run& ref, const Ru
             ab += x*y;
         }
         if (!aa || !bb) throw std::runtime_error("zero norm logits");
+        if (mode) out << mode << ',';
         out << name << ',' << i << ',' << n << ',' << abs/n << ',' << std::sqrt(sq/n) << ','
             << peak << ',' << ab/std::sqrt(aa*bb) << ',' << (std::max_element(a,a+n)-a)
             << ',' << (std::max_element(b,b+n)-b) << '\n';
@@ -229,6 +231,91 @@ MpfxDecoder load_variant(const char* path, const std::string& name, const char* 
     return candidate;
 }
 
+// P10.7.4 uses the same G64 granularity and source checkpoint throughout.
+constexpr const char* modes[] = {"fp32", "w8a32", "w8a8", "w4a8", "mixed"};
+
+MpfxDecoder acceptance_model(const char* path, const std::string& mode, const char* plan) {
+    if (mode == "fp32") return load_mpfx_decoder(path,256,WeightLayout::Panel64);
+    if (mode == "w4a8") return load_variant(path,"g64");
+    if (mode == "mixed") {
+        const auto mixed = read_int4_plan(plan);
+        if (mixed.quantization.group_size != 64)
+            throw std::invalid_argument("expected G64 mixed plan");
+        return load_mpfx_decoder(path,256,WeightLayout::Int4K4,mixed.quantization,mixed.overrides);
+    }
+    if (mode != "w8a32" && mode != "w8a8") throw std::invalid_argument("bad precision");
+    auto model = load_mpfx_decoder(path,256,WeightLayout::Int8Panel64,{64,false});
+    if (mode == "w8a8") model.plan.preinterleave_w8a8();
+    return model;
+}
+
+void configure(DecodeContext& ctx, const std::shared_ptr<ThreadPool>& pool,
+               const std::string& mode) {
+    if (ctx.w8a8_kernel().has_value() != (mode != "fp32" && mode != "w8a32"))
+        throw std::runtime_error("unexpected activation precision");
+    ctx.set_thread_pool(pool);
+    ctx.enable_joint_decode();
+}
+
+void score_mode(const char* path, const char* input, const char* plan,
+                const std::string& mode, const std::filesystem::path& dir) {
+    const auto start = Clock::now();
+    auto model = acceptance_model(path,mode,plan);
+    const auto load_ms = ms(start);
+    auto ctx = model.plan.create_context();
+    configure(ctx,std::make_shared<ThreadPool>(4),mode);
+    const auto ids = samples(input).front().second;
+    const auto first = Clock::now();
+    best(ctx.prefill(Tokens(ids.begin(),ids.begin()+prompt)));
+    const auto first_ms = ms(first);
+    std::cout << load_ms << ',' << first_ms << ',';
+    report_memory(model,ctx,mode);
+    quality(ctx,input,model.config.eos,dir);
+}
+
+// Rotate across documents, keeping one context per mode. Compare the same
+// teacher-forced positions only after all timed forwards for that document.
+void acceptance_timing(const char* path, const char* input, const char* plan,
+                       const std::filesystem::path& dir) {
+    auto pool = std::make_shared<ThreadPool>(4);
+    std::vector<std::unique_ptr<DecodeContext>> contexts;
+    for (auto mode : modes) {
+        auto model = acceptance_model(path,mode,plan);
+        std::unique_ptr<DecodeContext> ctx(new DecodeContext(model.plan.create_context()));
+        configure(*ctx,pool,mode);
+        contexts.push_back(std::move(ctx));
+    }
+    const auto texts = samples(input);
+    auto times = csv(dir/"time.csv","text,slot,mode,step,ms");
+    auto diff = csv(dir/"errors.csv","mode,text,step,vocab,mae,rmse,max_abs,cosine,fp_top1,top1");
+    for (std::size_t doc = 0; doc < texts.size(); ++doc) {
+        const auto& [name,ids] = texts[doc];
+        const Tokens prefix(ids.begin(),ids.begin()+prompt);
+        std::array<Run,std::size(modes)> results;
+        for (std::size_t slot = 0; slot < contexts.size(); ++slot) {
+            const auto id = (doc+slot)%contexts.size();
+            auto& ctx = *contexts[id];
+            ctx.reset();
+            if (!doc) {
+                ctx.prefill(prefix);
+                ctx.decode(ids[prompt]);
+                ctx.reset();
+            }
+            std::array<double,steps+1> elapsed{};
+            auto& logits = results[id].logits;
+            for (int i = 0; i <= steps; ++i) {
+                const auto start = Clock::now();
+                logits[i] = i ? ctx.decode(ids[prompt+i-1]) : ctx.prefill(prefix);
+                elapsed[i] = ms(start);
+            }
+            for (int i = 0; i <= steps; ++i)
+                times << name << ',' << slot << ',' << modes[id] << ',' << i << ',' << elapsed[i] << '\n';
+        }
+        for (std::size_t id = 0; id < contexts.size(); ++id)
+            errors(diff,name,results.front(),results[id],modes[id]);
+    }
+}
+
 void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir,
            const char* plan_path = nullptr) {
     auto candidate = load_variant(path,name,plan_path);
@@ -351,7 +438,11 @@ void micro(int k, int n, int loops) {
 
 int main(int argc, char** argv) try {
     std::cout << std::setprecision(10);
-    if (argc == 2 && std::string(argv[1]) == "micro") {
+    if (argc == 7 && std::string(argv[3]) == "score") {
+        score_mode(argv[1],argv[2],argv[4],argv[5],argv[6]);
+    } else if (argc == 6 && std::string(argv[3]) == "accept") {
+        acceptance_timing(argv[1],argv[2],argv[4],argv[5]);
+    } else if (argc == 2 && std::string(argv[1]) == "micro") {
         std::cout << "case,trial,mode,k,n,bytes,ms,digest\n";
         micro(128,64,30000);
         micro(2048,49152,1);
@@ -369,7 +460,7 @@ int main(int argc, char** argv) try {
         sweep(argv[1],argv[2],argv[4],argv[5],argc == 7 ? argv[6] : nullptr);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt accept plan dir|score plan mode dir|w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
