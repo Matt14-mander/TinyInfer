@@ -90,6 +90,31 @@ void check_floats(const float* data, std::size_t count, bool positive = false) {
 }
 }  // namespace
 
+void CheckedBlocks::check(std::size_t index) const {
+    const auto& block = blocks.at(index);
+    std::call_once(flags[index], [&] {
+        const auto* p = block.data;
+        const auto n = block.size;
+        std::uint64_t digest = 14695981039346656037ULL;
+        update(digest, p, n + pad(n));
+        if (digest != block.checksum)
+            throw std::runtime_error("MPFQ segment checksum mismatch at " + std::to_string(index));
+        for (std::size_t i = n; i < n + pad(n); ++i)
+            if (p[i]) throw std::runtime_error("invalid MPFQ segment padding");
+        if (block.type == BlockType::Float || block.type == BlockType::Scale)
+            check_floats(reinterpret_cast<const float*>(p), n/4, block.type == BlockType::Scale);
+        else if (block.type == BlockType::Int4) {
+            for (std::size_t i = 0; i < n; ++i)
+                if (!(p[i] & 15) || !(p[i] >> 4)) throw std::runtime_error("invalid MPFQ nibble");
+        } else if (std::find(p, p+n, 128) != p+n)
+            throw std::runtime_error("invalid signed MPFQ weight");
+    });
+}
+
+void CheckedBlocks::group(std::size_t index) const {
+    for (auto i = boundaries.at(index); i < boundaries.at(index+1); ++i) check(i);
+}
+
 MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity) {
     std::ifstream file(path, std::ios::binary);
     char tag[magic_size];
@@ -107,6 +132,17 @@ const unsigned char* PackedCheckpoint::take(std::size_t bytes) {
     const auto* p = mapping_.get() + offset_;
     offset_ += bytes;
     update(hash_, p, bytes);
+    return p;
+}
+
+// Derive addresses from validated dimensions. Do not touch payload pages here.
+const unsigned char* PackedCheckpoint::view(std::size_t bytes, BlockType type) {
+    if (!segments) return take(bytes);
+    if (bytes > size_-offset_ || pad(bytes) > size_-offset_-bytes)
+        throw std::runtime_error("truncated MPFQ segment");
+    const auto* p = mapping_.get()+offset_;
+    segments->blocks.push_back({p, bytes, type});
+    offset_ += bytes + pad(bytes);
     return p;
 }
 
@@ -165,7 +201,12 @@ void PackedCheckpoint::header(std::optional<std::int64_t> capacity, bool k4) {
     check_options(options.int8);
     if (options.capacity <= 0 || options.capacity > c.context)
         throw std::invalid_argument("decoder capacity outside MPFQ context range");
-    const auto expected = file_bytes(c, options, aligned_);
+    auto expected = file_bytes(c, options, aligned_);
+    if (segments) {
+        const auto embeddings = (c.vocabulary + CheckedBlocks::rows-1)/CheckedBlocks::rows;
+        // One checksum per embedding chunk, norm, code array and scale array.
+        expected += 8*(embeddings + 1 + (options.int8.fp32_head ? 1 : 2) + 16*c.layers);
+    }
     padding(magic_size + 12*4 + options.int4.int8_layers.size());
     if (mapping_) {
         if (expected != size_) throw std::runtime_error("mapped MPFQ file length mismatch");
@@ -183,10 +224,20 @@ Tensor PackedCheckpoint::tensor(const Shape& shape) {
     if (mapping_) {
         TensorLayout layout(shape);
         const auto bytes = layout.size_bytes(DataType::Float32);
-        const auto* p = take(bytes);
+        const auto* p = mapping_.get()+offset_;
+        if (segments && shape.size() == 2) {
+            const auto chunk = CheckedBlocks::rows * config.hidden * sizeof(float);
+            for (std::size_t pos = 0; pos < bytes; pos += chunk)
+                view(std::min(chunk, bytes-pos), BlockType::Float);
+            segments->boundaries.push_back(segments->blocks.size());
+        } else {
+            view(bytes, BlockType::Float);
+        }
         auto owner = std::make_shared<Buffer>(std::shared_ptr<const void>(mapping_, p), bytes, 64);
-        check_floats(reinterpret_cast<const float*>(p), layout.numel());
-        padding(bytes);
+        if (!segments) {
+            check_floats(reinterpret_cast<const float*>(p), layout.numel());
+            padding(bytes);
+        }
         return Tensor::from_storage(shape, DataType::Float32, Storage(std::move(owner), 0, bytes));
     }
     Tensor t(shape);
@@ -202,44 +253,44 @@ PackedMatMulRhs PackedCheckpoint::matrix(std::size_t k, std::size_t n, Projectio
     w.inner_ = k;
     w.columns_ = n;
     w.layout_ = layout(options, kind, layer);
-    auto block = [&](auto& owned, auto& view, std::size_t count) {
+    auto block = [&](auto& owned, auto& target, std::size_t count, BlockType type) {
         using T = typename std::decay_t<decltype(owned)>::value_type;
         const auto bytes = count*sizeof(T);
         if (mapping_) {
-            const auto* p = take(bytes);
+            const auto* p = view(bytes, type);
             if (reinterpret_cast<std::uintptr_t>(p) % 64)
                 throw std::runtime_error("misaligned MPFQ matrix");
-            view = std::shared_ptr<const T>(mapping_, reinterpret_cast<const T*>(p));
+            target = std::shared_ptr<const T>(mapping_, reinterpret_cast<const T*>(p));
             w.mapped_bytes_ += bytes;
         } else {
             owned.resize(count);
             read(owned.data(), bytes);
         }
-        padding(bytes);
+        if (!segments) padding(bytes);
     };
     if (w.layout_ == WeightLayout::Panel64) {
         w.layout_ = n % 64 ? WeightLayout::RowMajor : WeightLayout::Panel64;
-        block(w.data_, w.mapped_fp32_, k*n);
-        check_floats(w.data(), k*n);
+        block(w.data_, w.mapped_fp32_, k*n, BlockType::Float);
+        if (!segments) check_floats(w.data(), k*n);
     } else {
         w.group_size_ = options.int8.group_size;
         w.preinterleaved_ = options.layout == WeightLayout::Int4K4;
         if (w.layout_ == WeightLayout::Int4K4) {
-            block(w.nibbles_, w.mapped_int4_, k*n/2);
+            block(w.nibbles_, w.mapped_int4_, k*n/2, BlockType::Int4);
             // Symmetric [-7,7] uses bias 8. Zero is reserved.
             const auto* codes = w.int4_data();
-            for (std::size_t i = 0; i < k*n/2; ++i)
+            for (std::size_t i = 0; !segments && i < k*n/2; ++i)
                 if (!(codes[i] & 15) || !(codes[i] >> 4))
                     throw std::runtime_error("invalid MPFQ nibble");
         } else {
-            block(w.quantized_, w.mapped_int8_, k*n);
+            block(w.quantized_, w.mapped_int8_, k*n, BlockType::Int8);
             const auto* codes = w.int8_data();
-            if (std::find(codes, codes + k*n, -128) != codes + k*n)
+            if (!segments && std::find(codes, codes + k*n, -128) != codes + k*n)
                 throw std::runtime_error("invalid signed MPFQ weight");
         }
         const auto count = ((k-1)/w.group_size_ + 1)*n;
-        block(w.scales_, w.mapped_scales_, count);
-        check_floats(w.scales(), count, true);
+        block(w.scales_, w.mapped_scales_, count, BlockType::Scale);
+        if (!segments) check_floats(w.scales(), count, true);
     }
     return w;
 }
@@ -247,9 +298,25 @@ PackedMatMulRhs PackedCheckpoint::matrix(std::size_t k, std::size_t n, Projectio
 void PackedCheckpoint::finish() {
     std::uint64_t stored;
     if (mapping_) {
+        if (segments) {
+            for (auto& b : segments->blocks) read(&b.checksum, sizeof(b.checksum));
+        }
         if (size_-offset_ != sizeof(stored)) throw std::runtime_error("incomplete mapped MPFQ");
         std::memcpy(&stored, mapping_.get()+offset_, sizeof(stored));
         if (stored != hash_) throw std::runtime_error("invalid mapped MPFQ checksum");
+        if (segments) {
+            const auto& blocks = segments->blocks;
+            segments->flags = std::make_unique<std::once_flag[]>(blocks.size());
+            if (policy_ == WeightLoading::Eager) {
+                for (std::size_t i = 0; i < blocks.size(); ++i) segments->check(i);
+            } else if (policy_ == WeightLoading::Prefetch) {
+                const auto* start = blocks.at(segments->boundaries.front()).data;
+                const auto& last = blocks.back();
+                prefetch_weights(start, last.data + last.size - start);
+            } else if (policy_ != WeightLoading::OnDemand) {
+                throw std::invalid_argument("invalid weight loading policy");
+            }
+        }
         return;
     }
     if (!file_.read(reinterpret_cast<char*>(&stored), sizeof(stored)) || stored != hash_ ||
@@ -258,7 +325,7 @@ void PackedCheckpoint::finish() {
 }
 
 static void export_packed(const std::string& source, const std::string& destination, LlamaOptions o,
-                          bool aligned = false) {
+                          bool aligned = false, bool segmented = false) {
     check_platform();
     check_options(o.int8);
     const auto model = mpfx::ModelWeights::load(source);
@@ -273,7 +340,7 @@ static void export_packed(const std::string& source, const std::string& destinat
             for (auto& mask : masks)
                 std::fill_n(mask.begin(), static_cast<std::size_t>(Projection::Up), true);
     }
-    const auto expected = file_bytes(c, o, aligned);
+    auto expected = file_bytes(c, o, aligned);
     // Exclusive creation protects both existing exports and the source itself.
     auto* file = std::fopen(destination.c_str(), "wbx");
     if (!file) throw std::runtime_error("cannot create new MPFQ file: " + destination);
@@ -291,11 +358,21 @@ static void export_packed(const std::string& source, const std::string& destinat
             static constexpr unsigned char zeros[64]{};
             if (aligned && pad(bytes)) write(zeros, pad(bytes));
         };
+        std::vector<std::uint64_t> checksums;
         auto block = [&](const void* ptr, std::size_t bytes) {
+            if (segmented) {
+                const auto header_hash = hash;
+                hash = 14695981039346656037ULL;
+                write(ptr, bytes);
+                padding(bytes);
+                checksums.push_back(hash);
+                hash = header_hash;
+                return;
+            }
             write(ptr, bytes);
             padding(bytes);
         };
-        raw(aligned ? aligned_magic : (k4 ? k4_magic : magic), magic_size);
+        raw(segmented ? "MPFQ0004" : aligned ? aligned_magic : k4 ? k4_magic : magic, magic_size);
         const std::int32_t dims[] = {c.layers, c.hidden, c.intermediate, c.heads, c.kv_heads,
                                      c.vocabulary, c.context, c.eos};
         const std::uint32_t flags = (c.tied ? 1u : 0u) | (o.int8.fp32_head ? 2u : 0u) |
@@ -315,7 +392,10 @@ static void export_packed(const std::string& source, const std::string& destinat
         padding(magic_size + 12*4 + o.int4.int8_layers.size());
         auto tensor = [&](const std::string& name) {
             const auto& t = model->get(name);
-            block(t.data<float>(), t.size_bytes());
+            const auto chunk = segmented && t.rank() == 2
+                ? CheckedBlocks::rows * c.hidden * sizeof(float) : t.size_bytes();
+            for (std::size_t pos = 0; pos < t.size_bytes(); pos += chunk)
+                block(t.data<float>() + pos/4, std::min(chunk, t.size_bytes()-pos));
         };
         auto matrix = [&](const std::string& name, Projection kind, int layer = 0) {
             const auto type = layout(o, kind, layer);
@@ -347,6 +427,11 @@ static void export_packed(const std::string& source, const std::string& destinat
             matrix(prefix + "mlp.up_proj.weight", Projection::Up, i);
             matrix(prefix + "mlp.down_proj.weight", Projection::Down, i);
             matrix(prefix + "mlp.gate_proj.weight", Projection::Gate, i);
+        }
+        if (segmented) {
+            const auto bytes = checksums.size()*sizeof(std::uint64_t);
+            write(checksums.data(), bytes);
+            expected += bytes;
         }
         raw(&hash, sizeof(hash));
         const int status = std::fclose(file);
@@ -381,5 +466,13 @@ void export_mapped_mpfx(const std::string& source, const std::string& destinatio
     o.int8 = plan.quantization;
     o.int4 = std::move(plan.overrides);
     export_packed(source, destination, std::move(o), true);
+}
+
+void export_segmented_mpfx(const std::string& source, const std::string& destination, Int4Plan plan) {
+    LlamaOptions o;
+    o.layout = WeightLayout::Int4K4;
+    o.int8 = plan.quantization;
+    o.int4 = std::move(plan.overrides);
+    export_packed(source, destination, std::move(o), true, true);
 }
 }  // namespace tinyinfer::cpu

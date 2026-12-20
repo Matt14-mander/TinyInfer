@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 
@@ -16,12 +17,12 @@ void write(std::ofstream& out, T value) {
 }
 
 // Zero residual branches isolate embedding lookup, final RMS and head orientation.
-void fixture(bool tied, float scale = 1.f, bool dense = false, bool wide = false) {
+void fixture(bool tied, float scale = 1.f, bool dense = false, bool wide = false, int wide_vocab = 128) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.write("MPFX0001", 8);
     const int layers = wide ? 2 : 1;
-    const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? 128 : 3;
+    const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? wide_vocab : 3;
     const int heads = wide ? 2 : 1;
     for (std::int32_t n : {layers, h, f, heads, 1, vocab, 4, 2}) write(out, n);
     write(out, 0.5f);
@@ -324,6 +325,107 @@ void mapped_roundtrip(bool tied) {
     }
 }
 
+void segmented_roundtrip(bool tied) {
+    using namespace tinyinfer::cpu;
+    fixture(tied, 1.f, true, true);
+    const std::string file = std::string(path) + ".segments";
+    for (std::size_t group : {32, 128, 64}) {
+        Int4Plan plan;
+        plan.quantization = {group, group == 128};
+        plan.overrides.int8_head = group == 64;
+        plan.overrides.int8_layers.resize(2);
+        plan.overrides.int8_layers[0][1] = true;
+        plan.overrides.int8_layers[1][5] = true;
+        export_segmented_mpfx(path, file, plan);
+        auto ref = load_mpfx_decoder(path, 4, WeightLayout::Int4K4,
+                                     plan.quantization, plan.overrides);
+        auto baseline = ref.plan.create_context();
+        const auto first = baseline.prefill({0, 32, 67});
+        const auto next = baseline.decode(127);
+        for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch}) {
+            auto model = map_segmented_mpfx(file, 4, policy);
+            auto run = [&] {
+                auto ctx = model.plan.create_context();
+                auto equal = [](const tinyinfer::Tensor& x, const tinyinfer::Tensor& y) {
+                    if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+                        throw std::runtime_error("segmented logits mismatch");
+                };
+                equal(first, ctx.prefill({0, 32, 67}));
+                equal(next, ctx.decode(127));
+                ctx.reset();
+                equal(first, ctx.prefill({0, 32, 67}));
+            };
+            auto concurrent = std::async(std::launch::async, run);
+            run();
+            concurrent.get();
+        }
+        rejects<std::invalid_argument>([&] { map_mpfx_decoder(file); });
+        rejects<std::invalid_argument>([&] { map_segmented_mpfx(file, 5); });
+        if (group != 64) std::filesystem::remove(file);
+    }
+    std::ifstream input(file, std::ios::binary);
+    const std::string original((std::istreambuf_iterator<char>(input)), {});
+    input.close();
+    auto replace = [&](std::string data) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), data.size());
+    };
+    constexpr std::size_t embedding = 64;
+    constexpr std::size_t chunk = 32*128*4;
+    constexpr std::size_t head = embedding + 4*chunk + 128*4;
+    constexpr std::size_t layer = head + 128*128 + 128*2*4;
+    for (auto offset : {embedding + 3*chunk, head, layer}) {
+        auto data = original;
+        data.at(offset) ^= 1;
+        replace(data);
+        rejects<std::runtime_error>([&] { map_segmented_mpfx(file, 4); });
+        for (auto policy : {WeightLoading::OnDemand, WeightLoading::Prefetch}) {
+            // The context alone retains both the mapping and the validation state.
+            auto ctx = map_segmented_mpfx(file, 4, policy).plan.create_context();
+            if (offset < head) {
+                ctx.prefill({1, 2});
+                rejects<std::runtime_error>([&] { ctx.decode(127); });
+                if (ctx.length() != 2) throw std::runtime_error("failed decode committed");
+                ctx.decode(31);
+            } else {
+                for (int attempt = 0; attempt < 2; ++attempt)
+                    rejects<std::runtime_error>([&] { ctx.prefill({1}); });
+                if (ctx.length()) throw std::runtime_error("failed prefill committed");
+            }
+        }
+    }
+    for (auto offset : {std::size_t(56), original.size()-9, original.size()-1}) {
+        auto data = original;
+        data[offset] ^= 1;
+        replace(data);
+        rejects<std::exception>([&] { map_segmented_mpfx(file, 4, WeightLoading::OnDemand); });
+    }
+    replace(original.substr(0, original.size()-1));
+    rejects<std::runtime_error>([&] { map_segmented_mpfx(file, 4, WeightLoading::Prefetch); });
+    std::filesystem::remove(file);
+}
+
+// Last embedding segment has only one row. The INT8 head has a panel tail
+// and its scale block needs alignment padding.
+void segmented_tail() {
+    using namespace tinyinfer::cpu;
+    fixture(false, 1.f, true, true, 129);
+    const std::string file = std::string(path) + ".tail";
+    Int4Plan plan;
+    plan.quantization.group_size = 64;
+    plan.overrides.int8_head = true;
+    export_segmented_mpfx(path, file, plan);
+    {
+        auto a = load_mpfx_decoder(path, 4, WeightLayout::Int4K4,
+                                    plan.quantization, plan.overrides).plan.create_context();
+        auto b = map_segmented_mpfx(file, 4, WeightLoading::OnDemand).plan.create_context();
+        auto x = a.prefill({128, 127});
+        auto y = b.prefill({128, 127});
+        if (x.shape() != y.shape() || std::memcmp(x.data(), y.data(), x.size_bytes()))
+            throw std::runtime_error("segment tail mismatch");
+    }
+    std::filesystem::remove(file);
+}
+
 void immutable_buffer() {
     using namespace tinyinfer;
     auto owner = std::make_shared<std::array<float, 2>>(std::array<float, 2>{4, 7});
@@ -364,6 +466,7 @@ void selection_file() {
 
 int main() try {
     using tinyinfer::cpu::load_mpfx_decoder;
+    segmented_tail();
     immutable_buffer();
     selection_file();
     for (bool tied : {true, false}) {
@@ -404,6 +507,7 @@ int main() try {
         offline_roundtrip(tied);
         mixed_roundtrip(tied);
         mapped_roundtrip(tied);
+        segmented_roundtrip(tied);
     }
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 0); });
     rejects<std::invalid_argument>([]{ load_mpfx_decoder(path, 5); });

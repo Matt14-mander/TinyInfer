@@ -103,6 +103,7 @@ static WeightLayout head_layout(const std::optional<LlamaOptions>& options) {
 }
 
 struct DecoderWeights {
+    std::shared_ptr<const CheckedBlocks> segments;
     Tensor embedding, norm;
     std::optional<Tensor> position;
     std::optional<LlamaOptions> llama;
@@ -113,13 +114,17 @@ struct DecoderWeights {
     float attention_scale;
 
     DecoderWeights(PackedCheckpoint& reader, const mpfx::ModelConfig& c)
-        : embedding(reader.tensor({c.vocabulary, c.hidden})), norm(reader.tensor({c.hidden})),
+        : segments(reader.segments), embedding(reader.tensor({c.vocabulary, c.hidden})), norm(reader.tensor({c.hidden})),
           llama(reader.options), capacity(reader.options.capacity),
           head(reader.matrix(c.hidden, c.vocabulary, Projection::Head)),
           head_width(c.head_dimension()), kv_width(c.kv_width()), group_size(c.heads / c.kv_heads),
           attention_scale(static_cast<float>(1.0 / std::sqrt(static_cast<double>(head_width)))) {
         layers.reserve(c.layers);
-        for (int i = 0; i < c.layers; ++i) layers.emplace_back(reader, c, i);
+        for (int i = 0; i < c.layers; ++i) {
+            if (segments) reader.segments->boundaries.push_back(segments->blocks.size());
+            layers.emplace_back(reader, c, i);
+        }
+        if (segments) reader.segments->boundaries.push_back(segments->blocks.size());
     }
 
     DecoderWeights(const Graph& g, DecoderConfig config, bool legacy,
@@ -210,6 +215,8 @@ DecoderPlan DecoderPlan::llama(const Graph& graph, DecoderConfig config, LlamaOp
 }
 
 void Int4Probe::exchange(DecoderPlan& a, DecoderPlan& b, std::size_t layer, Projection kind) {
+    if (a.weights_->segments || b.weights_->segments)
+        throw std::logic_error("cannot exchange segmented weights");
     if (a.weights_.use_count() != 1 || b.weights_.use_count() != 1)
         throw std::logic_error("calibration requires unshared plans");
     auto matrix = [&](DecoderWeights& w) -> PackedMatMulRhs& {
@@ -380,6 +387,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
     auto up = up_.narrow(0, 0, rows);
     auto activated = activated_.narrow(0, 0, rows);
     for (std::int64_t r = 0; r < rows; ++r) {
+        if (w.segments) w.segments->check(tokens[r] / CheckedBlocks::rows);
         const auto embedding = w.embedding.narrow(0, tokens[r], 1);
         auto dst = input.narrow(0, r, 1);
         if (w.position) ops::add_out(dst, embedding, w.position->narrow(0, pos + r, 1));
@@ -407,6 +415,8 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         else project(kind, x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
+        // Dense weights are covered by the first successful chunk of this context.
+        if (w.segments && pos == 0) w.segments->group(i+1);
         const auto& layer = w.layers[i];
         auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
@@ -490,6 +500,7 @@ Tensor DecodeContext::append(const std::int32_t* tokens, std::size_t count, Deco
     }
     StageTimer timer(active);
     auto last = normalized_.narrow(0, 0, 1);
+    if (weights_->segments && !length_) weights_->segments->group(0);
     weights_->normalize(last, input_.narrow(0, static_cast<std::int64_t>(rows - 1), 1), weights_->norm);
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());

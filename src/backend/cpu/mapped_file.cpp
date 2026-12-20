@@ -1,5 +1,6 @@
 #include "packed_checkpoint.h"
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -53,10 +54,38 @@ std::shared_ptr<const unsigned char> map_file(const std::string& path, std::size
 }
 } // namespace
 
-PackedCheckpoint::PackedCheckpoint(const std::string& path, std::optional<std::int64_t> capacity)
+void prefetch_weights(const unsigned char* begin, std::size_t bytes) {
+#ifdef _WIN32
+    WIN32_MEMORY_RANGE_ENTRY range{const_cast<unsigned char*>(begin), bytes};
+    if (!PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0))
+        throw std::runtime_error("PrefetchVirtualMemory failed");
+#else
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) throw std::runtime_error("invalid page size");
+    const auto extra = reinterpret_cast<std::uintptr_t>(begin) % page;
+    // Linux bounds individual readahead requests. Cover the complete range.
+    auto* address = const_cast<unsigned char*>(begin - extra);
+    bytes += extra;
+    while (bytes) {
+        const auto chunk = std::min(bytes, static_cast<std::size_t>(page)*256);
+        if (madvise(address, chunk, MADV_WILLNEED))
+            throw std::runtime_error("madvise(MADV_WILLNEED) failed");
+        address += chunk;
+        bytes -= chunk;
+    }
+#endif
+}
+
+PackedCheckpoint::PackedCheckpoint(const std::string& path, std::optional<std::int64_t> capacity,
+                                   std::optional<WeightLoading> policy)
     : aligned_(true) {
     mapping_ = map_file(path, size_);
-    if (std::memcmp(mapping_.get(), "MPFQ0003", 8))
+    if (policy) {
+        if (std::memcmp(mapping_.get(), "MPFQ0004", 8))
+            throw std::invalid_argument("segmented loading requires MPFQ0004");
+        policy_ = *policy;
+        segments = std::make_shared<CheckedBlocks>();
+    } else if (std::memcmp(mapping_.get(), "MPFQ0003", 8))
         throw std::invalid_argument("mapping requires aligned MPFQ0003, re-export the FP32 source");
     offset_ = 8;
     header(capacity, true);
@@ -64,5 +93,10 @@ PackedCheckpoint::PackedCheckpoint(const std::string& path, std::optional<std::i
 
 MpfxDecoder map_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity) {
     return PackedCheckpoint(path, capacity).load();
+}
+
+MpfxDecoder map_segmented_mpfx(const std::string& path, std::optional<std::int64_t> capacity,
+                               WeightLoading policy) {
+    return PackedCheckpoint(path, capacity, policy).load();
 }
 } // namespace tinyinfer::cpu

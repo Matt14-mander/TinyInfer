@@ -36,4 +36,12 @@ MpfxDecoder map_mpfx_decoder(const std::string& path,
 void export_mapped_mpfx(const std::string& source, const std::string& destination,
                         Int4Plan plan = {});
 
+// MPFQ0004. Eager validates everything before returning. Deferred policies
+// validate each segment once before use. Keep the file immutable throughout.
+enum class WeightLoading { Eager, OnDemand, Prefetch };
+MpfxDecoder map_segmented_mpfx(const std::string& path, std::optional<std::int64_t> capacity,
+                               WeightLoading policy = WeightLoading::Eager);
+void export_segmented_mpfx(const std::string& source, const std::string& destination,
+                           Int4Plan plan = {});
+
 }  // namespace tinyinfer::cpu

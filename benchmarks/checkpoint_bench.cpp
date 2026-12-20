@@ -93,8 +93,15 @@ Faults faults() {
 #endif
 }
 
+WeightLoading policy(std::string_view mode) {
+    if (mode == "demand") return WeightLoading::OnDemand;
+    if (mode == "prefetch") return WeightLoading::Prefetch;
+    if (mode == "eager") return WeightLoading::Eager;
+    throw std::invalid_argument("invalid segmented load mode");
+}
+
 void startup(const char* path, const char* samples, std::string_view mode, bool hold) {
-    if (mode != "copy" && mode != "map") throw std::invalid_argument("expected copy or map");
+    const bool segmented = mode != "map" && mode != "copy";
     std::ifstream input(samples);
     std::string kind, name;
     input >> kind >> name;
@@ -103,10 +110,12 @@ void startup(const char* path, const char* samples, std::string_view mode, bool 
         if (!(input >> id) || kind != "text") throw std::runtime_error("bad prompt");
     const auto before = faults();
     const auto start = Clock::now();
-    auto model = mode == "map" ? map_mpfx_decoder(path, 96) : load_mpfx_decoder(path, 96);
+    auto model = segmented ? map_segmented_mpfx(path, 96, policy(mode))
+                           : mode == "map" ? map_mpfx_decoder(path, 96) : load_mpfx_decoder(path, 96);
     const auto loaded = Clock::now();
-    if (model.plan.memory_mapped() != (mode == "map")) throw std::runtime_error("wrong load mode");
+    if (model.plan.memory_mapped() != (mode != "copy")) throw std::runtime_error("wrong load mode");
     const auto at_load = faults();
+    const auto load_peak = peak_bytes();
     auto ctx = model.plan.create_context();
     ctx.set_thread_pool(std::make_shared<ThreadPool>(16, ThreadPolicy::Hybrid, CoreAffinity::Unbound,
                                                       40, SpinPolicy::Adaptive));
@@ -119,13 +128,17 @@ void startup(const char* path, const char* samples, std::string_view mode, bool 
     std::cout << std::setprecision(12) << ms(loaded-start) << ',' << ms(first-loaded) << ','
               << ms(first-start) << ',' << at_load.total-before.total << ','
               << after.total-at_load.total << ',' << after.major-before.major << ','
-              << peak_bytes() << ',' << after.private_bytes << ',' << token << std::endl;
+              << peak_bytes() << ',' << after.private_bytes << ',' << token;
+    if (segmented) std::cout << ',' << load_peak << ',' << at_load.major-before.major;
+    std::cout << std::endl;
     if (hold) std::cin.get();
 }
 
-void verify_mixed(const char* path, const char* packed, const char* plan, const char* samples) {
+void verify_mixed(const char* path, const char* packed, const char* plan, const char* samples,
+                  const char* mode = nullptr) {
     auto online = mixed(path, plan);
-    auto offline = plan ? mixed(packed, nullptr) : map_mpfx_decoder(packed, 96);
+    auto offline = mode ? map_segmented_mpfx(packed, 96, policy(mode))
+                        : plan ? mixed(packed, nullptr) : map_mpfx_decoder(packed, 96);
     if (online.plan.packed_weight_bytes() != offline.plan.packed_weight_bytes())
         throw std::runtime_error("packed sizes differ");
     auto a = online.plan.create_context();
@@ -189,6 +202,10 @@ void compare(const MpfxDecoder& online, const MpfxDecoder& offline) {
 int main(int argc, char** argv) try {
     if (argc == 5 && (std::string_view(argv[1]) == "startup" || std::string_view(argv[1]) == "hold")) {
         startup(argv[2], argv[3], argv[4], std::string_view(argv[1]) == "hold");
+        return 0;
+    }
+    if (argc == 6 && std::string_view(argv[1]) == "verify-segments") {
+        verify_mixed(argv[2], argv[3], nullptr, argv[4], argv[5]);
         return 0;
     }
     if (argc == 4 && std::string_view(argv[1]) == "verify-map") {

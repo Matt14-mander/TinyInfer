@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.7 segmented validation and prefetch](prefetch-int4/README.md) compares
+  eager, demand and prefetched loading with the same mapped SmolLM2 weights.
+
 - [P10.6.6 read-only mapped INT4](mapped-int4/README.md) compares startup,
   page faults, multi-process sharing and logits on Windows and Linux.
 
