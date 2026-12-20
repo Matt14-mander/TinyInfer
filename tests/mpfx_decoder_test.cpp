@@ -1,3 +1,4 @@
+#include "../src/backend/cpu/warmup_window.h"
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
 #include <cmath>
@@ -325,6 +326,24 @@ void mapped_roundtrip(bool tied) {
     }
 }
 
+void warmup_window() {
+    using namespace tinyinfer::cpu;
+    for (bool adaptive : {false, true}) {
+        detail::WarmupWindow window(adaptive);
+        WarmupStats stats;
+        stats.window = stats.peak_window = 2;
+        for (int i = 0; i < 8; ++i) window.observe(true, stats);
+        if (stats.window != (adaptive ? 6u : 2u)) throw std::runtime_error("window upper bound");
+        for (int i = 0; i < 5; ++i) window.observe(i == 2, stats);
+        if (stats.window != (adaptive ? 6u : 2u)) throw std::runtime_error("window hysteresis");
+        window.observe(false, stats);
+        if (stats.window != (adaptive ? 5u : 2u)) throw std::runtime_error("window shrink");
+        for (int i = 0; i < 20; ++i) window.observe(false, stats);
+        if (stats.window != (adaptive ? 1u : 2u) || stats.peak_window != (adaptive ? 6u : 2u))
+            throw std::runtime_error("window lower bound or high water mark");
+    }
+}
+
 void segmented_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
     fixture(tied, 1.f, true, true);
@@ -342,7 +361,8 @@ void segmented_roundtrip(bool tied) {
         auto baseline = ref.plan.create_context();
         const auto first = baseline.prefill({0, 32, 67});
         const auto next = baseline.decode(127);
-        for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch}) {
+        for (auto policy : {WeightLoading::Eager, WeightLoading::OnDemand, WeightLoading::Prefetch,
+                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive}) {
             auto model = map_segmented_mpfx(file, 4, policy);
             auto run = [&] {
                 auto ctx = model.plan.create_context();
@@ -358,6 +378,17 @@ void segmented_roundtrip(bool tied) {
             auto concurrent = std::async(std::launch::async, run);
             run();
             concurrent.get();
+            const auto stats = model.plan.warmup_stats();
+            if (policy == WeightLoading::AsyncFixed || policy == WeightLoading::AsyncAdaptive) {
+                if (stats.validated != 3 || stats.waits > 3 || stats.peak_window < 2 ||
+                    stats.window < 1 || stats.window > stats.peak_window || stats.peak_window > 6 ||
+                    (policy == WeightLoading::AsyncFixed && (stats.window != 2 || stats.peak_window != 2)))
+                    throw std::runtime_error("invalid shared warmup counters");
+                // Abandon before first use, including workers blocked on the window.
+                for (int i = 0; i < 3; ++i) map_segmented_mpfx(file, 4, policy);
+            } else if (stats.validated || stats.waits || stats.window || stats.peak_window || stats.wait_ns) {
+                throw std::runtime_error("unexpected background work");
+            }
         }
         rejects<std::invalid_argument>([&] { map_mpfx_decoder(file); });
         rejects<std::invalid_argument>([&] { map_segmented_mpfx(file, 5); });
@@ -378,7 +409,8 @@ void segmented_roundtrip(bool tied) {
         data.at(offset) ^= 1;
         replace(data);
         rejects<std::runtime_error>([&] { map_segmented_mpfx(file, 4); });
-        for (auto policy : {WeightLoading::OnDemand, WeightLoading::Prefetch}) {
+        for (auto policy : {WeightLoading::OnDemand, WeightLoading::Prefetch,
+                            WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive}) {
             // The context alone retains both the mapping and the validation state.
             auto ctx = map_segmented_mpfx(file, 4, policy).plan.create_context();
             if (offset < head) {
@@ -397,7 +429,8 @@ void segmented_roundtrip(bool tied) {
         auto data = original;
         data[offset] ^= 1;
         replace(data);
-        rejects<std::exception>([&] { map_segmented_mpfx(file, 4, WeightLoading::OnDemand); });
+        for (auto policy : {WeightLoading::OnDemand, WeightLoading::AsyncFixed, WeightLoading::AsyncAdaptive})
+            rejects<std::exception>([&] { map_segmented_mpfx(file, 4, policy); });
     }
     replace(original.substr(0, original.size()-1));
     rejects<std::runtime_error>([&] { map_segmented_mpfx(file, 4, WeightLoading::Prefetch); });
@@ -468,6 +501,7 @@ int main() try {
     using tinyinfer::cpu::load_mpfx_decoder;
     segmented_tail();
     immutable_buffer();
+    warmup_window();
     selection_file();
     for (bool tied : {true, false}) {
         fixture(tied);

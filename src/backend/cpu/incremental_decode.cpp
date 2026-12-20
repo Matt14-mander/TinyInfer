@@ -247,6 +247,10 @@ std::optional<Int8Options> DecoderPlan::int8_options() const noexcept {
     return std::nullopt;
 }
 
+WarmupStats DecoderPlan::warmup_stats() const {
+    return weights_->segments ? weights_->segments->stats() : WarmupStats{};
+}
+
 bool DecoderPlan::memory_mapped() const noexcept {
     return weights_->embedding.storage().buffer()->read_only();
 }

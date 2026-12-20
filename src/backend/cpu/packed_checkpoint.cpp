@@ -111,10 +111,6 @@ void CheckedBlocks::check(std::size_t index) const {
     });
 }
 
-void CheckedBlocks::group(std::size_t index) const {
-    for (auto i = boundaries.at(index); i < boundaries.at(index+1); ++i) check(i);
-}
-
 MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity) {
     std::ifstream file(path, std::ios::binary);
     char tag[magic_size];
@@ -313,6 +309,8 @@ void PackedCheckpoint::finish() {
                 const auto* start = blocks.at(segments->boundaries.front()).data;
                 const auto& last = blocks.back();
                 prefetch_weights(start, last.data + last.size - start);
+            } else if (policy_ == WeightLoading::AsyncFixed || policy_ == WeightLoading::AsyncAdaptive) {
+                segments->start(mapping_, policy_ == WeightLoading::AsyncAdaptive);
             } else if (policy_ != WeightLoading::OnDemand) {
                 throw std::invalid_argument("invalid weight loading policy");
             }

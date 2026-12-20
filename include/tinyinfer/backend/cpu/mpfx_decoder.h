@@ -38,7 +38,8 @@ void export_mapped_mpfx(const std::string& source, const std::string& destinatio
 
 // MPFQ0004. Eager validates everything before returning. Deferred policies
 // validate each segment once before use. Keep the file immutable throughout.
-enum class WeightLoading { Eager, OnDemand, Prefetch };
+// AsyncFixed keeps two groups ahead. AsyncAdaptive adjusts between one and six.
+enum class WeightLoading { Eager, OnDemand, Prefetch, AsyncFixed, AsyncAdaptive };
 MpfxDecoder map_segmented_mpfx(const std::string& path, std::optional<std::int64_t> capacity,
                                WeightLoading policy = WeightLoading::Eager);
 void export_segmented_mpfx(const std::string& source, const std::string& destination,

@@ -7,6 +7,9 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P10.6.8 asynchronous layer warmup](warmup-int4/README.md) compares
+  full prefetch with fixed and adaptive lookahead, including cold TTFT tails,
+  peak memory, continuous Decode and byte-for-byte logits checks.
 - [P10.6.7 segmented validation and prefetch](prefetch-int4/README.md) compares
   eager, demand and prefetched loading with the same mapped SmolLM2 weights.
 

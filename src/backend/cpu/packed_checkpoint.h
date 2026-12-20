@@ -8,6 +8,8 @@ namespace tinyinfer::cpu {
 
 enum class BlockType { Float, Scale, Int4, Int8 };
 
+class LayerWarmup;
+
 struct CheckedBlocks {
     static constexpr std::size_t rows = 32;
     struct Block {
@@ -22,6 +24,10 @@ struct CheckedBlocks {
     std::unique_ptr<std::once_flag[]> flags;
     void check(std::size_t index) const;
     void group(std::size_t index) const;
+    void start(std::shared_ptr<const unsigned char> mapping, bool adaptive);
+    WarmupStats stats() const;
+    // Last member: join workers before destroying flags, descriptors or mapping.
+    std::shared_ptr<LayerWarmup> warmup;
 };
 
 void prefetch_weights(const unsigned char* begin, std::size_t bytes);

@@ -48,6 +48,12 @@ struct LlamaOptions {
     Int4Overrides int4{};
 };
 
+// Plan-wide counters for first use of dense groups, including the output head.
+struct WarmupStats {
+    std::size_t validated = 0, waits = 0, window = 0, peak_window = 0;
+    std::uint64_t wait_ns = 0;
+};
+
 // Pre-norm decoder with vocabulary and widths inferred from named FP32 weights.
 class DecoderPlan {
 public:
@@ -67,6 +73,7 @@ public:
     void preinterleave_w8a8();
     bool preinterleaved() const noexcept;
     bool memory_mapped() const noexcept;
+    WarmupStats warmup_stats() const;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
 private:
