@@ -150,7 +150,7 @@ struct ObservedKv final : cpu::DecoderKvStorage {
     bool fail_begin = false, fail_read = false;
 
     cpu::DecoderKvLayout layout() const noexcept override { return dense->layout(); }
-    void begin_append(std::size_t start, std::size_t count) override {
+    void begin_append(std::size_t start, const std::int32_t*, std::size_t count) override {
         require(start == committed && !end, "unexpected KV transaction");
         ++begins;
         if (fail_begin) throw std::bad_alloc();

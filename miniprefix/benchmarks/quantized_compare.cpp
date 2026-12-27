@@ -9,12 +9,16 @@ using namespace miniprefix;
 using namespace tinyinfer::cpu;
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt");
+    const bool paged = argc == 4 && std::string(argv[3]) == "paged";
+    if (argc != 3 && !paged)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
     auto pool = std::make_shared<ThreadPool>(4);
-    auto runner = make_quantized_cpu_runner(model,std::make_shared<ProjectionScheduler>(pool));
+    auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    auto runner = paged ? make_paged_quantized_cpu_runner(model,scheduler,{7,28,0})
+                        : make_quantized_cpu_runner(model,scheduler);
     auto oracle = model.plan.create_context(); // single-thread, no joint projection
     std::ifstream file(argv[2]);
     int texts = 0;
@@ -58,6 +62,8 @@ int main(int argc, char** argv) try {
     const auto stats = runner->stats();
     if (texts != 3 || stats.live_sequences || stats.live_kv_bytes || stats.forward_tokens != 6*length)
         throw std::runtime_error("missing inputs or wrong lifecycle counters");
+    if (paged && (stats.kv_live_blocks || stats.kv_peak_blocks != 28))
+        throw std::runtime_error("unexpected page use");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

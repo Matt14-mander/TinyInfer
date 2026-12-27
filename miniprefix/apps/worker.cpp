@@ -7,7 +7,7 @@
 #include <string_view>
 using namespace miniprefix;
 int main(int argc,char** argv){try{
-    if(argc<4||argc>15)throw std::invalid_argument("usage: miniprefix_worker MODEL cpu|cpu-w8a8|cuda CONTEXT [BATCH TOKENS CHUNK BLOCK_TOKENS KV_BLOCKS PREFIX_BLOCKS MAX_WAITING EVENT_SLOTS HISTORY_CAPACITY HISTORY_TTL_MS DENSE_KV_BYTES]");
+    if(argc<4||argc>15)throw std::invalid_argument("usage: miniprefix_worker MODEL cpu|cpu-w8a8|cpu-w8a8-paged|cuda CONTEXT [BATCH TOKENS CHUNK BLOCK_TOKENS KV_BLOCKS PREFIX_BLOCKS MAX_WAITING EVENT_SLOTS HISTORY_CAPACITY HISTORY_TTL_MS DENSE_KV_BYTES]");
     const int context=std::stoi(argv[3]);std::unique_ptr<ModelRunner> runner;
     KvCacheConfig kv;if(argc>7)kv.block_tokens=std::stoi(argv[7]);if(argc>8)kv.max_blocks=std::stoi(argv[8]);
     if(argc>9)kv.prefix_cache_blocks=std::stoi(argv[9]);
@@ -20,15 +20,17 @@ int main(int argc,char** argv){try{
         if(backend!="cpu-w8a8" || parsed.ec!=std::errc{} || parsed.ptr!=end)
             throw std::invalid_argument("dense KV budget requires cpu-w8a8 and unsigned bytes");
     }
-    if(backend=="cpu-w8a8"){
-        if(kv.prefix_cache_blocks || kv.block_tokens!=KvCacheConfig{}.block_tokens ||
-           kv.max_blocks!=KvCacheConfig{}.max_blocks)
+    if(backend=="cpu-w8a8" || backend=="cpu-w8a8-paged"){
+        if(backend=="cpu-w8a8" && (kv.prefix_cache_blocks || kv.block_tokens!=KvCacheConfig{}.block_tokens ||
+           kv.max_blocks!=KvCacheConfig{}.max_blocks))
             throw std::invalid_argument("cpu-w8a8 uses dense KV; paged options unsupported");
         using namespace tinyinfer::cpu;
         auto model=load_mpfx_decoder(argv[1],context,WeightLayout::Int8Panel64,{64,false});
         model.plan.preinterleave_w8a8();
         auto pool=std::make_shared<ThreadPool>(4);
-        runner=make_quantized_cpu_runner(std::move(model),std::make_shared<ProjectionScheduler>(pool),dense);
+        auto scheduler=std::make_shared<ProjectionScheduler>(pool);
+        if(backend=="cpu-w8a8-paged")runner=make_paged_quantized_cpu_runner(std::move(model),scheduler,kv);
+        else runner=make_quantized_cpu_runner(std::move(model),scheduler,dense);
     }
     else if(backend=="cpu")runner=make_cpu_runner(ModelWeights::load(argv[1]),context,kv);
 #ifdef MINIPREFIX_ENABLE_CUDA

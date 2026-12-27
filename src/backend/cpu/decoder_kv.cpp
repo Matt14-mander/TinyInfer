@@ -43,7 +43,7 @@ public:
 
     // Fixed storage needs no reservation or copying. DecodeContext never
     // exposes discarded rows until each layer has overwritten them.
-    void begin_append(std::size_t, std::size_t) override {}
+    void begin_append(std::size_t, const std::int32_t*, std::size_t) override {}
     void commit() noexcept override {}
     void rollback() noexcept override {}
     void reset() noexcept override {}

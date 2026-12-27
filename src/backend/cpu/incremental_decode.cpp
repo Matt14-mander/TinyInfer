@@ -612,14 +612,16 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     DecodeProfile measured;
     auto* active = profile ? &measured : nullptr;
     const auto limit = static_cast<std::size_t>(input_.shape()[0]);
-    kv_->begin_append(length_, count);
+    kv_->begin_append(length_, tokens, count);
     struct Rollback {
         DecoderKvStorage* storage;
         ~Rollback() { if (storage) storage->rollback(); }
     } guard{kv_.get()};
     std::size_t rows = 0;
     for (std::size_t start = 0; start < count; start += rows) {
-        rows = std::min(limit, count - start);
+        const auto requested = std::min(limit, count - start);
+        rows = kv_->write_limit(length_ + start, requested);
+        if (!rows || rows > requested) throw std::logic_error("invalid KV write limit");
         forward_chunk(tokens + start, static_cast<std::int64_t>(length_ + start),
                       static_cast<std::int64_t>(rows), mode, active);
     }

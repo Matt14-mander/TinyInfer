@@ -1,6 +1,7 @@
 #include "miniprefix/engine.h"
 #include "miniprefix/quantized_cpu_runner.h"
 #include "../../tests/mpfx_fixture.h"
+#include "../src/backend/cpu/paged_decoder_kv.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -131,6 +132,93 @@ void capacity(const MpfxDecoder& model, const std::shared_ptr<ProjectionSchedule
           !failure.runner().stats().kv_reserved_bytes);
 }
 
+void paged(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>& schedule) {
+    auto allocator = std::make_shared<FailOnce>();
+    const auto layout = model.plan.kv_layout();
+    PagedDecoderPool pool({1,6,0},layout,model.config.vocabulary,allocator);
+    auto& manager = pool.manager;
+    {
+        auto a = model.plan.create_context_with_kv(pool.create("a"),allocator);
+        auto b = model.plan.create_context_with_kv(pool.create("b"),allocator);
+        auto ref = model.plan.create_context();
+        a.prefill({1});
+        b.prefill({8,9});
+        const auto original = manager.sequence("a");
+        allocator->countdown = 0; // final logits, after both new pages have been written
+        DecodeProfile profile;
+        profile.chunks = 123;
+        rejects<std::bad_alloc>([&]{ a.append({2,3},&profile); });
+        check(profile.chunks==123 && a.length()==1 && a.projected_rows()==3*layout.layers);
+        check(manager.sequence("a").blocks==original.blocks && manager.sequence("a").tokens==original.tokens);
+        check(manager.stats().kv_live_blocks==3 && manager.stats().kv_peak_blocks==5);
+        const auto actual = a.append({5,6},&profile);
+        const auto expected = ref.prefill({1,5,6});
+        check(!std::memcmp(actual.data(),expected.data(),actual.size_bytes()));
+        const auto& seq = manager.sequence("a");
+        check(profile.chunks==2 && seq.used==3 && seq.tokens==std::vector<TokenId>({1,5,6}));
+        check(seq.blocks.size()==3 && seq.blocks[1]!=seq.blocks[0]+1);
+        a.reset();
+        check(!manager.sequence("a").used && manager.stats().kv_live_blocks==2);
+        ref.reset();
+        const auto next = b.decode(7);
+        check(!std::memcmp(next.data(),ref.prefill({8,9,7}).data(),next.size_bytes()));
+    }
+    check(!manager.stats().kv_live_blocks && !manager.stats().live_sequences);
+
+    {
+        auto store = pool.create("bounded");
+        const TokenId token = 1;
+        store->begin_append(0,&token,1);
+        rejects<std::logic_error>([&]{ store->writable(0,1,1); });
+        rejects<std::logic_error>([&]{ store->prefix(0,1); });
+        // Destruction rolls back an uncommitted transaction before release.
+    }
+    check(!manager.stats().kv_live_blocks && !manager.stats().live_sequences);
+
+    PagedDecoderPool small({1,2,0},layout,model.config.vocabulary,allocator);
+    auto ctx = model.plan.create_context_with_kv(small.create("short"));
+    ctx.prefill({1});
+    rejects<KvCapacityError>([&]{ ctx.append({2,3}); });
+    check(ctx.length()==1 && ctx.projected_rows()==layout.layers && small.manager.stats().kv_live_blocks==1);
+    ctx.decode(2);
+
+    rejects<std::invalid_argument>([&]{ make_paged_quantized_cpu_runner(model,schedule,{2,2,1}); });
+    auto runner = make_paged_quantized_cpu_runner(model,schedule,{2,2,0},allocator);
+    check(runner->reserve_request("a",3)==KvAdmission::Ready);
+    check(runner->reserve_request("b",1)==KvAdmission::Wait && !runner->stats().kv_live_blocks);
+    allocator->countdown=0;
+    rejects<KvCapacityError>([&]{ runner->create("a"); });
+    runner->create("b");
+    auto dense = model.plan.create_context();
+    equal(runner->append("b",{1}),dense.prefill({1}));
+    equal(runner->append("b",{2,3}),dense.append({2,3}));
+    check(runner->stats().kv_live_blocks==2 && runner->stats().forward_tokens==3);
+    runner->release("b");
+    check(runner->reserve_request("c",1)==KvAdmission::Ready);
+    runner->create("c");
+    runner->release_reservation("c");
+    rejects<KvCapacityError>([&]{ runner->append("c",{1,2,3}); });
+    check(!runner->stats().kv_live_blocks);
+    runner->clear();
+    runner->create("d");
+    dense.reset();
+    equal(runner->append("d",{3,4,5}),dense.prefill({3,4,5}));
+    runner->clear();
+
+    runner = make_paged_quantized_cpu_runner(model,schedule,{1,2,0});
+    check(runner->reserve_request("too-long",3)==KvAdmission::Impossible);
+    Engine engine(std::move(runner),{2,1,1,3});
+    engine.submit({"cancel",{1,2},{1}});
+    engine.submit({"wait",{2,3},{1}});
+    engine.step();
+    check(engine.lifecycle_stats().waiting==1 && engine.runner().stats().kv_live_blocks==1);
+    engine.cancel("cancel");
+    while(!engine.idle()) check(engine.step() && !engine.failed());
+    auto events=engine.poll_events();
+    check(events.size()==2 && events[0].finish_reason==FinishReason::Cancelled &&
+          events[1].finish_reason==FinishReason::Length && !engine.runner().stats().kv_live_blocks);
+}
+
 void run() {
     mpfx_test::fixture(path,true,1.f,true,true);
     auto model = load_mpfx_decoder(path,3,WeightLayout::Int8Panel64,{64,false});
@@ -139,6 +227,7 @@ void run() {
     rejects<std::invalid_argument>([&]{ make_quantized_cpu_runner(model,schedule); });
     model.plan.preinterleave_w8a8();
     capacity(model,schedule);
+    paged(model,schedule);
     rejects<std::invalid_argument>([&]{ make_quantized_cpu_runner(model,nullptr); });
     auto bad = model;
     ++bad.config.vocabulary;

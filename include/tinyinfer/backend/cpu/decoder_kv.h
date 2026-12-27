@@ -22,7 +22,10 @@ class DecoderKvStorage {
 public:
     virtual ~DecoderKvStorage() = default;
     virtual DecoderKvLayout layout() const noexcept = 0;
-    virtual void begin_append(std::size_t committed, std::size_t count) = 0;
+    // Token IDs are borrowed for this call only. The storage may snapshot them.
+    virtual void begin_append(std::size_t committed, const std::int32_t* tokens, std::size_t count) = 0;
+    // Return a positive contiguous write length no greater than requested.
+    virtual std::size_t write_limit(std::size_t, std::size_t requested) const { return requested; }
     // Aliasing [count, width] outputs for new rows only. Writes (including
     // in-place RoPE) must be visible to subsequent reads in this transaction.
     virtual DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) = 0;
