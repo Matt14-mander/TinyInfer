@@ -1,7 +1,7 @@
 # CPU 量化推理使用指南
 
 TinyInfer 的 CPU Decoder 可以独立运行 Llama 类增量推理。[五精度验收](benchmarks/cpu-acceptance/README.md)
-使用 SmolLM2-135M-Instruct。MiniPrefix 当前的 CPU 参考 Runner 仍走独立的 FP32 路径。
+使用 SmolLM2-135M-Instruct。MiniPrefix 保留 FP32 参考路径，并提供可选的 [W8A8 Runner](benchmarks/quantized-runner/README.md)。
 
 ## 构建与模型
 

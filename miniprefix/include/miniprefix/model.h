@@ -1,5 +1,6 @@
 #pragma once
 #include "request.h"
+#include "scheduler.h"
 #include "kv_manager.h"
 #include "tinyinfer/model/mpfx.h"
 #include <memory>
@@ -76,6 +77,12 @@ public:
     }
     virtual GenerationResult append_generation(const RequestId& id,const std::vector<TokenId>& tokens){
         return append(id,tokens);
+    }
+    // Single scheduled row, including fallback from a declined batch.
+    // Keep accelerated generation (e.g. CUDA token-only output) by default.
+    virtual GenerationResult append_scheduled(const RequestId& id, const std::vector<TokenId>& tokens,
+                                              SchedulePhase) {
+        return append_generation(id, tokens);
     }
     virtual std::optional<std::vector<GenerationResult>> append_generation_batch(const std::vector<BatchInput>&);
     virtual void release(const RequestId&)=0;

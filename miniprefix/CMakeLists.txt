@@ -13,7 +13,8 @@ add_library(miniprefix_scheduler src/scheduler/scheduler.cpp)
 add_library(MiniPrefix::scheduler ALIAS miniprefix_scheduler)
 target_link_libraries(miniprefix_scheduler PUBLIC MiniPrefix::contracts)
 
-add_library(miniprefix_engine src/model/model.cpp src/backend/cpu/llama_runner.cpp src/engine/engine.cpp)
+add_library(miniprefix_engine src/model/model.cpp src/backend/cpu/llama_runner.cpp
+    src/backend/cpu/quantized_cpu_runner.cpp src/engine/engine.cpp)
 add_library(MiniPrefix::engine ALIAS miniprefix_engine)
 target_link_libraries(miniprefix_engine PUBLIC MiniPrefix::kv MiniPrefix::scheduler TinyInfer::tinyinfer)
 add_executable(miniprefix_worker apps/worker.cpp)
@@ -42,6 +43,8 @@ endif()
 
 # Explicit native stress/profiling entry point; no model download or CTest dependency.
 if(TINYINFER_BUILD_BENCHMARKS)
+    add_executable(miniprefix_quantized_compare benchmarks/quantized_compare.cpp)
+    target_link_libraries(miniprefix_quantized_compare PRIVATE MiniPrefix::engine)
     add_executable(tinyinfer_mpfx_compare benchmarks/mpfx_compare.cpp)
     target_link_libraries(tinyinfer_mpfx_compare PRIVATE MiniPrefix::engine)
 endif()

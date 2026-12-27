@@ -16,7 +16,7 @@ deployment, and reproducible measurements.
 | Core Phase 4 | Complete for the measured static FP32 CPU optimization slice |
 | Core Phase 5 | Complete for initial static FP32 Metal/CUDA support and frozen-target performance gates |
 | Core Phase 6 | A static single-block causal Transformer runs through the CPU Graph runtime. Prepared CPU [specializes equal-shape contiguous FP32 Add](docs/benchmarks/cpu-transformer-first-lowering.md) and [width-4 scale-only LayerNorm](docs/benchmarks/cpu-transformer-layernorm.md) |
-| CPU Decoder P10–P11.1 | [Five-precision SmolLM2 acceptance](docs/benchmarks/cpu-acceptance/README.md) and [transactional multi-token append](docs/benchmarks/cpu-append/README.md) are complete. MiniPrefix runner integration is pending. |
+| CPU Decoder P10–P11.1 | [Five-precision SmolLM2 acceptance](docs/benchmarks/cpu-acceptance/README.md) and [transactional multi-token append](docs/benchmarks/cpu-append/README.md) are complete. MiniPrefix now offers an opt-in [W8A8 CPU runner](docs/benchmarks/quantized-runner/README.md) with dense KV. |
 | MiniPrefix M0–M2 | Architecture, native engine/reference path, and real-model correctness established; preemption/recompute remains deferred |
 | MiniPrefix M3–M4 | GPU forward, resident paged KV, partial-page COW, local generation, and scoped FP32 baselines implemented |
 | MiniPrefix M5 | In progress: exact partial-page prefix reuse, multi-turn history snapshots, cost measurement, and COW/publication optimizations implemented |

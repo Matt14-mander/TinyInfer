@@ -278,6 +278,10 @@ std::int64_t DecoderPlan::context_limit() const noexcept {
     return weights_->capacity;
 }
 
+std::int64_t DecoderPlan::vocabulary_size() const noexcept {
+    return weights_->embedding.shape()[0];
+}
+
 std::size_t DecoderPlan::dense_kv_bytes() const {
     std::size_t bytes = 2 * sizeof(float);
     for (std::uint64_t factor : {std::uint64_t(context_limit()), std::uint64_t(weights_->kv_width),

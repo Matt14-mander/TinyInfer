@@ -28,6 +28,12 @@ class RecordingRunner final:public ModelRunner {
 public:
     std::map<RequestId,std::size_t> hits,positions,restores,publishes;
     std::vector<Call> calls;
+    std::vector<SchedulePhase> phases;
+    GenerationResult append_scheduled(const RequestId& id,const std::vector<TokenId>& tokens,
+                                      SchedulePhase phase) override {
+        phases.push_back(phase);
+        return append_generation(id,tokens);
+    }
     bool invalid_logits=false;
     RequestId failing_request;
     int cleanup_failure=0,clear_calls=0,release_calls=0;
@@ -352,6 +358,18 @@ void stable_decode_priority_and_cancel(){
     assert(engine.idle()&&trace->positions.empty());
 }
 }
-int main(){shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
+void explicit_phases(){
+    auto runner=std::make_unique<RecordingRunner>();auto* trace=runner.get();
+    Engine engine(std::move(runner),{2,4,2,128});
+    engine.submit(request("a",3,2));
+    engine.submit(request("b",3,2));
+    while(!engine.idle())engine.step();
+    // Both one-token prompt tails precede a declined two-row decode batch.
+    using P=SchedulePhase;
+    assert(!engine.failed() && trace->phases==std::vector<P>({
+        P::Prefill,P::Prefill,P::Prefill,P::Prefill,P::Decode,P::Decode}));
+    assert(trace->calls.at(2).input.size()==1 && trace->calls.at(3).input.size()==1);
+}
+int main(){explicit_phases();shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
     lazy_prefix_and_boundary_refill();stable_decode_priority_and_cancel();
     std::cout<<"incremental suffix prefill positions, budgets, interleaving, events and cleanup passed\n";}

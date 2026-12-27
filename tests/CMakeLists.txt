@@ -229,6 +229,9 @@ endif()
 
 # Metric definitions run without model downloads or Python ML dependencies.
 if(TARGET miniprefix_engine)
+    add_executable(miniprefix_quantized_tests ${PROJECT_SOURCE_DIR}/miniprefix/tests/quantized_cpu_runner_test.cpp)
+    target_link_libraries(miniprefix_quantized_tests PRIVATE MiniPrefix::engine)
+    add_test(NAME miniprefix_quantized_tests COMMAND miniprefix_quantized_tests)
     add_executable(miniprefix_cow_tests ${PROJECT_SOURCE_DIR}/miniprefix/tests/cow_test.cpp)
     target_link_libraries(miniprefix_cow_tests PRIVATE MiniPrefix::engine)
     if(MSVC)

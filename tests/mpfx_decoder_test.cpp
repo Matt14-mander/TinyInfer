@@ -1,6 +1,7 @@
 #include "../src/backend/cpu/warmup_window.h"
 #include "tinyinfer/backend/cpu/mpfx_decoder.h"
 
+#include "mpfx_fixture.h"
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -11,63 +12,6 @@
 
 namespace {
 constexpr char path[] = "tinyinfer_decoder_fixture.mpf";
-
-template<class T>
-void write(std::ofstream& out, T value) {
-    out.write(reinterpret_cast<const char*>(&value), sizeof(value));
-}
-
-// Zero residual branches isolate embedding lookup, final RMS and head orientation.
-void fixture(bool tied, float scale = 1.f, bool dense = false, bool wide = false, int wide_vocab = 128) {
-    std::ofstream out(path, std::ios::binary);
-    out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.write("MPFX0001", 8);
-    const int layers = wide ? 2 : 1;
-    const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? wide_vocab : 3;
-    const int heads = wide ? 2 : 1;
-    for (std::int32_t n : {layers, h, f, heads, 1, vocab, 4, 2}) write(out, n);
-    write(out, 0.5f);
-    write(out, 100.f);
-    write<std::uint32_t>(out, tied);
-    write<std::uint32_t>(out, 9*layers + (tied ? 2 : 3));
-    auto tensor = [&](const std::string& name, std::initializer_list<int> shape,
-                      std::vector<float> values = {}) {
-        write<std::uint32_t>(out, static_cast<std::uint32_t>(name.size()));
-        out.write(name.data(), name.size());
-        write<std::uint32_t>(out, static_cast<std::uint32_t>(shape.size()));
-        std::size_t n = 1;
-        for (auto dim : shape) {
-            write<std::int32_t>(out, dim);
-            n *= dim;
-        }
-        write<std::uint64_t>(out, n * sizeof(float));
-        if (dense && values.empty()) {
-            for (std::size_t j = 0; j < n; ++j)
-                values.push_back((static_cast<int>((j + name.size()) % 11) - 5) / 16.f);
-        }
-        values.resize(n);
-        for (float value : values) write(out, value);
-    };
-    if (wide) {
-        tensor("model.embed_tokens.weight", {vocab, h});
-        tensor("model.norm.weight", {h});
-        if (!tied) tensor("lm_head.weight", {h, vocab});
-    } else {
-        tensor("model.embed_tokens.weight", {3, 2}, {1, 0, 0, 1, 3, 4});
-        tensor("model.norm.weight", {2}, {scale, 2});
-        if (!tied) tensor("lm_head.weight", {2, 3}, {5, 6, 7, 8, 9, 10});
-    }
-    for (int layer = 0; layer < layers; ++layer) {
-        const std::string p = "model.layers." + std::to_string(layer) + ".";
-        tensor(p + "input_layernorm.weight", {h}, {1, 1});
-        tensor(p + "post_attention_layernorm.weight", {h}, {1, 1});
-        for (auto proj : {"q", "o"}) tensor(p + "self_attn." + proj + "_proj.weight", {h, h});
-        for (auto proj : {"k", "v"}) tensor(p + "self_attn." + proj + "_proj.weight", {h, h/heads});
-        tensor(p + "mlp.gate_proj.weight", {h, f});
-        tensor(p + "mlp.up_proj.weight", {h, f});
-        tensor(p + "mlp.down_proj.weight", {f, h});
-    }
-}
 
 template<class Error, class F>
 void rejects(F f) {
@@ -83,7 +27,7 @@ void check(const tinyinfer::Tensor& result, std::vector<float> expected) {
 
 void offline_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
-    fixture(tied, 1.f, true);
+    mpfx_test::fixture(path, tied, 1.f, true);
     const std::string file = std::string(path) + "q";
     rejects<std::invalid_argument>([&] { export_int8_mpfx(path, file, {0, false}); });
     for (std::size_t group : {32, 64, 128}) {
@@ -180,7 +124,7 @@ void mixed_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
     const std::string file = std::string(path) + "q";
     rejects<std::invalid_argument>([&] { export_int4_mpfx(path, file); }); // unaligned fixture
-    fixture(tied, 1.f, true, true);
+    mpfx_test::fixture(path, tied, 1.f, true, true);
     Int4Plan selection;
     selection.overrides.int8_layers.resize(1);
     rejects<std::invalid_argument>([&] { export_int4_mpfx(path, file, selection); });
@@ -273,7 +217,7 @@ void mixed_roundtrip(bool tied) {
 
 void mapped_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
-    fixture(tied, 1.f, true, true);
+    mpfx_test::fixture(path, tied, 1.f, true, true);
     const std::string file = std::string(path) + ".aligned";
     rejects<std::invalid_argument>([&] { map_mpfx_decoder(path); });
     for (std::size_t group : {32, 64, 128}) {
@@ -371,7 +315,7 @@ void cost_window() {
 
 void segmented_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
-    fixture(tied, 1.f, true, true);
+    mpfx_test::fixture(path, tied, 1.f, true, true);
     const std::string file = std::string(path) + ".segments";
     for (std::size_t group : {32, 128, 64}) {
         Int4Plan plan;
@@ -563,7 +507,7 @@ void segmented_roundtrip(bool tied) {
 // and its scale block needs alignment padding.
 void segmented_tail() {
     using namespace tinyinfer::cpu;
-    fixture(false, 1.f, true, true, 129);
+    mpfx_test::fixture(path, false, 1.f, true, true, 129);
     const std::string file = std::string(path) + ".tail";
     Int4Plan plan;
     plan.quantization.group_size = 64;
@@ -627,7 +571,7 @@ int main() try {
     cost_window();
     selection_file();
     for (bool tied : {true, false}) {
-        fixture(tied);
+        mpfx_test::fixture(path, tied);
         auto model = load_mpfx_decoder(path, 2);
         if (model.config.tied != tied || model.config.context != 4 || model.config.eos != 2)
             throw std::runtime_error("wrong MPFX metadata");
@@ -672,7 +616,7 @@ int main() try {
     rejects<std::runtime_error>([]{ load_mpfx_decoder(path); });
     std::filesystem::resize_file(path, 60);
     rejects<std::runtime_error>([]{ load_mpfx_decoder(path); });
-    fixture(true, std::numeric_limits<float>::infinity());
+    mpfx_test::fixture(path, true, std::numeric_limits<float>::infinity());
     rejects<std::runtime_error>([]{ load_mpfx_decoder(path); });
     std::filesystem::remove(path);
     return 0;

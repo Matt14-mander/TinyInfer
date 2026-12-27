@@ -12,7 +12,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--backend", choices=("cpu", "cpu-w8a8", "cuda"), default="cpu")
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--raw", action="store_true", help="Do not apply model chat template")
     parser.add_argument("--max-new-tokens", type=int, default=32)

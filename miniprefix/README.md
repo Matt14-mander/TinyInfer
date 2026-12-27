@@ -4,6 +4,10 @@ MiniPrefix 是建立在 TinyInfer 之上的原生 LLM 生成引擎，面向单�
 当前已运行 SmolLM2-135M-Instruct FP32 的 CPU/CUDA 推理闭环，并实现分页 KV、
 非整页精确前缀复用、事务式写时复制（COW）及可复核的成本测量。
 
+MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
+[构建、生成与逐 Token 验收](../docs/benchmarks/quantized-runner/README.md)。
+该后端使用独立 Dense KV，分页和前缀共享仍由原 FP32 后端提供。
+
 ## 当前开发阶段
 
 以下状态按 **2026-11-08 的 main 分支**核对。当前处于 **M5 前缀复用优化及执行路径优化**；

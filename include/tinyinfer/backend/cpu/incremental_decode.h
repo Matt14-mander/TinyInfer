@@ -70,6 +70,7 @@ public:
     static constexpr std::int64_t default_chunk_size = 32;
     // Effective token limit, which may be lower than the checkpoint limit.
     std::int64_t context_limit() const noexcept;
+    std::int64_t vocabulary_size() const noexcept;
     // FP32 K and V payload allocated per context, excluding scratch and allocator overhead.
     std::size_t dense_kv_bytes() const;
     std::size_t packed_weight_bytes() const noexcept;

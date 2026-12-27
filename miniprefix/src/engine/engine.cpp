@@ -168,7 +168,7 @@ bool Engine::step(){
                 }
                 const bool prefilling=work.phase==SchedulePhase::Prefill;
                 const auto count=plan.take_input(work.phase,r.prompt_token_ids.size()-s.prefilled);
-                auto result=results?std::move((*results)[i-group_begin]):runner_->append_generation(r.id,input_for(s,work.phase,count));
+                auto result=results?std::move((*results)[i-group_begin]):runner_->append_scheduled(r.id,input_for(s,work.phase,count),work.phase);
                 if(prefilling){s.prefilled+=count;step_stats_.prefill_tokens+=count;}
                 else step_stats_.decode_tokens+=count;
                 if(s.prefilled<r.prompt_token_ids.size())continue;
