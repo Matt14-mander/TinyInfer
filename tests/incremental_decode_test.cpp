@@ -140,6 +140,80 @@ void retry_and_isolation(const Model& model, const cpu::DecoderPlan& plan,
     check_row(first_a, full_a, 0);
 }
 
+// Wrap the real store to verify the decoder protocol, including failures
+// after earlier chunks have already written their keys and values.
+struct ObservedKv final : cpu::DecoderKvStorage {
+    explicit ObservedKv(cpu::DecoderKvLayout layout) : dense(cpu::make_dense_decoder_kv(layout)) {}
+    std::unique_ptr<cpu::DecoderKvStorage> dense;
+    std::size_t committed = 0, end = 0, begins = 0, commits = 0, rollbacks = 0;
+    mutable std::int64_t visible = 0;
+    bool fail_begin = false, fail_read = false;
+
+    cpu::DecoderKvLayout layout() const noexcept override { return dense->layout(); }
+    void begin_append(std::size_t start, std::size_t count) override {
+        require(start == committed && !end, "unexpected KV transaction");
+        ++begins;
+        if (fail_begin) throw std::bad_alloc();
+        end = start + count;
+        visible = static_cast<std::int64_t>(start);
+    }
+    cpu::DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) override {
+        require(layer == 0 && start == visible && static_cast<std::size_t>(start + count) <= end,
+                "KV write outside transaction");
+        return dense->writable(layer, start, count);
+    }
+    cpu::DecoderKvRows prefix(std::size_t layer, std::int64_t rows) const override {
+        require(rows == ++visible, "noncausal KV read");
+        if (fail_read && rows == static_cast<std::int64_t>(end)) throw std::bad_alloc();
+        return dense->prefix(layer, rows);
+    }
+    void commit() noexcept override { ++commits; committed = end; end = 0; }
+    void rollback() noexcept override { ++rollbacks; end = 0; }
+    void reset() noexcept override { committed = end = 0; }
+};
+
+void storage_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full) {
+    const auto layout = plan.kv_layout();
+    require(layout.dense_bytes() == plan.dense_kv_bytes(), "KV budget differs");
+    rejects<std::invalid_argument>([&]{ plan.create_context_with_kv(nullptr); });
+    for (int field = 0; field < 3; ++field) {
+        auto bad = layout;
+        if (field == 0) ++bad.layers;
+        if (field == 1) ++bad.capacity;
+        if (field == 2) ++bad.width;
+        rejects<std::invalid_argument>([&]{ plan.create_context_with_kv(cpu::make_dense_decoder_kv(bad)); });
+    }
+    rejects<std::overflow_error>([]{ cpu::DecoderKvLayout{2, INT64_MAX, 2}.dense_bytes(); });
+    auto memory = std::make_shared<FailNextAllocation>();
+    {
+        auto store = std::make_unique<ObservedKv>(layout);
+        auto* kv = store.get();
+        auto ctx = plan.create_context_with_kv(std::move(store), memory, 1);
+        rejects<std::invalid_argument>([&]{ ctx.append({-1}); });
+        require(!kv->begins, "invalid input reserved KV");
+        kv->fail_begin = true;
+        rejects<std::bad_alloc>([&]{ ctx.prefill({ids[0]}); });
+        require(!kv->rollbacks && !ctx.length(), "failed begin started transaction");
+        kv->fail_begin = false;
+        check_row(ctx.prefill({ids[0]}), full, 0);
+        cpu::DecodeProfile profile;
+        profile.chunks = 42;
+        kv->fail_read = true;
+        rejects<std::bad_alloc>([&]{ ctx.append(Tokens(ids.size()-1, 0), &profile); });
+        kv->fail_read = false;
+        memory->armed = true;
+        rejects<std::bad_alloc>([&]{ ctx.decode(0, &profile); });
+        require(profile.chunks == 42 && ctx.length() == 1 && kv->committed == 1 &&
+                kv->rollbacks == 2 && kv->commits == 1, "failed append published KV");
+        check_row(ctx.append(Tokens(ids.begin()+1, ids.end())), full, ids.size()-1);
+        require(kv->commits == 2 && kv->committed == ids.size(), "chunk published separately");
+        ctx.reset();
+        require(!kv->committed && !ctx.length(), "reset did not release history");
+        check_row(ctx.prefill({ids[0]}), full, 0);
+    }
+    require(!memory->live, "injected KV context leaked scratch");
+}
+
 void check_model(const char* name) {
     const auto base = std::filesystem::path(TINYINFER_TEST_SOURCE_DIR) / "fixtures" / name;
     const auto model = onnx::OnnxImporter{}.load(base.string() + ".onnx");
@@ -158,6 +232,7 @@ void check_model(const char* name) {
     }
     std::string extra;
     require(!(golden >> extra), "trailing golden data");
+    storage_protocol(plan, samples.front(), full_logits(model, samples.front()));
     retry_and_isolation(model, plan, samples.front(), samples.back());
     const auto counter = std::make_shared<FailNextAllocation>();
     {

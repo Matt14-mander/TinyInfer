@@ -7,7 +7,7 @@ MiniPrefix 是建立在 TinyInfer 之上的原生 LLM 生成引擎，面向单�
 MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 [构建、生成与逐 Token 验收](../docs/benchmarks/quantized-runner/README.md)。
 可通过 `--dense-kv-bytes` 限制 [Dense KV 预算](../docs/benchmarks/dense-serving/README.md)。
-该后端使用独立 Dense KV，分页和前缀共享仍由原 FP32 后端提供。
+该后端通过 [DecoderKvStorage](../docs/benchmarks/decoder-kv/README.md) 使用独立 Dense KV，分页和前缀共享仍由原 FP32 后端提供。
 
 ## 当前开发阶段
 

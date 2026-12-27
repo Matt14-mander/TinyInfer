@@ -318,7 +318,12 @@ void acceptance_timing(const char* path, const char* input, const char* plan,
 
 // Offset four-token windows so every position is observed as an append
 // endpoint. A three-row workspace forces a one-row tail in each full window.
-void verify_append(const char* path, const char* input, const char* plan) {
+void verify_append(const char* path, const char* input, const char* plan, const char* dump) {
+    std::ofstream raw;
+    if (dump) {
+        raw.exceptions(std::ios::failbit | std::ios::badbit);
+        raw.open(dump, std::ios::binary);
+    }
     auto pool = std::make_shared<ThreadPool>(4);
     const auto texts = samples(input);
     constexpr int length = prompt + steps;
@@ -348,6 +353,7 @@ void verify_append(const char* path, const char* input, const char* plan) {
                         throw std::runtime_error(std::string(mode)+" append mismatch: "+name+" at "+std::to_string(end));
                     std::cout << mode << ',' << name << ',' << end << ',' << start << ','
                               << profile.chunks << ',' << target.numel() << ",1\n";
+                    if (dump) raw.write(static_cast<const char*>(actual.data()), actual.size_bytes());
                     start = end;
                 }
                 // A subsequent automatic one-token append must see the same KV.
@@ -360,6 +366,7 @@ void verify_append(const char* path, const char* input, const char* plan) {
             }
         }
     }
+    if (dump) raw.close();
 }
 
 void sweep(const char* path, const char* input, const std::string& name, const std::filesystem::path& dir,
@@ -484,8 +491,8 @@ void micro(int k, int n, int loops) {
 
 int main(int argc, char** argv) try {
     std::cout << std::setprecision(10);
-    if (argc == 5 && std::string(argv[3]) == "verify-append") {
-        verify_append(argv[1],argv[2],argv[4]);
+    if ((argc == 5 || argc == 6) && std::string(argv[3]) == "verify-append") {
+        verify_append(argv[1],argv[2],argv[4],argc == 6 ? argv[5] : nullptr);
     } else if (argc == 7 && std::string(argv[3]) == "score") {
         score_mode(argv[1],argv[2],argv[4],argv[5],argv[6]);
     } else if (argc == 6 && std::string(argv[3]) == "accept") {
@@ -508,7 +515,7 @@ int main(int argc, char** argv) try {
         sweep(argv[1],argv[2],argv[4],argv[5],argc == 7 ? argv[6] : nullptr);
     } else if (argc == 5 && std::string(argv[3]) == "compare") {
         compare(argv[1],argv[2],argv[4]);
-    } else throw std::invalid_argument("expected micro or model.mpf samples.txt verify-append plan|accept plan dir|score plan mode dir|w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
+    } else throw std::invalid_argument("expected micro or model.mpf samples.txt verify-append plan [logits.bin]|accept plan dir|score plan mode dir|w8a8|w4a8|compare logits.csv|sweep mode directory [plan]|finalists g32.plan g64.plan|rotate plan...");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

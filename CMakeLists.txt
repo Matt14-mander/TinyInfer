@@ -57,6 +57,7 @@ add_library(tinyinfer
     src/backend/capability.cpp
     src/backend/cpu/cpu_backend.cpp
     src/backend/cpu/execution_plan.cpp
+    src/backend/cpu/decoder_kv.cpp
     src/backend/cpu/incremental_decode.cpp
     src/backend/cpu/projection_scheduler.cpp
     src/backend/cpu/gemm_epilogue.cpp

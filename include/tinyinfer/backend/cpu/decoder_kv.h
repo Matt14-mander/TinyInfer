@@ -1,0 +1,40 @@
+#pragma once
+
+#include "tinyinfer/core/tensor.h"
+
+namespace tinyinfer::cpu {
+
+struct DecoderKvLayout {
+    std::size_t layers;
+    std::int64_t capacity;
+    std::int64_t width;  // kv_heads * head_width, FP32 per row
+    std::size_t dense_bytes() const;
+};
+
+struct DecoderKvRows {
+    Tensor keys, values;
+};
+
+// One empty store per synchronous DecodeContext. The context owns the
+// committed length. begin_append must leave the store unchanged on failure.
+// After success exactly one commit or rollback covers all chunks and layers.
+class DecoderKvStorage {
+public:
+    virtual ~DecoderKvStorage() = default;
+    virtual DecoderKvLayout layout() const noexcept = 0;
+    virtual void begin_append(std::size_t committed, std::size_t count) = 0;
+    // Aliasing [count, width] outputs for new rows only. Writes (including
+    // in-place RoPE) must be visible to subsequent reads in this transaction.
+    virtual DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) = 0;
+    // Read-only by contract. Return exactly [0, visible), including staged
+    // rows. The current attention implementation consumes one span per tensor.
+    virtual DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const = 0;
+    virtual void commit() noexcept = 0;
+    virtual void rollback() noexcept = 0;
+    virtual void reset() noexcept = 0;
+};
+
+std::unique_ptr<DecoderKvStorage> make_dense_decoder_kv(
+    DecoderKvLayout layout, std::shared_ptr<Allocator> allocator = default_allocator());
+
+}  // namespace tinyinfer::cpu

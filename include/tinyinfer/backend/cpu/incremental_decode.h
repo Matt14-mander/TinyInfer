@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tinyinfer/model/model.h"
+#include "tinyinfer/backend/cpu/decoder_kv.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/thread_pool.h"
 #include "tinyinfer/backend/cpu/projection_scheduler.h"
@@ -71,7 +72,8 @@ public:
     // Effective token limit, which may be lower than the checkpoint limit.
     std::int64_t context_limit() const noexcept;
     std::int64_t vocabulary_size() const noexcept;
-    // FP32 K and V payload allocated per context, excluding scratch and allocator overhead.
+    DecoderKvLayout kv_layout() const noexcept;
+    // Default FP32 K and V payload per context, excluding scratch and allocator overhead.
     std::size_t dense_kv_bytes() const;
     std::size_t packed_weight_bytes() const noexcept;
     // Physical codes and scales, summed over all layers in Projection order.
@@ -87,6 +89,9 @@ public:
     WarmupStats warmup_stats() const;
     DecodeContext create_context(std::shared_ptr<Allocator> allocator = default_allocator(),
                                  std::int64_t chunk_size = default_chunk_size) const;
+    DecodeContext create_context_with_kv(std::unique_ptr<DecoderKvStorage> storage,
+                                         std::shared_ptr<Allocator> allocator = default_allocator(),
+                                         std::int64_t chunk_size = default_chunk_size) const;
 private:
     friend class PackedCheckpoint;
     friend class Int4Probe;
@@ -150,23 +155,21 @@ public:
     // Legacy prefill remains initial-only.
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
     Tensor decode(std::int32_t token, DecodeProfile* profile = nullptr);
-    void reset() noexcept { length_ = 0; }
+    void reset() noexcept { kv_->reset(); length_ = 0; }
     std::size_t length() const noexcept { return length_; }
     // Cumulative per-layer K/V row pairs projected, including staged work in failed calls.
     std::size_t projected_rows() const noexcept { return projected_rows_; }
 private:
     friend class DecoderPlan;
     DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator,
-                  std::int64_t chunk_size);
+                  std::int64_t chunk_size, std::unique_ptr<DecoderKvStorage> storage);
     Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
                        DecodeProfile* profile);
     void forward_chunk(const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
                        AppendMode mode, DecodeProfile* profile);
     std::shared_ptr<const DecoderWeights> weights_;
-    // Each layer stores two [capacity, kv_heads * head_width] projections.
-    struct Cache { Tensor keys, values; };
-    std::vector<Cache> cache_;
-    void attend(const Cache& cache, const Tensor& query, Tensor& mixed, std::int64_t visible,
+    std::unique_ptr<DecoderKvStorage> kv_;
+    void attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed, std::int64_t visible,
                 DecodeProfile* profile);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;

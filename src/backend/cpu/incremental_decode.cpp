@@ -282,15 +282,12 @@ std::int64_t DecoderPlan::vocabulary_size() const noexcept {
     return weights_->embedding.shape()[0];
 }
 
+DecoderKvLayout DecoderPlan::kv_layout() const noexcept {
+    return {weights_->layers.size(), context_limit(), weights_->kv_width};
+}
+
 std::size_t DecoderPlan::dense_kv_bytes() const {
-    std::size_t bytes = 2 * sizeof(float);
-    for (std::uint64_t factor : {std::uint64_t(context_limit()), std::uint64_t(weights_->kv_width),
-                                 std::uint64_t(weights_->layers.size())}) {
-        if (factor > std::numeric_limits<std::size_t>::max() / bytes)
-            throw std::overflow_error("dense KV payload size overflow");
-        bytes *= static_cast<std::size_t>(factor);
-    }
-    return bytes;
+    return kv_layout().dense_bytes();
 }
 
 std::size_t DecoderPlan::packed_weight_bytes() const noexcept {
@@ -326,12 +323,26 @@ DecoderWeights::projection_bytes() const noexcept {
 DecodeContext DecoderPlan::create_context(std::shared_ptr<Allocator> allocator,
                                           std::int64_t chunk_size) const {
     if (chunk_size <= 0) throw std::invalid_argument("prefill chunk size must be positive");
-    return DecodeContext(weights_, std::move(allocator), std::min(chunk_size, weights_->capacity));
+    return DecodeContext(weights_, std::move(allocator), std::min(chunk_size, weights_->capacity),
+                         nullptr);
+}
+
+DecodeContext DecoderPlan::create_context_with_kv(std::unique_ptr<DecoderKvStorage> storage,
+                                                   std::shared_ptr<Allocator> allocator,
+                                                   std::int64_t chunk_size) const {
+    if (!storage || chunk_size <= 0) throw std::invalid_argument("invalid decoder context options");
+    const auto actual = storage->layout();
+    const auto expected = kv_layout();
+    if (actual.layers != expected.layers || actual.capacity != expected.capacity || actual.width != expected.width)
+        throw std::invalid_argument("decoder KV layout mismatch");
+    return DecodeContext(weights_, std::move(allocator), std::min(chunk_size, weights_->capacity),
+                         std::move(storage));
 }
 
 DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
-                             std::shared_ptr<Allocator> allocator, std::int64_t chunk_size)
-    : weights_(std::move(weights)),
+                             std::shared_ptr<Allocator> allocator, std::int64_t chunk_size,
+                             std::unique_ptr<DecoderKvStorage> storage)
+    : weights_(std::move(weights)), kv_(std::move(storage)),
       input_({chunk_size, weights_->hidden_width()}, DataType::Float32, allocator),
       normalized_(input_.shape(), DataType::Float32, allocator),
       projection_(input_.shape(), DataType::Float32, allocator),
@@ -340,11 +351,10 @@ DecodeContext::DecodeContext(std::shared_ptr<const DecoderWeights> weights,
       probabilities_(scores_.shape(), DataType::Float32, allocator),
       up_({chunk_size, static_cast<std::int64_t>(weights_->layers.front().up.columns())}, DataType::Float32, allocator),
       activated_(up_.shape(), DataType::Float32, allocator) {
-    const Shape kv_shape{weights_->capacity, weights_->kv_width};
-    cache_.reserve(weights_->layers.size());
-    for (std::size_t i = 0; i < weights_->layers.size(); ++i) {
-        cache_.push_back({Tensor(kv_shape, DataType::Float32, allocator),
-                          Tensor(kv_shape, DataType::Float32, allocator)});
+    // Preserve the original allocation order: scratch, KV, then A8 workspace.
+    if (!kv_) {
+        const DecoderKvLayout layout{weights_->layers.size(), weights_->capacity, weights_->kv_width};
+        kv_ = make_dense_decoder_kv(layout, allocator);
     }
     if (weights_->layers.front().query.preinterleaved()) enable_w8a8();
 }
@@ -429,14 +439,14 @@ Tensor DecodeContext::decode(std::int32_t token, DecodeProfile* profile) {
     return append_impl(&token, 1, AppendMode::Decode, profile);
 }
 
-void DecodeContext::attend(const Cache& cache, const Tensor& query, Tensor& mixed,
+void DecodeContext::attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed,
                            std::int64_t visible, DecodeProfile* profile) {
     const auto& w = *weights_;
     const auto d = w.head_width;
     auto scores = scores_.narrow(0, 0, visible).view({1, visible});
     auto probabilities = probabilities_.narrow(0, 0, visible).view({1, visible});
-    auto keys = cache.keys.narrow(0, 0, visible);
-    auto values = cache.values.narrow(0, 0, visible);
+    const auto& keys = prefix.keys;
+    const auto& values = prefix.values;
     // One strided K/V view per group. Only Q and the output advance per head.
     std::int64_t offset = 0;
     for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
@@ -516,12 +526,10 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         using Clock = std::chrono::steady_clock;
         const auto begin = sample ? Clock::now() : Clock::time_point{};
         const auto& layer = w.layers[i];
-        auto& cache = cache_[i];
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
-        auto key_rows = cache.keys.narrow(0, pos, rows);
-        auto value_rows = cache.values.narrow(0, pos, rows);
+        auto [key_rows, value_rows] = kv_->writable(i, pos, rows);
         if (joint) {
             StageTimer dispatch(profile);
             w8a8_->project_joint({{layer.query, projection, team(Projection::Query)},
@@ -546,7 +554,8 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
         for (std::int64_t r = 0; r < rows; ++r) {
             auto mixed = normalized.narrow(0, r, 1).view({w.hidden_width()});
-            attend(cache, projection.narrow(0, r, 1), mixed, pos + r + 1, profile);
+            const auto visible = pos + r + 1;
+            attend(kv_->prefix(i, visible), projection.narrow(0, r, 1), mixed, visible, profile);
         }
         timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
@@ -603,8 +612,11 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     DecodeProfile measured;
     auto* active = profile ? &measured : nullptr;
     const auto limit = static_cast<std::size_t>(input_.shape()[0]);
-    // Only write beyond the committed prefix. On failure the next append
-    // overwrites staged rows before causal attention can observe them.
+    kv_->begin_append(length_, count);
+    struct Rollback {
+        DecoderKvStorage* storage;
+        ~Rollback() { if (storage) storage->rollback(); }
+    } guard{kv_.get()};
     std::size_t rows = 0;
     for (std::size_t start = 0; start < count; start += rows) {
         rows = std::min(limit, count - start);
@@ -632,6 +644,8 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     for (std::size_t i = 0; i < logits.numel(); ++i)
         if (!std::isfinite(logits.at(i))) throw std::runtime_error("nonfinite decoder logits");
     timer.finish(&DecodeProfile::validate_ns);
+    kv_->commit();
+    guard.storage = nullptr;
     if (profile) *profile = measured;
     length_ += count;  // All throwing work precedes publication.
     return logits;

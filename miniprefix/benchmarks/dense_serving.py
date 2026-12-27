@@ -48,10 +48,11 @@ def burst(worker, model, slots, prompts, trial):
         return dict(trial=trial, slots=slots, peak=stats["peak_kv_bytes"], requests=records)
 
 
-def summarize(runs):
-    if [(r["trial"], r["slots"]) for r in runs] != [
-            (i, SLOTS[(i+j)%3]) for i in range(3) for j in range(3)]:
+def summarize(runs, *additional):
+    rotation = [(i, SLOTS[(i+j)%3]) for i in range(3) for j in range(3)]
+    if any([(r["trial"], r["slots"]) for r in group] != rotation for group in (runs, *additional)):
         raise ValueError("incomplete rotation")
+    runs = [r for group in (runs, *additional) for r in group]
     ref = [r["tokens"] for r in runs[0]["requests"]]
     for slots in SLOTS:
         ttft, queue, intervals = [], [], []
@@ -82,25 +83,54 @@ def summarize(runs):
                    tpot_ms=mean(intervals), itl_p95_ms=pct(intervals,.95), itl_p99_ms=pct(intervals,.99))
 
 
+def measure(worker, model, prompts, reference=None):
+    workers = {"candidate": worker}
+    if reference:
+        workers["reference"] = reference
+    runs = {name: [] for name in workers}
+    for trial in range(3):
+        for j in range(3):
+            slots = SLOTS[(trial+j)%3]
+            # Alternate which binary runs first for adjacent pairs.
+            order = reversed(workers) if (trial+j)%2 else iter(workers)
+            for name in order:
+                runs[name].append(burst(workers[name], model, slots, prompts, trial))
+            if reference:
+                def ids(name):
+                    return [r["tokens"] for r in runs[name][-1]["requests"]]
+                if ids("candidate") != ids("reference"):
+                    raise ValueError("worker outputs differ")
+    return runs
+
+
+def report(folder, runs=None):
+    path = folder/"runs.json"
+    if runs is not None:
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(runs, indent=2)+"\n")
+    results = list(summarize(json.loads(path.read_text())))
+    with (folder/"summary.csv").open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=results[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(results)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--worker")
     parser.add_argument("--model")
+    parser.add_argument("--reference-worker")
     args = parser.parse_args()
     if bool(args.worker) != bool(args.model):
         parser.error("provide worker and model together")
-    path = args.folder/"runs.json"
+    if args.reference_worker and not args.worker:
+        parser.error("--reference-worker requires --worker and --model")
     if args.worker:
         source = ROOT/"docs/benchmarks/int4-objective/samples.txt"
         prompts = [list(map(int,line.split()[2:34])) for line in source.read_text().splitlines()
                    if line.startswith("text ")][:N]
-        runs = [burst(args.worker,args.model,SLOTS[(i+j)%3],prompts,i)
-                for i in range(3) for j in range(3)]
-        args.folder.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(runs,indent=2)+"\n")
-    results = list(summarize(json.loads(path.read_text())))
-    with (args.folder/"summary.csv").open("w",newline="") as out:
-        writer = csv.DictWriter(out, fieldnames=results[0],lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(results)
+        for name, runs in measure(args.worker, args.model, prompts, args.reference_worker).items():
+            report(args.folder/name if args.reference_worker else args.folder, runs)
+    else:
+        report(args.folder)
