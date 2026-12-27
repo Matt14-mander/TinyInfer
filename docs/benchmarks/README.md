@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.3 W8A8 dense KV admission and serving baseline](dense-serving/README.md)
+
 - [P11.2 MiniPrefix W8A8 runner parity](quantized-runner/README.md)
 
 - [P11.1 transactional CPU append and per-position parity](cpu-append/README.md)

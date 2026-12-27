@@ -12,6 +12,8 @@ namespace cpu = tinyinfer::cpu;
 class QuantizedCpuRunner final : public ModelRunner {
     cpu::MpfxDecoder model_;
     std::shared_ptr<const cpu::ProjectionScheduler> scheduler_;
+    DenseKvConfig dense_;
+    // One entry per slot. Null until the request first executes.
     std::map<RequestId, std::unique_ptr<cpu::DecodeContext>> contexts_;
     std::size_t bytes_per_context_;
     RunnerStats stats_;
@@ -19,7 +21,7 @@ class QuantizedCpuRunner final : public ModelRunner {
     std::vector<float> forward(const RequestId& id, const std::vector<TokenId>& tokens,
                                std::optional<cpu::AppendMode> mode) {
         auto it = contexts_.find(id);
-        if (it == contexts_.end()) throw std::invalid_argument("unknown sequence");
+        if (it == contexts_.end() || !it->second) throw std::invalid_argument("unknown sequence");
         auto& ctx = *it->second;
         // Allocate the returned buffer before committing KV. Copying the
         // validated FP32 row and moving the vector cannot fail after commit.
@@ -31,10 +33,11 @@ class QuantizedCpuRunner final : public ModelRunner {
     }
 
 public:
-    QuantizedCpuRunner(cpu::MpfxDecoder model, std::shared_ptr<const cpu::ProjectionScheduler> scheduler)
-        : model_(std::move(model)), scheduler_(std::move(scheduler)),
+    QuantizedCpuRunner(cpu::MpfxDecoder model, std::shared_ptr<const cpu::ProjectionScheduler> scheduler, DenseKvConfig dense)
+        : model_(std::move(model)), scheduler_(std::move(scheduler)), dense_(std::move(dense)),
           bytes_per_context_(model_.plan.dense_kv_bytes()) {
         config().validate();
+        if (!dense_.allocator) throw std::invalid_argument("missing context allocator");
         if (!scheduler_ || !model_.plan.preinterleaved())
             throw std::invalid_argument("quantized CPU runner requires a prepared A8 plan and scheduler");
         if (model_.plan.context_limit() > config().context ||
@@ -45,16 +48,45 @@ public:
     const ModelConfig& config() const override { return model_.config; }
     int context_limit() const override { return static_cast<int>(model_.plan.context_limit()); }
 
+    KvAdmission reserve_request(const RequestId& id, std::size_t tokens) override {
+        if (id.empty() || contexts_.count(id) || !tokens || tokens > std::size_t(context_limit()))
+            throw std::invalid_argument("invalid or duplicate dense KV reservation");
+        if (bytes_per_context_ > dense_.budget_bytes) return KvAdmission::Impossible;
+        if (contexts_.size() >= dense_.budget_bytes / bytes_per_context_) return KvAdmission::Wait;
+        contexts_.emplace(id, nullptr);
+        return KvAdmission::Ready;
+    }
+
+    void release_reservation(const RequestId& id) noexcept override {
+        auto it = contexts_.find(id);
+        if (it != contexts_.end() && !it->second) contexts_.erase(it);
+    }
+
     void create(const RequestId& id) override {
-        if (id.empty() || contexts_.count(id)) throw std::invalid_argument("invalid or duplicate sequence");
-        std::unique_ptr<cpu::DecodeContext> ctx(new cpu::DecodeContext(model_.plan.create_context()));
-        ctx->set_thread_pool(scheduler_->pool());
-        ctx->enable_joint_decode();
-        ctx->set_projection_scheduler(scheduler_);
-        contexts_.emplace(id, std::move(ctx));
-        stats_.live_sequences = contexts_.size();
+        auto it = contexts_.find(id);
+        if (it == contexts_.end()) {
+            // Direct diagnostic requests must compete for the same slots.
+            if (reserve_request(id, context_limit()) != KvAdmission::Ready)
+                throw KvCapacityError("dense KV budget exhausted");
+            it = contexts_.find(id);
+        }
+        if (it->second) throw std::invalid_argument("duplicate sequence");
+        try {
+            std::unique_ptr<cpu::DecodeContext> ctx(new cpu::DecodeContext(
+                model_.plan.create_context(dense_.allocator)));
+            ctx->set_thread_pool(scheduler_->pool());
+            ctx->enable_joint_decode();
+            ctx->set_projection_scheduler(scheduler_);
+            it->second = std::move(ctx);
+        } catch (const std::bad_alloc&) {
+            contexts_.erase(it);
+            throw KvCapacityError("dense context allocation failed");
+        } catch (...) {
+            contexts_.erase(it);
+            throw;
+        }
+        ++stats_.live_sequences;
         stats_.live_kv_bytes += bytes_per_context_;
-        stats_.kv_reserved_bytes = stats_.live_kv_bytes;
         stats_.peak_kv_bytes = std::max(stats_.peak_kv_bytes, stats_.live_kv_bytes);
     }
 
@@ -72,24 +104,34 @@ public:
     }
 
     void release(const RequestId& id) override {
-        if (!contexts_.erase(id)) throw std::invalid_argument("unknown sequence");
-        stats_.live_sequences = contexts_.size();
+        auto it = contexts_.find(id);
+        if (it == contexts_.end() || !it->second) throw std::invalid_argument("unknown sequence");
+        contexts_.erase(it);
+        --stats_.live_sequences;
         stats_.live_kv_bytes -= bytes_per_context_;
-        stats_.kv_reserved_bytes = stats_.live_kv_bytes;
     }
 
     void clear() override {
         contexts_.clear();
-        stats_.live_sequences = stats_.live_kv_bytes = stats_.kv_reserved_bytes = 0;
+        stats_.live_sequences = stats_.live_kv_bytes = 0;
     }
 
-    RunnerStats stats() const override { return stats_; }
+    RunnerStats stats() const override {
+        auto result = stats_;
+        result.kv_reserved_bytes = contexts_.size() * bytes_per_context_;
+        return result;
+    }
 };
 } // namespace
 
 std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
+    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense) {
+    return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler), std::move(dense));
+}
+std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
+    tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler) {
-    return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler));
+    return make_quantized_cpu_runner(std::move(model), std::move(scheduler), {});
 }
 } // namespace miniprefix

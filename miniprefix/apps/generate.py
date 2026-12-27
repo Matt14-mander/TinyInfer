@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--block-tokens", type=int, default=16)
     parser.add_argument("--kv-blocks", type=int, default=128)
     parser.add_argument("--prefix-cache-blocks", type=int, default=0)
+    parser.add_argument("--dense-kv-bytes", type=int, help="cpu-w8a8 dense KV budget in bytes")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -31,7 +32,7 @@ def main():
               tokenizer.apply_chat_template([{"role": "user", "content": args.prompt}], add_generation_prompt=True))
     with NativeEngine(args.worker, args.model_dir / "model.mpf", args.backend, args.context,
                       chunk_size=args.chunk_size, block_tokens=args.block_tokens, kv_blocks=args.kv_blocks,
-                      prefix_cache_blocks=args.prefix_cache_blocks) as engine:
+                      prefix_cache_blocks=args.prefix_cache_blocks, dense_kv_bytes=args.dense_kv_bytes) as engine:
         preparation_ms = (time.perf_counter_ns() - prepare) / 1e6
         start = time.perf_counter_ns()
         engine.submit("request", prompt, args.max_new_tokens)

@@ -26,6 +26,111 @@ void equal(const std::vector<float>& row, const tinyinfer::Tensor& ref) {
     check(row.size() == ref.numel() && !std::memcmp(row.data(),ref.data(),ref.size_bytes()));
 }
 
+class FailOnce final : public tinyinfer::Allocator {
+public:
+    int countdown = -1;
+    std::string_view name() const noexcept override { return "dense-test"; }
+    void* allocate(std::size_t bytes, std::size_t alignment) override {
+        if (countdown >= 0 && countdown-- == 0) throw std::bad_alloc();
+        return tinyinfer::default_allocator()->allocate(bytes,alignment);
+    }
+    void deallocate(void* ptr, std::size_t bytes, std::size_t alignment) noexcept override {
+        tinyinfer::default_allocator()->deallocate(ptr,bytes,alignment);
+    }
+};
+
+void capacity(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>& schedule) {
+    const auto kv = model.plan.dense_kv_bytes();
+    auto alloc = std::make_shared<FailOnce>();
+    auto make = [&](std::size_t bytes) {
+        return make_quantized_cpu_runner(model,schedule,{bytes,alloc});
+    };
+    auto r = make(2*kv-1);
+    check(r->reserve_request("a",1)==KvAdmission::Ready);
+    check(!r->stats().live_sequences && r->stats().kv_reserved_bytes==kv);
+    rejects<std::invalid_argument>([&]{r->reserve_request("a",1);});
+    rejects<std::invalid_argument>([&]{r->append("a",{1});});
+    rejects<KvCapacityError>([&]{r->create("diagnostic");});
+    check(r->reserve_request("b",3)==KvAdmission::Wait);
+    r->release_reservation("a");
+    r->release_reservation("a");
+    check(r->reserve_request("b",3)==KvAdmission::Ready);
+    alloc->countdown=3;
+    rejects<KvCapacityError>([&]{r->create("b");});
+    check(!r->stats().kv_reserved_bytes && !r->stats().live_sequences);
+    r->create("a");
+    r->release_reservation("a");
+    check(r->stats().kv_reserved_bytes==kv && r->reserve_request("b",1)==KvAdmission::Wait);
+    r->append("a",{1});
+    alloc->countdown=0;
+    rejects<std::bad_alloc>([&]{r->append("a",{2,3});});
+    check(r->stats().forward_tokens==1 && r->stats().kv_reserved_bytes==kv);
+    equal(r->append("a",{3,4}),model.plan.create_context().prefill({1,3,4}));
+    r->release("a");
+    check(!r->stats().kv_reserved_bytes);
+    for (auto budget : {std::size_t(0),kv-1}) {
+        Engine engine(make(budget),{2,1,1,3});
+        engine.submit({"no",{1},{1}});
+        check(engine.step() && engine.idle() && !engine.failed());
+        check(engine.poll_events().at(0).finish_reason==FinishReason::Error);
+        check(!engine.runner().stats().kv_reserved_bytes);
+    }
+
+    Engine::Clock::time_point now{};
+    Engine e(make(2*kv),{4,1,1,3},[&]{return now;});
+    for (auto reason : {FinishReason::Cancelled,FinishReason::Timeout}) {
+        const std::string prefix = reason==FinishReason::Cancelled ? "c" : "t";
+        for (int i=0;i<3;++i) e.submit({prefix+std::to_string(i),{1,2},{1},5});
+        e.step();
+        auto stats=e.runner().stats();
+        check(stats.live_sequences==1 && stats.kv_reserved_bytes==2*kv &&
+              e.lifecycle_stats().waiting==1);
+        if(reason==FinishReason::Cancelled) {
+            for(int i=2;i>=0;--i)e.cancel(prefix+std::to_string(i));
+        } else {
+            now+=std::chrono::milliseconds(5);
+            e.step();
+        }
+        auto events=e.poll_events();
+        check(events.size()==3 && e.idle() && !e.runner().stats().kv_reserved_bytes);
+        for(auto& event:events)check(event.finish_reason==reason);
+    }
+    alloc->countdown=1;
+    e.submit({"failed",{1},{1}});
+    e.submit({"ok",{2},{1}});
+    while(!e.idle())check(e.step());
+    auto results=e.poll_events();
+    check(!e.failed() && results.size()==2 && results[0].finish_reason==FinishReason::Error &&
+          results[1].finish_reason==FinishReason::Length && !e.runner().stats().kv_reserved_bytes);
+
+    for(int i=0;i<128;++i)e.submit({"stress"+std::to_string(i),{1,2},{1}});
+    std::size_t completed=0;
+    for(int step=0;step<300 && !e.idle();++step) {
+        check(e.step() && !e.failed());
+        auto stats=e.runner().stats();
+        check(stats.live_kv_bytes<=stats.kv_reserved_bytes && stats.kv_reserved_bytes<=2*kv);
+        for(auto& event:e.poll_events()){
+            check(event.finish_reason==FinishReason::Length);
+            ++completed;
+        }
+    }
+    check(completed==128 && e.idle() && !e.runner().stats().kv_reserved_bytes);
+    e.submit({"live",{1,2},{1}});
+    e.submit({"reserved",{2},{1}});
+    e.step();
+    e.shutdown();
+    check(!e.runner().stats().kv_reserved_bytes && !e.runner().stats().live_sequences);
+
+    Engine failure(make(kv),{2,1,1,3});
+    failure.submit({"forward",{1,2},{1}});
+    failure.submit({"waiting",{1},{1}});
+    failure.step();
+    alloc->countdown=0;
+    failure.step();
+    check(failure.failed() && failure.idle() && failure.poll_events().size()==2 &&
+          !failure.runner().stats().kv_reserved_bytes);
+}
+
 void run() {
     mpfx_test::fixture(path,true,1.f,true,true);
     auto model = load_mpfx_decoder(path,3,WeightLayout::Int8Panel64,{64,false});
@@ -33,6 +138,7 @@ void run() {
     auto schedule = std::make_shared<ProjectionScheduler>(pool);
     rejects<std::invalid_argument>([&]{ make_quantized_cpu_runner(model,schedule); });
     model.plan.preinterleave_w8a8();
+    capacity(model,schedule);
     rejects<std::invalid_argument>([&]{ make_quantized_cpu_runner(model,nullptr); });
     auto bad = model;
     ++bad.config.vocabulary;

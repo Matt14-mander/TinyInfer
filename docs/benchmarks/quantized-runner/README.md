@@ -43,7 +43,7 @@ Engine engine(std::move(runner), {2,32,16,256});
   直接诊断 append 沿用 Decoder 自动模式。Runner 在追加前分配输出，避免提交 KV 后分配失败。
 - 每条活跃请求分配完整上下文的 KV。live_kv_bytes 和 kv_reserved_bytes 计入整段分配，
   peak_kv_bytes 和 forward_tokens 保留累计值。96 Token 的 SmolLM2 每请求约 4.22 MiB，
-  未含 scratch、权重和输出。只按现有 Engine 并发上限控制活跃请求，未增加全局内存预算。
+  未含 scratch、权重和输出。P11.2 仅限制并发数，[P11.3](../dense-serving/README.md) 增加可选 KV 预算。
 - 不支持分页、前缀复用、fork 或量化跨请求批量内核。请保留默认分页参数，不能开启前缀缓存。
   当前直接验证的精度是 W8A8。尚未验证其他预交错布局或 CUDA 设备。
 
