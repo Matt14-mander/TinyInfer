@@ -9,7 +9,7 @@ namespace {
 SchedulerConfig scheduler_config(const EngineConfig& config){
     if(config.max_batch_size<1||config.token_budget<1||config.prefill_chunk<1)
         throw std::invalid_argument("invalid engine configuration");
-    return {config.max_batch_size,config.token_budget,config.prefill_chunk};
+    return {config.max_batch_size,config.token_budget,config.prefill_chunk,config.decode_target_us};
 }
 }
 Engine::Engine(std::unique_ptr<ModelRunner> runner,EngineConfig config,Now now):runner_(std::move(runner)),config_(config),
@@ -109,7 +109,8 @@ bool Engine::step(){
         if(active_.empty())return progressed;
         std::vector<SchedulePhase> phases;
         for(const auto& state:active_)phases.push_back(state.output.empty()?SchedulePhase::Prefill:SchedulePhase::Decode);
-        auto plan=scheduler_.plan(phases);
+        auto plan=scheduler_.plan(phases,scheduling_turn_++);
+        const auto start=config_.decode_target_us?Clock::now():Clock::time_point{};
         if(execution_timing_)admission_plan_ns_+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count();
         using Results=std::vector<GenerationResult>;
         std::optional<Results> results;
@@ -214,6 +215,9 @@ bool Engine::step(){
                 terminal(s,FinishReason::Error,std::nullopt,error.what());
             }
         }
+        if(config_.decode_target_us)
+            scheduler_.observe(step_stats_.decode_tokens,step_stats_.prefill_tokens,
+                               std::chrono::duration<double,std::micro>(Clock::now()-start).count());
         remove_finished();
     }catch(const std::exception& error){
         // Cleanup may itself fail (for example, CUDA stream synchronization).

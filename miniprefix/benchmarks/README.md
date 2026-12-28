@@ -7,6 +7,8 @@ CPU W8A8 的跨版本比较使用 `prefill_acceptance.py` 交替运行两个构�
 `packed_prefill_fraction` 为实际计算的提示 Token 中进入纯 Prefill 或混合批次的比例。
 见 [P11.8.1 复现命令与结果](../../docs/benchmarks/cpu-prefix-batching/README.md)。
 
+`python -m miniprefix.benchmarks.mixed_budget` 比较固定和动态预算，见 [P11.8.2 混合长度负载](../../docs/benchmarks/cpu-dynamic-budget/README.md)。
+
 状态：baseline.py 已建立 SmolLM2-135M-Instruct FP32 原生 CPU/CUDA 首个端到端基线，
 见 docs/baseline.md 的测量协议与 docs/acceptance/baseline-smollm2-fp32.md 的冻结结果。
 prefix_benefit.py 提供真实模型八请求负载的 off/cold/warm 独立进程 ablation，覆盖

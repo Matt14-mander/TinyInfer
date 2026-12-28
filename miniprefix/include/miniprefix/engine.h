@@ -11,6 +11,7 @@ struct EngineConfig {
     int max_batch_size=2,token_budget=32,prefill_chunk=16,context=512;
     std::size_t max_waiting_requests=1024,max_event_slots=65536,history_capacity=4096;
     std::uint32_t history_ttl_ms=300000;
+    std::uint32_t decode_target_us=0;
 };
 class QueueFullError:public std::runtime_error {public:using std::runtime_error::runtime_error;};
 struct LifecycleStats {std::size_t waiting=0,active=0,buffered_events=0,event_slots=0,tracked_ids=0,history_ids=0;};
@@ -46,6 +47,7 @@ private:
     std::size_t event_slots_=0;
     void prune_history(Clock::time_point);
     EngineStepStats step_stats_;
+    std::size_t scheduling_turn_=0;
     bool execution_timing_=false;
     std::uint64_t admission_plan_ns_=0;
     bool prefix_cache_enabled_=true;

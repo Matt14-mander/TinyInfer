@@ -50,6 +50,12 @@ int main(int argc,char** argv){try{
     if(argc>11)config.max_event_slots=bound(11);
     if(argc>12)config.history_capacity=bound(12);
     if(argc>13)config.history_ttl_ms=bound(13);
+    if(const auto* target=std::getenv("MINIPREFIX_DECODE_TARGET_US")){
+        const auto end=target+std::string_view(target).size();
+        const auto parsed=std::from_chars(target,end,config.decode_target_us);
+        if(parsed.ec!=std::errc{} || parsed.ptr!=end)
+            throw std::invalid_argument("MINIPREFIX_DECODE_TARGET_US requires unsigned microseconds");
+    }
     Engine engine(std::move(runner),config);
     protocol::ready(std::cout,engine.runner().config().vocabulary,engine.runner().config().eos,context,backend);
     return protocol::serve(engine,std::cin,std::cout);

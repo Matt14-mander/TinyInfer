@@ -28,6 +28,48 @@ void policy_traces(){
     try{fresh.take_input(SchedulePhase::Prefill,0);}catch(const std::invalid_argument&){rejected=true;}
     assert(rejected);
 }
+void adaptive_budget(){
+    using P=SchedulePhase;
+    Scheduler s({4,96,64,35000});
+    const std::vector<P> mixed{P::Prefill,P::Decode,P::Prefill};
+    auto plan=s.plan(mixed);
+    assert(plan.take_input(P::Decode,0)==1);
+    auto probe=plan;
+    // Short restored suffix returns nine of its ten rows to the next prompt.
+    assert(probe.take_input(P::Prefill,1)==1 && probe.take_input(P::Prefill,70)==19);
+    assert(!probe.has_budget());
+    assert(plan.take_input(P::Prefill,70)==10 && plan.take_input(P::Prefill,70)==10);
+    const auto decode=s.costs().decode_us(1);
+    assert(s.costs().decode_us(0)==0 && s.costs().decode_us(4)>decode);
+    s.observe(0,0,200);
+    s.observe(1,0,-100);
+    s.observe(1,1,1e9);
+    assert(s.costs().decode_us(1)==decode && s.costs().prefill_token_us()==1000);
+    s.observe(1,0,35000);
+    assert(s.costs().decode_us(1)==20000);
+    s.observe(1,10,40000);
+    assert(s.costs().prefill_token_us()==1250);
+    auto next=s.plan(mixed);
+    assert(next.take_input(P::Decode,0)==1);
+    assert(next.take_input(P::Prefill,20)==6);
+    s.observe(0,10,1e25);
+    assert(s.costs().prefill_token_us()<2500);
+    Scheduler overloaded({4,8,8,1});
+    auto floor=overloaded.plan(mixed);
+    assert(floor.take_input(P::Decode,0)==1);
+    assert(floor.take_input(P::Prefill,8)==1 && floor.take_input(P::Prefill,8)==1);
+    assert(!floor.has_budget());
+    auto pure=overloaded.plan({P::Prefill,P::Prefill});
+    assert(pure.take_input(P::Prefill,8)==4 && pure.take_input(P::Prefill,8)==4);
+    Scheduler tight({4,2,8,1});
+    for(std::size_t turn=0;turn<3;++turn){
+        auto p=tight.plan({P::Decode,P::Prefill,P::Prefill,P::Prefill},turn);
+        assert(p.order()[1].active_index==1+turn);
+        assert(p.take_input(P::Decode,0)==1 && p.take_input(P::Prefill,8)==1 && !p.has_budget());
+        auto d=tight.plan({P::Decode,P::Decode,P::Decode},turn);
+        assert(d.order().front().active_index==turn);
+    }
+}
 void legacy_policy_equivalence(){
     // Independent reference: original Engine's two passes and budget arithmetic.
     // Enumerate phase mixtures, including budgets smaller than decoder count.
@@ -56,4 +98,4 @@ void legacy_policy_equivalence(){
     }
 }
 }
-int main(){policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}
+int main(){adaptive_budget();policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}

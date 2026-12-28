@@ -1,6 +1,9 @@
 #include "miniprefix/quantized_cpu_runner.h"
+#include "miniprefix/engine.h"
 
 #include <algorithm>
+#include <array>
+#include <map>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -10,6 +13,110 @@ using namespace miniprefix;
 using namespace tinyinfer::cpu;
 
 namespace {
+// Diagnostic only: retain the row used by Engine for each emitted token.
+// Reference computation runs between steps so it cannot train the cost model.
+class CaptureRunner final : public ModelRunner {
+    using Tokens=std::vector<TokenId>;
+    std::unique_ptr<ModelRunner> inner;
+public:
+    std::map<RequestId,std::vector<float>> last;
+    explicit CaptureRunner(std::unique_ptr<ModelRunner> runner):inner(std::move(runner)){}
+    const ModelConfig& config() const override{return inner->config();}
+    int context_limit() const override{return inner->context_limit();}
+    KvAdmission reserve_request(const RequestId& id,std::size_t n,const Tokens& p) override{
+        return inner->reserve_request(id,n,p);
+    }
+    void release_reservation(const RequestId& id) noexcept override{inner->release_reservation(id);}
+    void create(const RequestId& id) override{inner->create(id);}
+    void release(const RequestId& id) override{inner->release(id);}
+    void clear() override{inner->clear();}
+    RunnerStats stats() const override{return inner->stats();}
+    bool supports_packed_prefill() const override{return inner->supports_packed_prefill();}
+    std::size_t batch_prefix_size(const std::vector<BatchInput>& rows) override{return inner->batch_prefix_size(rows);}
+    std::size_t reuse_prefix(const RequestId& id,const Tokens& p) override{return inner->reuse_prefix(id,p);}
+    std::optional<std::size_t> try_stage_prefix(const RequestId& id,const Tokens& p,
+                                                const std::vector<BatchInput>& prior) override{
+        return inner->try_stage_prefix(id,p,prior);
+    }
+    void finish_staged_prefix(const RequestId& id,const Tokens& p) override{inner->finish_staged_prefix(id,p);}
+    void cache_prefix(const RequestId& id) override{inner->cache_prefix(id);}
+    std::vector<float> append(const RequestId& id,const Tokens& t) override{return inner->append(id,t);}
+    GenerationResult append_scheduled(const RequestId& id,const Tokens& t,SchedulePhase phase) override{
+        auto result=inner->append_scheduled(id,t,phase);
+        last[id]=std::get<std::vector<float>>(result);
+        return result;
+    }
+    std::optional<std::vector<std::vector<float>>> append_batch(const std::vector<BatchInput>& rows) override{
+        auto result=inner->append_batch(rows);
+        if(result)for(std::size_t i=0;i<rows.size();++i)last[rows[i].id]=result->at(i);
+        return result;
+    }
+};
+
+void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler> pool,const char* path){
+    using Tokens=std::vector<TokenId>;
+    std::ifstream file(path);
+    std::vector<Tokens> prompts;
+    for(std::string line;prompts.size()<6 && std::getline(file,line);){
+        std::istringstream in(line);
+        std::string kind,name;
+        if(!(in>>kind>>name) || kind!="text")continue;
+        Tokens ids(std::array<int,3>{24,64,128}[prompts.size()%3]);
+        for(auto& id:ids)if(!(in>>id))break;
+        if(in.fail())continue; // Use the next complete sample for this length.
+        prompts.push_back(std::move(ids));
+    }
+    if(prompts.size()!=6)throw std::runtime_error("missing prompts");
+    std::cout<<"target_us,shared,step,id,position,token,vocab,identical\n";
+    for(int shared:{0,17})for(unsigned target:{0u,65000u}){
+        auto runner=std::make_unique<CaptureRunner>(make_paged_quantized_cpu_runner(model,pool,{16,256,shared ? 128 : 0}));
+        auto* capture=runner.get();
+        auto oracle=make_quantized_cpu_runner(model,pool);
+        auto texts=prompts;
+        if(shared){
+            Tokens seed(texts.front().begin(),texts.front().begin()+shared);
+            for(auto& text:texts)std::copy(seed.begin(),seed.end(),text.begin());
+            capture->create("seed");
+            capture->append("seed",seed);
+            capture->cache_prefix("seed");
+            capture->release("seed");
+        }
+        EngineConfig config{8,256,96,160};
+        config.decode_target_us=target;
+        Engine engine(std::move(runner),config);
+        std::map<RequestId,int> emitted;
+        std::map<RequestId,TokenId> previous;
+        auto submit=[&](std::size_t i){
+            const auto id=std::to_string(i);
+            engine.submit({id,texts[i],{12}});
+            oracle->create(id);
+        };
+        submit(0); // Start a generation before the mixed-length burst.
+        for(int step=0;step<256;++step){
+            if(step==1)for(std::size_t i=1;i<texts.size();++i)submit(i);
+            if(!engine.step() || engine.failed())throw std::runtime_error("budget engine failed");
+            for(const auto& event:engine.poll_events()){
+                const auto& id=event.request_id;
+                const auto pos=emitted[id]++;
+                auto expected=oracle->append_scheduled(id,pos ? Tokens{previous.at(id)} : texts.at(std::stoi(id)),
+                                                      pos ? SchedulePhase::Decode : SchedulePhase::Prefill);
+                const auto& gold=std::get<std::vector<float>>(expected);
+                const auto& row=capture->last.at(id);
+                if(!event.token_id || gold.size()!=row.size() ||
+                   std::memcmp(gold.data(),row.data(),gold.size()*sizeof(float)) ||
+                   *event.token_id!=std::max_element(gold.begin(),gold.end())-gold.begin())
+                    throw std::runtime_error("budget logits mismatch");
+                previous[id]=*event.token_id;
+                std::cout<<target<<','<<shared<<','<<step<<','<<id<<','<<pos<<','<<previous[id]<<','<<row.size()<<",1\n";
+            }
+            if(engine.idle())break;
+        }
+        if(!engine.idle() || emitted.size()!=texts.size() || capture->stats().live_sequences ||
+           capture->stats().prefix_reused_tokens<shared*texts.size())throw std::runtime_error("budget drain");
+        for(auto& entry:emitted)if(entry.second!=12)throw std::runtime_error("incomplete budget sequence");
+    }
+}
+
 void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> scheduler,
                      const char* path, bool sweep) {
     using Tokens = std::vector<TokenId>;
@@ -282,6 +389,7 @@ void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 } // namespace
 
 int main(int argc, char** argv) try {
+    const bool budget = argc==4 && std::string(argv[3])=="budget";
     const bool staged = argc==4 && std::string(argv[3])=="staged";
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
@@ -289,15 +397,16 @@ int main(int argc, char** argv) try {
     const bool adaptive = argc == 4 && std::string(argv[3]) == "adaptive";
     const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
-    if (argc != 3 && !paged && !prefix && !batch && !prefill && !staged)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|staged|prefill [logits.bin]]");
-    constexpr int length = 96;
+    if (argc != 3 && !paged && !prefix && !batch && !prefill && !staged && !budget)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|staged|budget|prefill [logits.bin]]");
+    const int length = budget ? 160 : 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
     auto pool = adaptive
         ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
         : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    if (budget) { compare_budget(model,scheduler,argv[2]); return 0; }
     if (staged) { compare_staged(model,scheduler,argv[2]); return 0; }
     if (prefill) {
         // Optional row-major FP32 stream for byte comparisons across revisions.

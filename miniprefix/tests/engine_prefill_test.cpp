@@ -370,6 +370,28 @@ void explicit_phases(){
         P::Prefill,P::Prefill,P::Prefill,P::Prefill,P::Decode,P::Decode}));
     assert(trace->calls.at(2).input.size()==1 && trace->calls.at(3).input.size()==1);
 }
-int main(){explicit_phases();shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
+void dynamic_suffix_budget(){
+    auto runner=std::make_unique<RecordingRunner>();
+    auto* trace=runner.get();
+    EngineConfig config{3,20,16,128};
+    config.decode_target_us=1;
+    Engine engine(std::move(runner),config);
+    engine.submit(request("stream",1,3));
+    assert(engine.step());
+    trace->hits["hit"]=11;
+    engine.submit(request("hit",12,1));
+    engine.submit(request("long",32,2));
+    assert(engine.step());
+    auto stats=engine.last_step_stats();
+    assert(stats.prefix_reused_tokens==11 && stats.prefill_tokens==2 && stats.decode_tokens==1);
+    assert(trace->calls[1].id=="stream" && trace->calls[2].position==11 &&
+           trace->calls[3].input.size()==1);
+    assert(engine.step() && engine.last_step_stats().prefill_tokens==1);
+    assert(engine.step() && engine.last_step_stats().prefill_tokens==16);
+    for(int i=0;!engine.idle() && i<8;++i)assert(engine.step());
+    assert(engine.idle() && !engine.failed() && trace->positions.empty());
+    assert(engine.poll_events().size()==6);
+}
+int main(){dynamic_suffix_budget();explicit_phases();shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
     lazy_prefix_and_boundary_refill();stable_decode_priority_and_cancel();
     std::cout<<"incremental suffix prefill positions, budgets, interleaving, events and cleanup passed\n";}
