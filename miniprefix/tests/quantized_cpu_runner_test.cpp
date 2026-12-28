@@ -238,6 +238,10 @@ void batch_pressure(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedule
     check(r->stats().kv_live_blocks==1 && r->stats().prefix_evictions==before.prefix_evictions &&
           r->stats().forward_tokens==before.forward_tokens && r->decode_batch_stats().fallbacks==1 &&
           r->batch_space_stats().rejected_batches==1);
+    check(!r->append_batch({{"a",{4}},{"b",{5}}}));
+    check(r->prefill_batch_stats().fallbacks==1 && r->stats().kv_live_blocks==1 &&
+          r->stats().prefix_evictions==before.prefix_evictions &&
+          r->stats().forward_tokens==before.forward_tokens);
     equal(r->append("a",{4}),model.plan.create_context().prefill({1,2,3,4}));
     equal(r->append("b",{5}),model.plan.create_context().prefill({1,2,3,5}));
     check(r->stats().kv_live_blocks==2 && r->cost_stats().cow_pages==1);
@@ -380,6 +384,105 @@ void prefix_sharing(const MpfxDecoder& model) {
     auto logits=oracle.prefill(next);
     const auto* p=logits.data_f32();
     check(events.size()==1 && events.front().token_id==std::max_element(p,p+logits.numel())-p);
+    engine.shutdown();
+    check(!engine.runner().stats().kv_live_blocks);
+}
+
+void ragged_prefill(const MpfxDecoder& model) {
+    auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
+    auto alloc = std::make_shared<FailOnce>();
+    auto trace = std::make_shared<DecodeBatchProfile>();
+    auto runner = make_paged_quantized_cpu_runner(model,scheduler,{4,24,8},alloc,trace);
+    auto& r = *runner;
+    const std::vector<TokenId> seed{1,2,3};
+    r.create("seed");
+    r.append("seed",seed);
+    r.cache_prefix("seed");
+    r.release("seed");
+    for (auto id : {"a","b","c"}) r.create(id);
+    for (auto id : {"a","b"}) check(r.reuse_prefix(id,{1,2,3,4,5})==3);
+    const auto before = r.stats();
+    check(!r.append_batch({{"a",{4}},{"b",{}}}));
+    check(!r.append_batch({{"a",{4}},{"a",{5}}}));
+    check(!r.append_batch({{"a",{4}},{"b",{128}}}));
+    check(!r.append_batch({{"a",{4}},{"c",{6},true}}));
+    check(!r.append_batch({{"a",{4}},{"b",std::vector<TokenId>(17,3)}}));
+    check(!r.append_batch({{"a",{4}},{"missing",{7}}}));
+    const std::vector<BatchInput> first{{"b",{9,10,11,12,13,14}},{"c",{7}},{"a",{4,5}}};
+    alloc->countdown=1;
+    rejects<std::bad_alloc>([&]{ r.append_batch(first); });
+    check(r.stats().forward_tokens==before.forward_tokens && r.stats().kv_live_blocks==before.kv_live_blocks &&
+          !r.prefill_batch_stats().prefill_batches && trace->offsets.empty());
+    auto result = r.append_batch(first);
+    check(result && result->size()==3 && trace->offsets==std::vector<std::size_t>({0,6,7,9}));
+    check(r.stats().forward_tokens==before.forward_tokens+9 && r.cost_stats().cow_pages==2);
+    auto a=model.plan.create_context(), b=model.plan.create_context(), c=model.plan.create_context();
+    equal(result->at(0),b.prefill({1,2,3,9,10,11,12,13,14}));
+    equal(result->at(1),c.prefill({7}));
+    equal(result->at(2),a.prefill({1,2,3,4,5}));
+    alloc->countdown=0;
+    auto mixed = r.append_batch({{"c",{6,5,4,3,2}},{"a",{7},true},{"b",{15}}});
+    check(mixed && alloc->countdown==0 && trace->offsets==std::vector<std::size_t>({0,5,6,7}));
+    equal(mixed->at(0),c.append({6,5,4,3,2}));
+    equal(mixed->at(1),a.decode(7));
+    equal(mixed->at(2),b.append({15},AppendMode::Prefill));
+    auto decoded=r.append_decode_batch({{"a",1},{"c",2}});
+    check(decoded && alloc->countdown==0 && trace->offsets.empty());
+    equal(decoded->at(0),a.decode(1));
+    equal(decoded->at(1),c.decode(2));
+    alloc->countdown=-1;
+    const auto stats=r.prefill_batch_stats();
+    check(stats.prefill_batches==1 && stats.mixed_batches==1 && stats.prefill_tokens==15 &&
+          stats.decode_tokens==1 && stats.fallbacks==6);
+    r.create("verify");
+    check(r.reuse_prefix("verify",{1,2,3,6})==3);
+    equal(r.append("verify",{6}),model.plan.create_context().prefill({1,2,3,6}));
+    r.clear();
+    check(!r.stats().kv_live_blocks && !r.stats().live_sequences);
+
+    // A prepared transaction must match the entire suffix, including tokens
+    // on later pages. Force a mismatch after the first shared tail was copied.
+    {
+        PagedDecoderPool pool({4,16,4},model.plan.kv_layout(),128,alloc);
+        auto x = model.plan.create_context_with_kv(pool.create("x"));
+        auto y = model.plan.create_context_with_kv(pool.create("y"));
+        x.prefill(seed);
+        pool.manager.fork_sequence("x","y");
+        check(y.restore_prefix()==3);
+        const auto blocks = pool.manager.sequence("x").blocks;
+        pool.prepared = pool.manager.prepare_batch({{"x",{4,5}},{"y",{6,7}}});
+        check(pool.prepared.size()==2);
+        std::reverse(pool.prepared.begin(),pool.prepared.end());
+        DecodeBatchWorkspace work;
+        const TokenId suffix[]{4,5,6,8};
+        rejects<std::logic_error>([&]{
+            work.prefill({{&x,suffix,2},{&y,suffix+2,2}});
+        });
+        pool.prepared.clear();
+        check(x.length()==3 && y.length()==3 && pool.manager.stats().kv_live_blocks==1 &&
+              pool.manager.sequence("x").blocks==blocks && pool.manager.sequence("y").blocks==blocks &&
+              pool.cost_stats().cow_pages==1);
+    }
+
+    // Cache lookup stays ordered. Once both branches are resident their
+    // remaining suffixes can share a Prefill execution.
+    Engine engine(std::move(runner),{2,6,3,19});
+    engine.submit({"base",seed,{1}});
+    while (!engine.idle()) check(engine.step() && !engine.failed());
+    engine.poll_events();
+    const auto hits=engine.runner().stats().prefix_reused_tokens;
+    const std::vector<TokenId> left{1,2,3,4,5,6,7,8}, right{1,2,3,11,12,13,14};
+    engine.submit({"left",left,{1}});
+    engine.submit({"right",right,{1}});
+    while (!engine.idle()) check(engine.step() && !engine.failed());
+    auto events=engine.poll_events();
+    check(events.size()==2 && engine.runner().stats().prefix_reused_tokens==hits+6 &&
+          engine.runner().prefill_batch_stats().prefill_batches==stats.prefill_batches+1);
+    for (auto& event : events) {
+        auto ref=model.plan.create_context().prefill(event.request_id=="left" ? left : right);
+        auto* p=ref.data_f32();
+        check(event.token_id==std::max_element(p,p+ref.numel())-p);
+    }
     engine.shutdown();
     check(!engine.runner().stats().kv_live_blocks);
 }
@@ -555,6 +658,7 @@ void segmented_attention() {
     model.plan.preinterleave_w8a8();
     decode_batches(model);
     variable_batches(model);
+    ragged_prefill(model);
     prefix_sharing(model);
     const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};
     auto dense = model.plan.create_context();
@@ -619,13 +723,13 @@ void run() {
     rejects<std::invalid_argument>([&]{ runner->create("a"); });
     rejects<std::invalid_argument>([&]{ runner->append("x",{1}); });
     check(runner->stats().live_sequences==2 && runner->stats().live_kv_bytes==2*kv);
-    check(!runner->supports_packed_prefill() && !runner->reuse_prefix("a",{1,2}));
+    check(runner->supports_packed_prefill() && !runner->reuse_prefix("a",{1,2}));
     rejects<std::logic_error>([&]{ runner->fork_sequence("a","b"); });
     using P = SchedulePhase;
     rejects<std::logic_error>([&]{ runner->append_scheduled("a",{1},P::Decode); });
     equal(runner->append("a",{1}),a.prefill({1}));
     equal(runner->append("b",{8,9}),b.prefill({8,9}));
-    check(!runner->append_generation_batch({{"a",{5},true},{"b",{1},false}}));
+    check(!runner->append_generation_batch({{"a",{5,6},true},{"b",{1},false}}));
     rejects<std::invalid_argument>([&]{ runner->append_scheduled("a",{2,3},P::Decode); });
     rejects<std::invalid_argument>([&]{ runner->append("a",{2,128}); });
     rejects<std::length_error>([&]{ runner->append("b",{2,3}); });

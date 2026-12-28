@@ -714,7 +714,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     auto up = (batch ? batch->scratch.up_ : up_).narrow(0, 0, rows);
     auto activated = (batch ? batch->scratch.activated_ : activated_).narrow(0, 0, rows);
     for (std::int64_t r = 0; r < rows; ++r) {
-        const auto token = batch ? batch->items[r].token : tokens[r];
+        const auto token = batch && batch->items ? batch->items[r].token : tokens[r];
         if (w.segments) w.segments->check(token / CheckedBlocks::rows);
         const auto embedding = w.embedding.narrow(0, token, 1);
         auto dst = input.narrow(0, r, 1);
@@ -864,7 +864,28 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             }
             timer.finish(&DecodeProfile::attention_ns);
         };
-        if (batch) {
+        if (batch && batch->chunks) {
+            // GEMM rows are compact. Only the KV scatter needs to split at page
+            // boundaries. Each query sees its own committed history and causal
+            // prefix, independent of the other requests in the flat matrix.
+            const auto& offsets = batch->scratch.offsets_;
+            for (std::size_t j=0; j+1<offsets.size(); ++j) {
+                auto& ctx = *batch->chunks[j].context;
+                for (auto r=offsets[j]; r<offsets[j+1];) {
+                    const auto position = ctx.length_ + (r-offsets[j]);
+                    const auto remaining = offsets[j+1]-r;
+                    const auto count = ctx.kv_->write_limit(position,remaining);
+                    if (!count || count>remaining) throw std::logic_error("invalid prefill write limit");
+                    auto dst = ctx.kv_->writable(i,position,count);
+                    std::copy_n(key_rows.data_f32()+r*w.kv_width,count*w.kv_width,dst.keys.data_f32());
+                    std::copy_n(value_rows.data_f32()+r*w.kv_width,count*w.kv_width,dst.values.data_f32());
+                    auto query = projection.narrow(0,r,count);
+                    auto mixed = normalized.narrow(0,r,count);
+                    attend_chunk(ctx,position,count,query,dst.keys,mixed,r);
+                    r += count;
+                }
+            }
+        } else if (batch) {
             // Scatter only this layer's new K/V. Each row has its own RoPE
             // offset and page table. Consume borrowed spans before the next write.
             for (std::int64_t r = 0; r < rows; ++r) {
@@ -999,6 +1020,124 @@ void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode m
     timer.finish(&DecodeProfile::validate_ns);
 }
 
+void DecodeBatchWorkspace::ensure(DecodeContext& executor, std::size_t tokens,
+                                  std::size_t requests, bool gemm) {
+    const auto& plan = *executor.weights_;
+    const auto vocab = plan.embedding.shape()[0];
+    const auto width = plan.hidden_width();
+    const auto& allocator = executor.input_.allocator();
+    const bool compatible = plan_.lock()==executor.weights_ && hidden_.allocator()==allocator &&
+        (!gemm || (activations_ && activations_->kernel()==executor.w8a8_->kernel()));
+    const auto outputs = static_cast<std::int64_t>(requests);
+    // Token scratch and request logits have separate high-water marks. Growing
+    // the next Decode batch need not rebuild a large Prefill workspace.
+    if (compatible && capacity_>=tokens) {
+        if (logits_.shape()[0]<outputs)
+            logits_ = Tensor({outputs,vocab}, DataType::Float32, allocator);
+        return;
+    }
+    const auto n = static_cast<std::int64_t>(tokens);
+    DecodeBatchWorkspace next;
+    next.hidden_ = Tensor({n, width}, DataType::Float32, allocator);
+    if (compatible && logits_.shape()[0]>=outputs) next.logits_ = logits_;
+    else next.logits_ = Tensor({outputs,vocab}, DataType::Float32, allocator);
+    if (gemm) {
+        const auto f = static_cast<std::int64_t>(plan.layers.front().up.columns());
+        auto matrix = [&](std::int64_t cols) { return Tensor({n, cols}, DataType::Float32, allocator); };
+        next.input_ = matrix(width);
+        next.projection_ = matrix(width);
+        next.residual_ = matrix(width);
+        next.up_ = matrix(f);
+        next.activated_ = matrix(f);
+        next.keys_ = matrix(plan.kv_width);
+        next.values_ = matrix(plan.kv_width);
+        next.activations_.emplace(n, std::max(width, f), plan.llama->int8.group_size,
+                                  allocator, executor.w8a8_->kernel());
+    }
+    next.capacity_ = tokens;
+    next.plan_ = executor.weights_;
+    *this = std::move(next);
+}
+
+const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>& chunks,
+                                           DecodeBatchProfile* trace) {
+    if (chunks.empty() || !chunks.front().context) throw std::invalid_argument("empty prefill batch");
+    auto& executor = *chunks.front().context;
+    const auto& plan = *executor.weights_;
+    if (!executor.w8a8_ || !plan.llama || plan.llama->layout!=WeightLayout::Int8Panel64 ||
+        plan.head.layout()!=WeightLayout::Int8Panel64)
+        throw std::invalid_argument("packed prefill requires W8A8 projections");
+    std::unordered_set<DecodeContext*> seen;
+    std::size_t total = 0;
+    bool initial = false;
+    for (const auto& chunk : chunks) {
+        auto* ctx = chunk.context;
+        if (!ctx || !seen.insert(ctx).second || !chunk.tokens || !chunk.count ||
+            ctx->weights_!=executor.weights_ || ctx->pool_!=executor.pool_ ||
+            ctx->w8a8_kernel()!=executor.w8a8_kernel())
+            throw std::invalid_argument("invalid prefill chunk");
+        if (chunk.count>static_cast<std::size_t>(plan.capacity)-ctx->length_ ||
+            chunk.count>std::size_t(std::numeric_limits<std::int64_t>::max())-total)
+            throw std::length_error("prefill capacity exceeded");
+        for (std::size_t j=0; j<chunk.count; ++j)
+            if (chunk.tokens[j]<0 || chunk.tokens[j]>=plan.embedding.shape()[0])
+                throw std::invalid_argument("invalid prefill token");
+        total += chunk.count;
+        initial |= !ctx->length_;
+    }
+    ensure(executor,total,chunks.size(),true);
+    offsets_.resize(chunks.size()+1);
+    offsets_[0] = 0;
+    tokens_.resize(total);
+    for (std::size_t j=0; j<chunks.size(); ++j) {
+        offsets_[j+1] = offsets_[j] + chunks[j].count;
+        std::copy_n(chunks[j].tokens,chunks[j].count,tokens_.data()+offsets_[j]);
+    }
+    DecodeBatchProfile measured;
+    if (trace) {
+        measured.layers.resize(plan.layers.size());
+        measured.offsets = offsets_;
+    }
+    auto* outer = trace ? &measured.outer : nullptr;
+    const float* result = logits_.data_f32();
+    ThreadPool::CallerBinding caller(executor.pool_.get());
+    std::size_t staged = 0;
+    try {
+        for (const auto& chunk : chunks) {
+            auto& ctx = *chunk.context;
+            ctx.kv_->begin_append(ctx.length_,chunk.tokens,chunk.count);
+            ++staged;
+        }
+        DecodeContext::Batch batch{*this,nullptr,{},chunks.data()};
+        executor.forward_chunk(executor,tokens_.data(),initial ? 0 : executor.length_,total,
+                               AppendMode::Prefill,outer,&batch,trace ? &measured : nullptr);
+        StageTimer norm(outer);
+        if (initial && plan.segments) plan.segments->group(0);
+        // Compact final hidden rows in place. Each source is at or after its
+        // destination and no later source can be overwritten.
+        const auto width = plan.hidden_width();
+        auto* data = input_.data_f32();
+        for (std::size_t j=0; j<chunks.size(); ++j) {
+            const auto src = offsets_[j+1]-1;
+            if (src!=j) std::copy_n(data+src*width,width,data+j*width);
+        }
+        auto last = hidden_.narrow(0,0,chunks.size());
+        plan.normalize(last,input_.narrow(0,0,chunks.size()),plan.norm);
+        norm.finish(&DecodeProfile::norm_ns);
+        auto output = logits_.narrow(0,0,chunks.size());
+        executor.project_logits(last,output,AppendMode::Prefill,outer,&batch);
+    } catch (...) {
+        while (staged) chunks[--staged].context->kv_->rollback();
+        throw;
+    }
+    for (const auto& chunk : chunks) {
+        chunk.context->kv_->commit();
+        chunk.context->length_ += chunk.count;
+    }
+    if (trace) *trace = std::move(measured);
+    return result;
+}
+
 const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace) {
     if (rows.empty() || !rows.front().context) throw std::invalid_argument("empty decode batch");
     auto& executor = *rows.front().context;
@@ -1017,33 +1156,10 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
             throw std::invalid_argument("incompatible decode contexts");
     }
 
-    const auto width = plan.hidden_width();
-    const auto& allocator = executor.input_.allocator();
     const auto n = static_cast<std::int64_t>(rows.size());
     const bool gemm = n > 1 && executor.w8a8_ && plan.llama->layout == WeightLayout::Int8Panel64 &&
                       plan.head.layout() == WeightLayout::Int8Panel64;
-    if (capacity_ < rows.size() || plan_.lock() != executor.weights_ || hidden_.allocator() != allocator ||
-        (gemm && (!activations_ || activations_->kernel() != executor.w8a8_->kernel()))) {
-        DecodeBatchWorkspace next;
-        next.hidden_ = Tensor({n, width}, DataType::Float32, allocator);
-        next.logits_ = Tensor({n, vocab}, DataType::Float32, allocator);
-        if (gemm) {
-            const auto f = static_cast<std::int64_t>(plan.layers.front().up.columns());
-            auto matrix = [&](std::int64_t cols) { return Tensor({n, cols}, DataType::Float32, allocator); };
-            next.input_ = matrix(width);
-            next.projection_ = matrix(width);
-            next.residual_ = matrix(width);
-            next.up_ = matrix(f);
-            next.activated_ = matrix(f);
-            next.keys_ = matrix(plan.kv_width);
-            next.values_ = matrix(plan.kv_width);
-            next.activations_.emplace(n, std::max(width, f), plan.llama->int8.group_size,
-                                      allocator, executor.w8a8_->kernel());
-        }
-        next.capacity_ = rows.size();
-        next.plan_ = executor.weights_;
-        *this = std::move(next);
-    }
+    ensure(executor, rows.size(), rows.size(), gemm);
     const auto teams = gemm ? executor.batch_teams(rows.size()) : executor.decode_teams_;
     if (gemm) {
         for (const auto& row : rows)

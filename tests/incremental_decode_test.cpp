@@ -232,6 +232,35 @@ void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, bool gemm =
     require(!std::memcmp(result,b_row.data(),b_row.size_bytes()) &&
             !std::memcmp(result+b_row.numel(),a_row.data(),a_row.size_bytes()) &&
             x->commits==2 && y->commits==2 && batch.capacity()==2, "batch retry or order");
+    if (!gemm) return;
+
+    a.reset();
+    b.reset();
+    const std::vector<cpu::PrefillBatchChunk> chunks{{&a,ids.data(),2},{&b,ids.data()+1,1}};
+    rejects<std::invalid_argument>([&]{ batch.prefill({chunks[0],chunks[0]}); });
+    rejects<std::invalid_argument>([&]{ batch.prefill({chunks[0],{&b,nullptr,1}}); });
+    rejects<std::length_error>([&]{ batch.prefill({{&a,ids.data(),std::size_t(plan.context_limit())+1}}); });
+    y->fail_begin = true;
+    rejects<std::bad_alloc>([&]{ batch.prefill(chunks,&trace); });
+    require(x->rollbacks==3 && y->rollbacks==1 && !x->end, "prefill begin rollback");
+    y->fail_begin = false;
+    y->fail_read = true;
+    rejects<std::bad_alloc>([&]{ batch.prefill(chunks,&trace); });
+    require(!a.length() && !b.length() && !x->committed && !y->committed &&
+            x->rollbacks==4 && y->rollbacks==2 && trace.offsets.empty(), "prefill read rollback");
+    y->fail_read = false;
+    order.clear();
+    result = batch.prefill(chunks,&trace);
+    ref.reset();
+    const auto single = ref.prefill({ids[1]});
+    require(!std::memcmp(result,a_row.data(),a_row.size_bytes()) &&
+            !std::memcmp(result+a_row.numel(),single.data(),single.size_bytes()) &&
+            trace.offsets==std::vector<std::size_t>({0,2,3}) && trace.outer.chunks==1 &&
+            batch.capacity()==3 && x->committed==2 && y->committed==1, "ragged retry or offsets");
+    require(order.size()==2*plan.kv_layout().layers, "missing ragged layers");
+    for (std::size_t i=0; i<order.size(); ++i)
+        require(order[i]==i/2 && trace.layers[i/2].activation_quantizations==4,
+                "expected layer-major packed prefill");
 }
 
 void storage_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full) {

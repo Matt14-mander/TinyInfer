@@ -15,6 +15,8 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 缓存默认关闭。跨请求复用需要保持同一 Worker 存活，单次生成命令退出后不会保留缓存。
 
 Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmarks/decode-batch/README.md)。
+两种后端也支持[变长 Prefill 与混合批次](../docs/benchmarks/cpu-ragged-prefill/README.md)。
+只计算各请求本次追加的 Token，可用 `NativeEngine.prefill_batch_stats()` 查看纯 Prefill、混合批次和回退计数。
 Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用[按层批量 GEMM](../docs/benchmarks/cpu-batched-decode/README.md)，
 RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 批量投影按工作量调整线程数，保留手动设置。参见[逐层耗时、微内核与批量调度基准](../docs/benchmarks/cpu-decode-profile/README.md)。
@@ -83,7 +85,7 @@ W8A8 Worker 启动前可设 `MINIPREFIX_CPU_POLICY=adaptive` 启用自适应等�
 
 ## 当前边界与下一步
 
-- CUDA runner 支持跨请求 decode、变长 prefill 和两者混合计算。CPU runner 保留逐请求参考路径。执行边界与同机对照见[验收报告](docs/acceptance/packed-prefill-review.md)。
+- CUDA 和 W8A8 CPU runner 支持跨请求 decode、变长 prefill 和两者混合计算。FP32 CPU runner 保留逐请求参考路径。CUDA 执行边界与同机对照见[验收报告](docs/acceptance/packed-prefill-review.md)。
 - 多轮复用由调用方提交完整历史 token 和新的 request ID；尚无自动会话存储或历史拼接。
 - 最多复用 `prompt.size() - 1` 个 token，至少留下一个 token 计算 logits；没有 cached-logits 路径。
 - 共享感知容量估算、抢占重算、HTTP、量化、CUDA Graph、异步流水与多 GPU 仍待实现。

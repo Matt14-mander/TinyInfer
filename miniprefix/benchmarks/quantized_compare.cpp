@@ -122,16 +122,97 @@ void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
         runner->clear();
     }
 }
+
+void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> scheduler,
+                     const char* path) {
+    using Tokens = std::vector<TokenId>;
+    std::ifstream file(path);
+    std::vector<Tokens> texts;
+    for (std::string line; texts.size()<8 && std::getline(file,line);) {
+        std::istringstream in(line);
+        std::string kind,name;
+        if (!(in>>kind>>name) || kind!="text") continue;
+        Tokens ids(96);
+        for (auto& id : ids) if (!(in>>id)) throw std::runtime_error("short sample");
+        texts.push_back(std::move(ids));
+    }
+    if (texts.size()!=8) throw std::runtime_error("missing samples");
+    const Tokens prefix(texts[0].begin(),texts[0].begin()+17);
+    const int sizes[]{1,2,4,7,8,13,17,33};
+    std::cout << "backend,step,id,phase,history,count,end,vocab,identical\n";
+    for (int page : {0,7,16}) {
+        auto runner = page ? make_paged_quantized_cpu_runner(model,scheduler,{page,160,32})
+                           : make_quantized_cpu_runner(model,scheduler);
+        auto serial = make_quantized_cpu_runner(model,scheduler);
+        if (page) {
+            runner->create("seed");
+            runner->append("seed",prefix);
+            runner->cache_prefix("seed");
+            runner->release("seed");
+        }
+        int positions[8]{};
+        for (int i=0; i<8; ++i) {
+            auto id = std::to_string(i);
+            runner->create(id);
+            serial->create(id);
+            if (i%2==0) {
+                std::copy(prefix.begin(),prefix.end(),texts[i].begin());
+                if (page) {
+                    if (runner->reuse_prefix(id,texts[i])!=prefix.size())
+                        throw std::runtime_error("missing partial-page hit");
+                } else runner->append(id,prefix);
+                serial->append(id,prefix);
+                positions[i] = 17;
+            }
+        }
+        for (int step=0; step<10; ++step) {
+            std::vector<BatchInput> inputs;
+            for (int j=0; j<8; ++j) {
+                const int i = (step+3*j)%8;
+                const bool decode = step==9 || (step>=5 && i%3==0);
+                const int count = decode ? 1 : step ? 1+(i+step)%5 : sizes[i];
+                auto first = texts[i].begin()+positions[i];
+                inputs.push_back({std::to_string(i),Tokens(first,first+count),decode});
+            }
+            const auto results = runner->append_batch(inputs);
+            if (!results || results->size()!=8) throw std::runtime_error("batch declined");
+            for (std::size_t j=0; j<inputs.size(); ++j) {
+                const auto& item = inputs[j];
+                const int i = std::stoi(item.id);
+                const auto phase = item.decode ? SchedulePhase::Decode : SchedulePhase::Prefill;
+                auto expected = serial->append_scheduled(item.id,item.tokens,phase);
+                const auto& ref = std::get<std::vector<float>>(expected);
+                const auto& row = results->at(j);
+                if (row.size()!=ref.size() || std::memcmp(row.data(),ref.data(),ref.size()*sizeof(float)))
+                    throw std::runtime_error("ragged mismatch at "+item.id+" step "+std::to_string(step));
+                std::cout << (page ? "page"+std::to_string(page) : "dense") << ',' << step << ','
+                          << i << ',' << (item.decode ? "decode" : "prefill") << ',' << positions[i]
+                          << ',' << item.tokens.size() << ',' << positions[i]+item.tokens.size()
+                          << ',' << row.size() << ",1\n";
+                positions[i] += static_cast<int>(item.tokens.size());
+            }
+        }
+        const auto stats = runner->prefill_batch_stats();
+        if (stats.prefill_batches!=5 || stats.mixed_batches!=4 || stats.decode_tokens!=12 ||
+            stats.fallbacks || runner->decode_batch_stats().batches!=1 ||
+            (page && (runner->stats().prefix_reused_tokens!=68 || runner->cost_stats().cow_pages!=4)))
+            throw std::runtime_error("ragged accounting");
+        runner->clear();
+        if (runner->stats().live_sequences || runner->stats().kv_live_blocks)
+            throw std::runtime_error("leaked ragged sequence");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
+    const bool prefill = argc==4 && std::string(argv[3])=="prefill";
     const bool adaptive = argc == 4 && std::string(argv[3]) == "adaptive";
     const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
-    if (argc != 3 && !paged && !prefix && !batch)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive]");
+    if (argc != 3 && !paged && !prefix && !batch && !prefill)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|prefill]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
@@ -139,6 +220,10 @@ int main(int argc, char** argv) try {
         ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
         : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    if (prefill) {
+        compare_prefill(model,scheduler,argv[2]);
+        return 0;
+    }
     if (batch) {
         std::cerr << "packed_weight_bytes=" << model.plan.packed_weight_bytes() << '\n';
         compare_batches(model,scheduler,argv[2],sweep);

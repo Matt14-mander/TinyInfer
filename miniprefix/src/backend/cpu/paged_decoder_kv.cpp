@@ -84,7 +84,9 @@ public:
         // the first projection. Append's destructor rolls back on any exception.
         std::unique_ptr<KVManager::Append> pending;
         if (!pool_.prepared.empty()) {
-            if (count!=1 || &pool_.prepared.back()->sequence()!=&manager.sequence(id_))
+            const auto& next = *pool_.prepared.back();
+            if (&next.sequence()!=&manager.sequence(id_) || next.tokens().size()!=count ||
+                !std::equal(next.tokens().begin(),next.tokens().end(),tokens))
                 throw std::logic_error("out of order batch transaction");
             pending = std::move(pool_.prepared.back());
             pool_.prepared.pop_back();

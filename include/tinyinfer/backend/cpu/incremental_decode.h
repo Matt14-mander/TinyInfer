@@ -16,6 +16,7 @@ struct DecoderWeights;
 class DecodeContext;
 class DecodeBatchWorkspace;
 struct DecodeBatchRow;
+struct PrefillBatchChunk;
 
 struct DecoderConfig {
     std::int64_t heads;
@@ -125,6 +126,8 @@ struct DecodeBatchProfile {
     DecodeProfile outer;
     std::vector<DecodeProfile> layers;
     DecodeTeams teams{};
+    // Ragged Prefill only. Request i occupies [offsets[i], offsets[i+1]).
+    std::vector<std::size_t> offsets;
 };
 
 enum class AppendMode { Prefill, Decode };
@@ -185,6 +188,7 @@ private:
         DecodeBatchWorkspace& scratch;
         const DecodeBatchRow* items;
         DecodeTeams teams;
+        const PrefillBatchChunk* chunks = nullptr;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -238,14 +242,27 @@ struct DecodeBatchRow {
     std::int32_t token;
 };
 
+// Each synchronous chunk borrows a contiguous suffix of one distinct context.
+struct PrefillBatchChunk {
+    DecodeContext* context;
+    const std::int32_t* tokens;
+    std::size_t count;
+};
+
 class DecodeBatchWorkspace {
 public:
     // Borrowed row-major [rows.size(), vocabulary] data, valid until next call.
     // Optional trace is replaced only after successful commit.
     const float* decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace = nullptr);
+    // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
+    // request in input order. Shares scratch and invalidation rules with decode.
+    const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;
+    void ensure(DecodeContext& executor, std::size_t tokens, std::size_t requests, bool gemm);
+    std::vector<std::size_t> offsets_;
+    std::vector<std::int32_t> tokens_;
     DecodeContext::AttentionWorkspace attention_;
     Tensor hidden_, logits_;
     // Layer-major scratch grows independently of the sequence prefill chunk limit.

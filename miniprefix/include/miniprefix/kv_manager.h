@@ -90,6 +90,7 @@ public:
         Append& operator=(Append&&)=delete;
         ~Append();
         const PagedSequence& sequence() const;
+        const std::vector<TokenId>& tokens() const noexcept {return tokens_;}
         std::size_t original_blocks() const;
         const std::optional<TailCopy>& tail_copy() const;
         // Element offsets in one K or V pool; copier must copy BOTH payloads.
