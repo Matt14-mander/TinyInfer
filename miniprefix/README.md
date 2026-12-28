@@ -9,7 +9,8 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 可通过 `--dense-kv-bytes` 限制 [Dense KV 预算](../docs/benchmarks/dense-serving/README.md)。
 该后端通过 [DecoderKvStorage](../docs/benchmarks/decoder-kv/README.md) 使用独立 Dense KV。
 通过 `--backend cpu-w8a8-paged --block-tokens 16 --kv-blocks 128` 可选择
-[W8A8 分页 KV](../docs/benchmarks/paged-decoder/README.md)。此路径尚未开放前缀共享。
+[W8A8 分页 KV](../docs/benchmarks/paged-decoder/README.md)，默认使用
+[分段 Paged Attention](../docs/benchmarks/segmented-attention/README.md) 直接读取各物理页。
 
 ## 当前开发阶段
 

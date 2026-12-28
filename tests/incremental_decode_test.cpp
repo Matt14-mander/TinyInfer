@@ -148,6 +148,8 @@ struct ObservedKv final : cpu::DecoderKvStorage {
     std::size_t committed = 0, end = 0, begins = 0, commits = 0, rollbacks = 0;
     mutable std::int64_t visible = 0;
     bool fail_begin = false, fail_read = false;
+    cpu::DecoderKvSegments injected{};
+    cpu::DecoderKvSegments segments(std::size_t, std::int64_t) const override { return injected; }
 
     cpu::DecoderKvLayout layout() const noexcept override { return dense->layout(); }
     void begin_append(std::size_t start, const std::int32_t*, std::size_t count) override {
@@ -205,6 +207,13 @@ void storage_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, const Ten
         rejects<std::bad_alloc>([&]{ ctx.decode(0, &profile); });
         require(profile.chunks == 42 && ctx.length() == 1 && kv->committed == 1 &&
                 kv->rollbacks == 2 && kv->commits == 1, "failed append published KV");
+        const float dummy = 0.f;
+        cpu::DecoderKvSegment short_span{&dummy,&dummy,1};
+        kv->injected = {&short_span,1};
+        rejects<std::logic_error>([&]{ ctx.decode(0, &profile); });
+        require(kv->rollbacks==3 && ctx.length()==1 && profile.chunks==42,
+                "malformed KV segments published history");
+        kv->injected = {};
         check_row(ctx.append(Tokens(ids.begin()+1, ids.end())), full, ids.size()-1);
         require(kv->commits == 2 && kv->committed == ids.size(), "chunk published separately");
         ctx.reset();

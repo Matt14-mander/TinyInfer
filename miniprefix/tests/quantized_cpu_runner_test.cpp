@@ -219,6 +219,47 @@ void paged(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>&
           events[1].finish_reason==FinishReason::Length && !engine.runner().stats().kv_live_blocks);
 }
 
+void segmented_attention() {
+    mpfx_test::fixture(path,true,1.f,true,true,128,19);
+    auto model = load_mpfx_decoder(path,19,WeightLayout::Int8Panel64,{64,false});
+    model.plan.preinterleave_w8a8();
+    const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};
+    auto dense = model.plan.create_context();
+    std::vector<tinyinfer::Tensor> expected;
+    expected.push_back(dense.prefill({ids[0]}));
+    for (std::size_t i=1;i<ids.size();++i) expected.push_back(dense.decode(ids[i]));
+    for (int page : {1,3,8,32}) {
+        for (auto mode : {PagedAttentionMode::Gather, PagedAttentionMode::Segmented}) {
+            auto allocator = std::make_shared<FailOnce>();
+            if (mode == PagedAttentionMode::Segmented) allocator->countdown = 2;
+            PagedDecoderPool pool({page,24,0}, model.plan.kv_layout(), model.config.vocabulary,
+                                  allocator,mode);
+            if (mode == PagedAttentionMode::Segmented)
+                check(allocator->countdown==0 && pool.segment_bytes()>0);
+            allocator->countdown = -1;
+            auto ctx = model.plan.create_context_with_kv(pool.create("test"),allocator,5);
+            auto other = model.plan.create_context_with_kv(pool.create("other"));
+            const auto verify = [&](const tinyinfer::Tensor& row, std::size_t n) {
+                check(ctx.length()==n && row.shape()==expected[n-1].shape() &&
+                      !std::memcmp(row.data(),expected[n-1].data(),row.size_bytes()));
+            };
+            verify(ctx.prefill({ids[0]}),1);
+            other.prefill({12,13,14}); // force a gap between logical pages
+            for (std::size_t i=1;i<ids.size();++i) verify(ctx.decode(ids[i]),i+1);
+            ctx.reset();
+            // Different offsets exercise the causal mask inside a multi-row chunk.
+            for (int offset=1;offset<=5;++offset) {
+                ctx.reset();
+                verify(ctx.prefill({ids.begin(),ids.begin()+offset}),offset);
+                for (int start=offset;start<19;start+=5) {
+                    const int end = std::min(start+5,19);
+                    verify(ctx.append({ids.begin()+start,ids.begin()+end}),end);
+                }
+            }
+        }
+    }
+}
+
 void run() {
     mpfx_test::fixture(path,true,1.f,true,true);
     auto model = load_mpfx_decoder(path,3,WeightLayout::Int8Panel64,{64,false});
@@ -296,6 +337,7 @@ void run() {
 
 int main() try {
     run();
+    segmented_attention();
     std::remove(path);
     return 0;
 } catch (const std::exception& e) {

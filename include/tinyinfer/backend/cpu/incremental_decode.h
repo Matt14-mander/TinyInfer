@@ -171,6 +171,8 @@ private:
     std::unique_ptr<DecoderKvStorage> kv_;
     void attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed, std::int64_t visible,
                 DecodeProfile* profile);
+    void attend_segments(DecoderKvSegments spans, const Tensor& query, Tensor& mixed,
+                         std::int64_t visible, DecodeProfile* profile);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;

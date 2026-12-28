@@ -24,13 +24,17 @@ DecoderKvRows slice(const DecoderKvRows& source, std::int64_t first, std::int64_
 } // namespace
 
 PagedDecoderPool::PagedDecoderPool(KvCacheConfig config, DecoderKvLayout layout, int vocabulary,
-                                   const std::shared_ptr<Allocator>& allocator)
+                                   const std::shared_ptr<Allocator>& allocator, PagedAttentionMode mode)
     : layout_(layout), manager(config, dimension(layout.layers), dimension(layout.width),
                                dimension(layout.capacity), vocabulary) {
     if (config.prefix_cache_blocks) throw std::invalid_argument("paged decoder prefix cache unsupported");
     const auto rows = manager.reserved_bytes() / (2 * sizeof(float)) / layout.width;
     pages_ = allocate_rows(rows, layout.width, allocator);
-    // Temporary bridge to contiguous attention. Shared across requests and layers.
+    if (mode == PagedAttentionMode::Segmented) {
+        spans_.resize(std::min(manager.max_sequence_blocks(), std::size_t(config.max_blocks)));
+        return;
+    }
+    // Retain the P11.4.2 gather path only for paired benchmark comparisons.
     const auto available = std::int64_t(config.max_blocks) * config.block_tokens;
     if (std::min(layout.capacity, available) > config.block_tokens)
         scratch_ = allocate_rows(std::min(layout.capacity, available), layout.width, allocator);
@@ -88,7 +92,23 @@ public:
         return slice(pool_.pages_, offset(layer,start)/layout().width, count);
     }
 
+    DecoderKvSegments segments(std::size_t layer, std::int64_t end) const override {
+        if (pool_.spans_.empty()) return {};
+        if (!txn_ || layer != layer_ || end <= 0 || end != end_)
+            throw std::logic_error("invalid paged segment range");
+        const std::int64_t page = pool_.manager.config().block_tokens;
+        std::size_t n = 0;
+        for (std::int64_t start = 0; start < end; start += page) {
+            const auto from = offset(layer,start);
+            pool_.spans_.at(n++) = {pool_.pages_.keys.data_f32()+from,
+                                    pool_.pages_.values.data_f32()+from,
+                                    std::min(page,end-start)};
+        }
+        return {pool_.spans_.data(),n};
+    }
+
     DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const override {
+        if (!pool_.spans_.empty()) throw std::logic_error("segmented KV has no dense prefix");
         if (!txn_ || layer != layer_ || visible <= 0 || visible > end_)
             throw std::logic_error("invalid paged prefix");
         const auto page = pool_.manager.config().block_tokens;

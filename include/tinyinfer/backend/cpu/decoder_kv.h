@@ -15,6 +15,19 @@ struct DecoderKvRows {
     Tensor keys, values;
 };
 
+// Borrowed FP32 rows in logical order. Each span is packed [rows, layout.width].
+// Valid through attention for the current layer/chunk, until the next KV write.
+struct DecoderKvSegment {
+    const float* keys;
+    const float* values;
+    std::int64_t rows;
+};
+
+struct DecoderKvSegments {
+    const DecoderKvSegment* data = nullptr;
+    std::size_t count = 0;
+};
+
 // One empty store per synchronous DecodeContext. The context owns the
 // committed length. begin_append must leave the store unchanged on failure.
 // After success exactly one commit or rollback covers all chunks and layers.
@@ -29,8 +42,10 @@ public:
     // Aliasing [count, width] outputs for new rows only. Writes (including
     // in-place RoPE) must be visible to subsequent reads in this transaction.
     virtual DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) = 0;
-    // Read-only by contract. Return exactly [0, visible), including staged
-    // rows. The current attention implementation consumes one span per tensor.
+    // Optional direct access to [0, end) after projection/RoPE. Empty selects
+    // prefix() instead. The decoder masks future rows for each query.
+    virtual DecoderKvSegments segments(std::size_t, std::int64_t) const { return {}; }
+    // Read-only contiguous fallback covering exactly [0, visible).
     virtual DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const = 0;
     virtual void commit() noexcept = 0;
     virtual void rollback() noexcept = 0;

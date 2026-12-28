@@ -11,14 +11,14 @@ void write(std::ofstream& out, T value) {
 }
 
 // Zero residual branches isolate embedding lookup, final RMS and head orientation.
-inline void fixture(const char* path, bool tied, float scale = 1.f, bool dense = false, bool wide = false, int wide_vocab = 128) {
+inline void fixture(const char* path, bool tied, float scale = 1.f, bool dense = false, bool wide = false, int wide_vocab = 128, int context = 4) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     out.write("MPFX0001", 8);
     const int layers = wide ? 2 : 1;
     const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? wide_vocab : 3;
     const int heads = wide ? 2 : 1;
-    for (std::int32_t n : {layers, h, f, heads, 1, vocab, 4, 2}) write(out, n);
+    for (std::int32_t n : {layers, h, f, heads, 1, vocab, context, 2}) write(out, n);
     write(out, 0.5f);
     write(out, 100.f);
     write<std::uint32_t>(out, tied);

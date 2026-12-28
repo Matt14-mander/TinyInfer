@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.4.3 CPU segmented attention, Gather and Dense comparison](segmented-attention/README.md)
+
 - [P11.4.2 Paged KV adapter and resident Dense KV recheck](paged-decoder/README.md)
 
 - [P11.4.1 CPU Decoder KV storage parity and paired serving results](decoder-kv/README.md)

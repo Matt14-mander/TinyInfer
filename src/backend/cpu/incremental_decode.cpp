@@ -465,6 +465,61 @@ void DecodeContext::attend(const DecoderKvRows& prefix, const Tensor& query, Ten
     }
 }
 
+void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query, Tensor& mixed,
+                                    std::int64_t visible, DecodeProfile* profile) {
+    const auto& w = *weights_;
+    const auto d = w.head_width;
+    auto scores = scores_.narrow(0, 0, visible).view({1, visible});
+    auto probabilities = probabilities_.narrow(0, 0, visible).view({1, visible});
+    auto* logits = scores.data_f32();
+    const auto* weights = probabilities.data_f32();
+    std::int64_t offset = 0;
+    for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
+        for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
+            const float* head = query.data_f32() + offset;
+            std::int64_t pos = 0;
+            for (std::size_t i = 0; pos < visible; ++i) {
+                const auto& span = spans.data[i];
+                const auto rows = std::min(span.rows, visible - pos);
+                for (std::int64_t r = 0; r < rows; ++r) {
+                    const float* key = span.keys + r*w.kv_width + kv;
+                    float dot = 0.f;
+                    for (std::int64_t j = 0; j < d; ++j) {
+#if defined(__FMA__) && defined(__GNUC__)
+                        // Native GCC contracts strided Dense QK into scalar FMAs.
+                        // A contiguous vectorized reduction otherwise rounds the
+                        // products separately before adding them in order.
+                        dot = std::fma(head[j], key[j], dot);
+#else
+                        dot += head[j] * key[j];
+#endif
+                    }
+                    logits[pos++] = dot * w.attention_scale;
+                }
+            }
+
+            // One normalization over the causal history, never one per page.
+            StageTimer softmax(profile);
+            ops::softmax_out(probabilities, scores);
+            softmax.finish(&DecodeProfile::softmax_ns);
+
+            // Carry each FP32 accumulator across pages in logical token order.
+            float* out = mixed.data_f32() + offset;
+            std::fill_n(out, d, 0.f);
+            pos = 0;
+            for (std::size_t i = 0; pos < visible; ++i) {
+                const auto& span = spans.data[i];
+                const auto rows = std::min(span.rows, visible - pos);
+                for (std::int64_t r = 0; r < rows; ++r) {
+                    const float* value = span.values + r*w.kv_width + kv;
+                    const float p = weights[pos++];
+                    for (std::int64_t j = 0; j < d; ++j) out[j] += p * value[j];
+                }
+            }
+        }
+    }
+}
+
 void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& weights,
                                   Tensor& output, AppendMode mode, DecodeProfile* profile) {
     const auto index = static_cast<std::size_t>(projection);
@@ -551,11 +606,25 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             timer.finish(&DecodeProfile::rope_ns);
         }
 
+        const auto spans = kv_->segments(i, pos + rows);
+        if (spans.count) {
+            if (!spans.data) throw std::logic_error("missing KV segments");
+            auto remaining = pos + rows;
+            for (std::size_t s = 0; s < spans.count; ++s) {
+                const auto& span = spans.data[s];
+                if (!span.keys || !span.values || span.rows <= 0 || span.rows > remaining)
+                    throw std::logic_error("invalid KV segment");
+                remaining -= span.rows;
+            }
+            if (remaining) throw std::logic_error("incomplete KV segments");
+        }
         // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
         for (std::int64_t r = 0; r < rows; ++r) {
             auto mixed = normalized.narrow(0, r, 1).view({w.hidden_width()});
             const auto visible = pos + r + 1;
-            attend(kv_->prefix(i, visible), projection.narrow(0, r, 1), mixed, visible, profile);
+            auto query = projection.narrow(0, r, 1);
+            if (spans.count) attend_segments(spans, query, mixed, visible, profile);
+            else attend(kv_->prefix(i, visible), query, mixed, visible, profile);
         }
         timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
