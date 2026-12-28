@@ -163,11 +163,13 @@ public:
     std::size_t projected_rows() const noexcept { return projected_rows_; }
 private:
     friend class DecoderPlan;
+    friend class DecodeBatchWorkspace;
     DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator,
                   std::int64_t chunk_size, std::unique_ptr<DecoderKvStorage> storage);
     Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
                        DecodeProfile* profile);
-    void forward_chunk(const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
+    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active);
+    void forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
                        AppendMode mode, DecodeProfile* profile);
     std::shared_ptr<const DecoderWeights> weights_;
     std::unique_ptr<DecoderKvStorage> kv_;
@@ -191,6 +193,23 @@ private:
     bool use_prefill_gemm_ = true;
     bool use_short_prefill_ = true;
     std::shared_ptr<ThreadPool> pool_;
+};
+
+// Ordered, synchronous single-token rows. All contexts must use one plan
+// and execution configuration. No length is published until all logits pass.
+struct DecodeBatchRow {
+    DecodeContext* context;
+    std::int32_t token;
+};
+
+class DecodeBatchWorkspace {
+public:
+    // Borrowed row-major [rows.size(), vocabulary] data, valid until next call.
+    const float* decode(const std::vector<DecodeBatchRow>& rows);
+    std::size_t capacity() const noexcept { return capacity_; }
+private:
+    Tensor hidden_, logits_;
+    std::size_t capacity_ = 0;
 };
 
 }  // namespace tinyinfer::cpu

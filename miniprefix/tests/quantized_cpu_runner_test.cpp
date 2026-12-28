@@ -219,6 +219,89 @@ void paged(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>&
           events[1].finish_reason==FinishReason::Length && !engine.runner().stats().kv_live_blocks);
 }
 
+void batch_pressure(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> schedule) {
+    // Two aliases need two private COW pages concurrently, but only one
+    // free page exists. A serial retry can drop the last cache reference.
+    auto r = make_paged_quantized_cpu_runner(model,schedule,{4,2,1});
+    check(r->reserve_request("source",3)==KvAdmission::Ready);
+    r->create("source");
+    r->append("source",{1,2,3});
+    r->cache_prefix("source");
+    r->release("source");
+    for (auto id : {"a","b"}) {
+        check(r->reserve_request(id,4,{1,2,3,4})==KvAdmission::Ready);
+        r->create(id);
+        check(r->reuse_prefix(id,{1,2,3,4})==3);
+    }
+    const auto before = r->stats();
+    check(!r->append_decode_batch({{"a",4},{"b",5}}));
+    check(r->stats().kv_live_blocks==1 && r->stats().prefix_evictions==before.prefix_evictions &&
+          r->stats().forward_tokens==before.forward_tokens && r->decode_batch_stats().fallbacks==1 &&
+          r->batch_space_stats().rejected_batches==1);
+    equal(r->append("a",{4}),model.plan.create_context().prefill({1,2,3,4}));
+    equal(r->append("b",{5}),model.plan.create_context().prefill({1,2,3,5}));
+    check(r->stats().kv_live_blocks==2 && r->cost_stats().cow_pages==1);
+    r->clear();
+}
+
+void decode_batches(const MpfxDecoder& model) {
+    auto schedule = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
+    batch_pressure(model,schedule);
+    for (bool paged : {false,true}) {
+        auto alloc = std::make_shared<FailOnce>();
+        auto runner = paged ? make_paged_quantized_cpu_runner(model,schedule,{4,24,12},alloc)
+                            : make_quantized_cpu_runner(model,schedule,{SIZE_MAX,alloc});
+        auto& r = *runner;
+        auto a = model.plan.create_context();
+        auto b = model.plan.create_context();
+        r.create("a");
+        r.create("b");
+        equal(r.append("a",{1,2,3}),a.prefill({1,2,3}));
+        r.cache_prefix("a");
+        if (paged) {
+            check(r.reuse_prefix("b",{1,2,3,4})==3);
+            b.prefill({1,2,3});
+        }
+        equal(r.append("b",{4}),paged ? b.decode(4) : b.prefill({4}));
+        r.cache_prefix("b");
+        check(!r.append_decode_batch({{"a",5}}));
+        check(!r.append_decode_batch({{"a",5},{"a",6}}));
+        check(!r.append_decode_batch({{"a",5},{"missing",6}}));
+        check(!r.append_decode_batch({{"a",5},{"b",-1}}));
+        const auto before=r.stats();
+        alloc->countdown=1; // second workspace tensor, after physical batch preparation
+        rejects<std::bad_alloc>([&]{ r.append_decode_batch({{"a",5},{"b",6}}); });
+        check(r.stats().kv_live_blocks==before.kv_live_blocks &&
+              r.stats().forward_tokens==before.forward_tokens && !r.decode_batch_stats().batches);
+        const auto first = r.append_decode_batch({{"b",7},{"a",8}});
+        check(first && first->size()==2);
+        const auto b1=b.decode(7);
+        equal(first->at(0),b1);
+        equal(first->at(1),a.decode(8));
+        alloc->countdown=0; // same shape needs no new Tensor storage
+        const auto second = r.append_generation_batch({{"a",{9},true},{"b",{10},true}});
+        check(second && second->size()==2 && alloc->countdown==0);
+        alloc->countdown=-1;
+        equal(std::get<std::vector<float>>(second->at(0)),a.decode(9));
+        equal(std::get<std::vector<float>>(second->at(1)),b.decode(10));
+        equal(first->at(0),b1);
+        check(r.decode_batch_stats().batches==2 && r.decode_batch_stats().rows==4 &&
+              r.stats().forward_tokens==before.forward_tokens+4);
+        if (paged) check(r.batch_space_stats().prepared_batches==3 && r.cost_stats().cow_pages>=2);
+        r.clear();
+        check(!r.stats().kv_live_blocks && !r.stats().live_sequences);
+        Engine engine(std::move(runner),{3,12,4,19});
+        for (auto id : {"x","y","z"}) engine.submit({id,{1,2,3},{4}});
+        while (!engine.idle()) check(engine.step() && !engine.failed());
+        const auto events = engine.poll_events();
+        check(events.size()==12 && engine.runner().decode_batch_stats().rows==13);
+        for (int i=0; i<12; i+=3)
+            check(events[i].token_id==events[i+1].token_id && events[i].token_id==events[i+2].token_id);
+        engine.shutdown();
+        check(!engine.runner().stats().kv_live_blocks);
+    }
+}
+
 void prefix_sharing(const MpfxDecoder& model) {
     auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
     auto alloc = std::make_shared<FailOnce>();
@@ -298,6 +381,7 @@ void segmented_attention() {
     mpfx_test::fixture(path,true,1.f,true,true,128,19);
     auto model = load_mpfx_decoder(path,19,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
+    decode_batches(model);
     prefix_sharing(model);
     const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};
     auto dense = model.plan.create_context();
@@ -368,7 +452,7 @@ void run() {
     rejects<std::logic_error>([&]{ runner->append_scheduled("a",{1},P::Decode); });
     equal(runner->append("a",{1}),a.prefill({1}));
     equal(runner->append("b",{8,9}),b.prefill({8,9}));
-    check(!runner->append_generation_batch({{"a",{5},true},{"b",{1},true}}));
+    check(!runner->append_generation_batch({{"a",{5},true},{"b",{1},false}}));
     rejects<std::invalid_argument>([&]{ runner->append_scheduled("a",{2,3},P::Decode); });
     rejects<std::invalid_argument>([&]{ runner->append("a",{2,128}); });
     rejects<std::length_error>([&]{ runner->append("b",{2,3}); });

@@ -19,6 +19,9 @@ class PagedDecoderPool {
 
 public:
     KVManager manager;
+    // Prepared in reverse input order so each row can take ownership with
+    // pop_back. Unclaimed transactions must die before the manager.
+    std::vector<std::unique_ptr<KVManager::Append>> prepared;
     CostStats cost_stats() const;
     void set_cost_timing(bool enabled) { timing_ = enabled; manager.set_cost_timing(enabled); }
     PagedDecoderPool(KvCacheConfig config, tinyinfer::cpu::DecoderKvLayout layout, int vocabulary,

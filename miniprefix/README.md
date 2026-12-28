@@ -14,6 +14,9 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 增加 `--prefix-cache-blocks 64` 启用 [W8A8 精确前缀共享与写时复制](../docs/benchmarks/quantized-prefix/README.md)。
 缓存默认关闭。跨请求复用需要保持同一 Worker 存活，单次生成命令退出后不会保留缓存。
 
+Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmarks/decode-batch/README.md)。
+Engine 按现有调度顺序自动组批，计算仍逐行执行。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
+
 ## 当前开发阶段
 
 以下状态按 **2026-11-08 的 main 分支**核对。当前处于 **M5 前缀复用优化及执行路径优化**；

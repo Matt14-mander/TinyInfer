@@ -56,7 +56,7 @@ public:
     // commits all rows, in input order. Nullopt leaves committed histories intact;
     // preflight capacity rejection does not evict, but rollback after preparation
     // retains applied LRU pressure evictions (as ordinary append does). Never
-    // publishes prefixes or samples tokens. CPU/reference runners fall back.
+    // publishes prefixes or samples tokens. Unsupported runners fall back.
     virtual std::optional<std::vector<std::vector<float>>> append_decode_batch(const std::vector<DecodeInput>&){return std::nullopt;}
     virtual DecodeBatchStats decode_batch_stats() const{return {};}
     // Select only a consecutive prefix; Engine validates size and executes the remainder in order.

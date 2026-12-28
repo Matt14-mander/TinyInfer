@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.6.1 W8A8 multi-request Decode batch transactions](decode-batch/README.md)
+
 - [P11.5 W8A8 prefix reuse, COW and two-turn replay](quantized-prefix/README.md)
 
 - [P11.4.3 CPU segmented attention, Gather and Dense comparison](segmented-attention/README.md)

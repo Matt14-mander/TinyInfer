@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <unordered_set>
 #include <stdexcept>
 
 namespace miniprefix {
@@ -20,6 +21,8 @@ class QuantizedCpuRunner final : public ModelRunner {
     std::map<RequestId, std::unique_ptr<cpu::DecodeContext>> contexts_;
     std::size_t bytes_per_context_;
     RunnerStats stats_;
+    DecodeBatchStats batches_;
+    std::optional<cpu::DecodeBatchWorkspace> workspace_;
 
     std::vector<float> forward(const RequestId& id, const std::vector<TokenId>& tokens,
                                std::optional<cpu::AppendMode> mode) {
@@ -170,6 +173,64 @@ public:
         throw std::invalid_argument("unknown execution phase");
     }
 
+    DecodeBatchStats decode_batch_stats() const override { return batches_; }
+    BatchSpaceStats batch_space_stats() const override {
+        return pages_ ? pages_->manager.batch_space_stats() : BatchSpaceStats{};
+    }
+    void set_batch_policy(BatchPolicy policy) override {
+        if (pages_) pages_->manager.set_batch_policy(policy);
+    }
+    std::size_t batch_prefix_size(const std::vector<BatchInput>& inputs) override {
+        return pages_ ? pages_->manager.batch_prefix_size(inputs) : inputs.size();
+    }
+
+    std::optional<std::vector<std::vector<float>>> append_decode_batch(
+            const std::vector<DecodeInput>& inputs) override {
+        if (inputs.size()<2) return std::nullopt;
+        std::vector<cpu::DecodeBatchRow> rows;
+        rows.reserve(inputs.size());
+        std::unordered_set<cpu::DecodeContext*> seen;
+        for (const auto& item : inputs) {
+            auto it = contexts_.find(item.id);
+            auto* ctx = it==contexts_.end() ? nullptr : it->second.get();
+            if (!ctx || !ctx->length() || ctx->length()>=std::size_t(context_limit()) ||
+                item.token<0 || item.token>=config().vocabulary || !seen.insert(ctx).second) {
+                ++batches_.fallbacks;
+                return std::nullopt;
+            }
+            rows.push_back({ctx,item.token});
+        }
+        // Reserve independent caller-owned results before any KV publication.
+        const auto vocab = std::size_t(config().vocabulary);
+        std::vector<std::vector<float>> result(inputs.size());
+        for (auto& row : result) row.resize(vocab);
+        if (pages_) {
+            auto& pending = pages_->prepared;
+            pending = pages_->manager.prepare_decode_batch(inputs);
+            if (pending.empty()) {
+                ++batches_.fallbacks;
+                return std::nullopt;
+            }
+            std::reverse(pending.begin(),pending.end());
+        }
+        const float* logits;
+        try {
+            if (!workspace_) workspace_.emplace();
+            logits = workspace_->decode(rows);
+        } catch (...) {
+            // The workspace rolled back claimed rows. Release any later rows
+            // still held by the manager's batch preparation.
+            if (pages_) pages_->prepared.clear();
+            throw;
+        }
+        for (std::size_t i=0;i<rows.size();++i)
+            std::memcpy(result[i].data(),logits+i*vocab,vocab*sizeof(float));
+        if (!pages_) stats_.forward_tokens += rows.size();
+        ++batches_.batches;
+        batches_.rows += rows.size();
+        return result;
+    }
+
     void release(const RequestId& id) override {
         auto it = contexts_.find(id);
         if (it == contexts_.end() || !it->second) throw std::invalid_argument("unknown sequence");
@@ -181,6 +242,7 @@ public:
 
     void clear() override {
         contexts_.clear();
+        workspace_.reset();
         if (pages_) pages_->manager.clear();
         stats_.live_sequences = stats_.live_kv_bytes = 0;
     }

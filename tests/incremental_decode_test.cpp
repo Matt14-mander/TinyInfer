@@ -174,6 +174,39 @@ struct ObservedKv final : cpu::DecoderKvStorage {
     void reset() noexcept override { committed = end = 0; }
 };
 
+void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids) {
+    auto first = std::make_unique<ObservedKv>(plan.kv_layout());
+    auto second = std::make_unique<ObservedKv>(plan.kv_layout());
+    auto* x = first.get();
+    auto* y = second.get();
+    auto a = plan.create_context_with_kv(std::move(first));
+    auto b = plan.create_context_with_kv(std::move(second));
+    cpu::DecodeBatchWorkspace batch;
+    rejects<std::invalid_argument>([&]{batch.decode({{&a,0},{&b,0}});});
+    a.prefill({ids[0]});
+    b.prefill({ids[1]});
+    rejects<std::invalid_argument>([&]{batch.decode({{&a,0},{&a,0}});});
+    rejects<std::invalid_argument>([&]{batch.decode({{&a,0},{&b,-1}});});
+    require(x->begins==1 && y->begins==1, "invalid batch reached KV");
+    y->fail_begin = true;
+    rejects<std::bad_alloc>([&]{batch.decode({{&a,0},{&b,0}});});
+    require(x->rollbacks==1 && !y->rollbacks, "failed begin rollback");
+    y->fail_begin = false;
+    y->fail_read = true;
+    rejects<std::bad_alloc>([&]{batch.decode({{&a,0},{&b,0}});});
+    require(x->rollbacks==2 && y->rollbacks==1 && a.length()==1 && b.length()==1 &&
+            x->committed==1 && y->committed==1, "batch failure leaked history");
+    y->fail_read = false;
+    const auto* result = batch.decode({{&b,ids[0]},{&a,ids[1]}});
+    auto ref = plan.create_context();
+    const auto b_row = ref.prefill({ids[1],ids[0]});
+    ref.reset();
+    const auto a_row = ref.prefill({ids[0],ids[1]});
+    require(!std::memcmp(result,b_row.data(),b_row.size_bytes()) &&
+            !std::memcmp(result+b_row.numel(),a_row.data(),a_row.size_bytes()) &&
+            x->commits==2 && y->commits==2 && batch.capacity()==2, "batch retry or order");
+}
+
 void storage_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, const Tensor& full) {
     const auto layout = plan.kv_layout();
     require(layout.dense_bytes() == plan.dense_kv_bytes(), "KV budget differs");
@@ -241,6 +274,7 @@ void check_model(const char* name) {
     }
     std::string extra;
     require(!(golden >> extra), "trailing golden data");
+    batch_protocol(plan, samples.front());
     storage_protocol(plan, samples.front(), full_logits(model, samples.front()));
     retry_and_isolation(model, plan, samples.front(), samples.back());
     const auto counter = std::make_shared<FailNextAllocation>();

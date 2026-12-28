@@ -1,5 +1,6 @@
 #include "miniprefix/quantized_cpu_runner.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -8,16 +9,95 @@
 using namespace miniprefix;
 using namespace tinyinfer::cpu;
 
+namespace {
+void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> scheduler,
+                     const char* path) {
+    using Tokens = std::vector<TokenId>;
+    std::ifstream file(path);
+    std::vector<Tokens> texts;
+    for (std::string line; texts.size()<3 && std::getline(file,line);) {
+        std::istringstream in(line);
+        std::string kind,name;
+        in >> kind >> name;
+        if (kind!="text") continue;
+        Tokens ids(96);
+        for (auto& id : ids) if (!(in >> id)) throw std::invalid_argument("short text");
+        texts.push_back(std::move(ids));
+    }
+    if (texts.size()!=3) throw std::invalid_argument("missing batch samples");
+    // Use a shared partial tail followed by three different continuations.
+    const Tokens seed(texts[0].begin(),texts[0].begin()+17);
+    for (auto& ids : texts) std::copy(seed.begin(),seed.end(),ids.begin());
+    std::cout << "backend,step,batch_size,id,position,vocab,identical\n";
+    for (bool paged : {false,true}) {
+        auto runner = paged ? make_paged_quantized_cpu_runner(model,scheduler,{7,96,32})
+                            : make_quantized_cpu_runner(model,scheduler);
+        auto serial = make_quantized_cpu_runner(model,scheduler);
+        if (paged) {
+            runner->create("seed");
+            runner->append("seed",seed);
+            runner->cache_prefix("seed");
+            runner->release("seed");
+        }
+        const int starts[]{19,24,31};
+        for (int i=0;i<3;++i) {
+            auto id = std::to_string(i);
+            Tokens prompt(texts[i].begin(),texts[i].begin()+starts[i]);
+            runner->create(id);
+            serial->create(id);
+            auto hit = runner->reuse_prefix(id,prompt);
+            if (hit!=(paged ? seed.size() : 0)) throw std::runtime_error("wrong restored length");
+            auto actual = runner->append(id,{prompt.begin()+hit,prompt.end()});
+            auto expected = serial->append(id,prompt);
+            if (std::memcmp(actual.data(),expected.data(),actual.size()*sizeof(float)))
+                throw std::runtime_error("batch prompt mismatch");
+        }
+        std::size_t checked = 0;
+        for (int step=0;step<72;++step) {
+            std::vector<DecodeInput> inputs;
+            for (int j=0;j<3;++j) {
+                const auto i=(j+step)%3;
+                if (starts[i]+step<96)
+                    inputs.push_back({std::to_string(i),texts[i][starts[i]+step]});
+            }
+            auto outputs=runner->append_decode_batch(inputs);
+            if (!outputs || outputs->size()!=inputs.size()) throw std::runtime_error("batch declined");
+            for (std::size_t j=0;j<inputs.size();++j) {
+                const auto& item=inputs[j];
+                const auto ref=serial->append(item.id,{item.token});
+                const auto& row=outputs->at(j);
+                if (row.size()!=ref.size() || std::memcmp(row.data(),ref.data(),ref.size()*sizeof(float)))
+                    throw std::runtime_error("batch mismatch at "+item.id+" step "+std::to_string(step));
+                runner->cache_prefix(item.id);
+                std::cout << (paged?"paged":"dense") << ',' << step << ',' << inputs.size()
+                          << ',' << item.id << ',' << starts[std::stoi(item.id)]+step+1
+                          << ',' << row.size() << ",1\n";
+                ++checked;
+            }
+        }
+        const auto stats=runner->decode_batch_stats();
+        if (stats.batches!=72 || stats.rows!=checked || stats.fallbacks ||
+            (paged && (runner->stats().prefix_reused_tokens!=51 || !runner->cost_stats().cow_pages)))
+            throw std::runtime_error("batch counters");
+        runner->clear();
+        if (runner->stats().live_sequences || runner->stats().live_kv_bytes)
+            throw std::runtime_error("batch cleanup");
+    }
+}
+} // namespace
+
 int main(int argc, char** argv) try {
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
-    if (argc != 3 && !paged && !prefix)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix]");
+    const bool batch = argc == 4 && std::string(argv[3]) == "batch";
+    if (argc != 3 && !paged && !prefix && !batch)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
     auto pool = std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    if (batch) { compare_batches(model,scheduler,argv[2]); return 0; }
     auto runner = prefix ? make_paged_quantized_cpu_runner(model,scheduler,{7,64,16})
                   : paged ? make_paged_quantized_cpu_runner(model,scheduler,{7,28,0})
                         : make_quantized_cpu_runner(model,scheduler);

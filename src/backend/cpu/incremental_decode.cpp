@@ -12,6 +12,7 @@
 #include <cmath>
 #include <chrono>
 #include <limits>
+#include <unordered_set>
 
 namespace tinyinfer::cpu {
 namespace {
@@ -541,7 +542,7 @@ void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& w
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 }
 
-void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
+void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
                                   AppendMode mode, DecodeProfile* profile) {
     StageTimer timer(profile);
     if (profile) {
@@ -593,7 +594,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
-        auto [key_rows, value_rows] = kv_->writable(i, pos, rows);
+        auto [key_rows, value_rows] = sequence.kv_->writable(i, pos, rows);
         if (joint) {
             StageTimer dispatch(profile);
             w8a8_->project_joint({{layer.query, projection, team(Projection::Query)},
@@ -606,7 +607,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             project(Projection::Key, normalized, layer.key, key_rows);
             project(Projection::Value, normalized, layer.value, value_rows);
         }
-        projected_rows_ += rows;
+        sequence.projected_rows_ += rows;
         timer.finish(&DecodeProfile::qkv_ns);
         if (w.llama) {
             // Rotate only the incoming keys. Cached rows already encode their positions.
@@ -615,7 +616,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             timer.finish(&DecodeProfile::rope_ns);
         }
 
-        const auto spans = kv_->segments(i, pos + rows);
+        const auto spans = sequence.kv_->segments(i, pos + rows);
         if (spans.count) {
             if (!spans.data) throw std::logic_error("missing KV segments");
             auto remaining = pos + rows;
@@ -633,7 +634,7 @@ void DecodeContext::forward_chunk(const std::int32_t* tokens, std::int64_t pos, 
             const auto visible = pos + r + 1;
             auto query = projection.narrow(0, r, 1);
             if (spans.count) attend_segments(spans, query, mixed, visible, profile);
-            else attend(kv_->prefix(i, visible), query, mixed, visible, profile);
+            else attend(sequence.kv_->prefix(i, visible), query, mixed, visible, profile);
         }
         timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
@@ -700,7 +701,7 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
         const auto requested = std::min(limit, count - start);
         rows = kv_->write_limit(length_ + start, requested);
         if (!rows || rows > requested) throw std::logic_error("invalid KV write limit");
-        forward_chunk(tokens + start, static_cast<std::int64_t>(length_ + start),
+        forward_chunk(*this, tokens + start, static_cast<std::int64_t>(length_ + start),
                       static_cast<std::int64_t>(rows), mode, active);
     }
     StageTimer timer(active);
@@ -710,6 +711,17 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     timer.finish(&DecodeProfile::norm_ns);
     Tensor row({1, weights_->embedding.shape()[0]}, DataType::Float32, input_.allocator());
     timer.finish(&DecodeProfile::logits_alloc_ns);
+    project_logits(last, row, mode, active);
+    auto logits = row.view({row.shape()[1]});
+    kv_->commit();
+    guard.storage = nullptr;
+    if (profile) *profile = measured;
+    length_ += count;  // All throwing work precedes publication.
+    return logits;
+}
+
+void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active) {
+    StageTimer timer(active);
     if (w8a8_ && (weights_->head.layout() == WeightLayout::Int8Panel64 ||
                   weights_->head.layout() == WeightLayout::Int4K4)) {
         StageTimer quantization(active);
@@ -720,15 +732,69 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);
-    auto logits = row.view({row.shape()[1]});
-    for (std::size_t i = 0; i < logits.numel(); ++i)
-        if (!std::isfinite(logits.at(i))) throw std::runtime_error("nonfinite decoder logits");
+    for (std::size_t i = 0; i < row.numel(); ++i)
+        if (!std::isfinite(row.at(i))) throw std::runtime_error("nonfinite decoder logits");
     timer.finish(&DecodeProfile::validate_ns);
-    kv_->commit();
-    guard.storage = nullptr;
-    if (profile) *profile = measured;
-    length_ += count;  // All throwing work precedes publication.
-    return logits;
+}
+
+const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& rows) {
+    if (rows.empty() || !rows.front().context) throw std::invalid_argument("empty decode batch");
+    auto& executor = *rows.front().context;
+    const auto& plan = *executor.weights_;
+    const auto vocab = plan.embedding.shape()[0];
+    std::unordered_set<DecodeContext*> seen;
+    for (const auto& row : rows) {
+        auto* ctx = row.context;
+        if (!ctx || !seen.insert(ctx).second || !ctx->length_ ||
+            ctx->length_ >= static_cast<std::size_t>(plan.capacity) || row.token < 0 || row.token >= vocab)
+            throw std::invalid_argument("invalid decode row");
+        if (ctx->weights_ != executor.weights_ || ctx->pool_ != executor.pool_ ||
+            ctx->w8a8_kernel() != executor.w8a8_kernel() || ctx->decode_teams_ != executor.decode_teams_ ||
+            ctx->joint_decode_ != executor.joint_decode_ || ctx->use_gemv_ != executor.use_gemv_)
+            throw std::invalid_argument("incompatible decode contexts");
+    }
+
+    const auto width = plan.hidden_width();
+    const auto& allocator = executor.input_.allocator();
+    if (capacity_ < rows.size() || hidden_.shape()[1]!=width || logits_.shape()[1]!=vocab ||
+        hidden_.allocator()!=allocator) {
+        const auto n = static_cast<std::int64_t>(rows.size());
+        Tensor hidden({n,width},DataType::Float32,allocator);
+        Tensor logits({n,vocab},DataType::Float32,allocator);
+        hidden_ = std::move(hidden);
+        logits_ = std::move(logits);
+        capacity_ = rows.size();
+    }
+    const float* result = logits_.data_f32();
+    ThreadPool::CallerBinding caller(executor.pool_.get());
+    std::size_t staged = 0;
+    try {
+        // Use a single set of layer/A8 temporaries for the serial row kernels.
+        // Physical history, absolute position and work counters stay per row.
+        for (const auto& item : rows) {
+            auto& ctx = *item.context;
+            ctx.kv_->begin_append(ctx.length_, &item.token, 1);
+            ++staged;
+            if (ctx.kv_->write_limit(ctx.length_,1)!=1)
+                throw std::logic_error("invalid decode write limit");
+            executor.forward_chunk(ctx, &item.token, static_cast<std::int64_t>(ctx.length_),
+                                   1, AppendMode::Decode, nullptr);
+            auto last = hidden_.narrow(0,static_cast<std::int64_t>(staged-1),1);
+            plan.normalize(last,executor.input_.narrow(0,0,1),plan.norm);
+        }
+        for (std::int64_t i=0;i<static_cast<std::int64_t>(rows.size());++i) {
+            auto output = logits_.narrow(0,i,1);
+            executor.project_logits(hidden_.narrow(0,i,1),output,AppendMode::Decode,nullptr);
+        }
+    } catch (...) {
+        while (staged) rows[--staged].context->kv_->rollback();
+        throw;
+    }
+    for (const auto& row : rows) {
+        row.context->kv_->commit();
+        ++row.context->length_;
+    }
+    return result;
 }
 
 }  // namespace tinyinfer::cpu

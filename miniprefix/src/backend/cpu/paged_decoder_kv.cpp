@@ -82,8 +82,16 @@ public:
             throw std::logic_error("paged decoder length mismatch");
         // The manager snapshots real IDs and reserves all physical pages before
         // the first projection. Append's destructor rolls back on any exception.
-        std::unique_ptr<KVManager::Append> pending(new KVManager::Append(
-            manager.prepare_append(id_, std::vector<TokenId>(tokens, tokens+count))));
+        std::unique_ptr<KVManager::Append> pending;
+        if (!pool_.prepared.empty()) {
+            if (count!=1 || &pool_.prepared.back()->sequence()!=&manager.sequence(id_))
+                throw std::logic_error("out of order batch transaction");
+            pending = std::move(pool_.prepared.back());
+            pool_.prepared.pop_back();
+        } else {
+            pending.reset(new KVManager::Append(
+                manager.prepare_append(id_, std::vector<TokenId>(tokens, tokens+count))));
+        }
         if (pending->tail_copy()) {
             // The old lease stays pinned until commit. Copy only the valid rows
             // (including already rotated keys) before exposing the private page.
