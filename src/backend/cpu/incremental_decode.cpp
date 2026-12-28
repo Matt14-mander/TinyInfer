@@ -539,12 +539,10 @@ void attend_head(const DecoderWeights& w, DecoderKvSegments spans, std::int64_t 
     }
 }
 
-// Rotate one contiguous Decode row. Frequencies are shared by all heads
-// and layers, but each request keeps its own absolute position.
-void rotate_heads(Tensor& row, const float* cs, std::size_t dim) {
+// Rotate one contiguous row with the split-half convention used by rope_out.
+void rotate_heads(float* data, std::size_t width, const float* cs, std::size_t dim) {
     const auto half = dim / 2;
-    auto* data = row.data_f32();
-    for (std::size_t h = 0; h < row.numel(); h += dim) {
+    for (std::size_t h = 0; h < width; h += dim) {
         float* lo = data+h;
         float* hi = lo+half;
         std::size_t j = 0;
@@ -684,6 +682,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     auto& scratch = batch ? batch->scratch.attention_ : attention_;
     std::size_t attention_team = 0;
     const bool prefill = mode==AppendMode::Prefill && batch && batch->chunks && batch->parallel_prefill;
+    const bool bulk = mode==AppendMode::Prefill && batch && batch->chunks && batch->optimize_prefill;
     const bool decode = mode==AppendMode::Decode && (batch || rows==1);
     if ((prefill || decode) && parallel_attention_ && pool_ && pool_->size()>1 &&
         a8 && w.llama->layout==WeightLayout::Int8Panel64) {
@@ -751,10 +750,46 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
     }
     timer.finish(&DecodeProfile::embedding_ns);
+    // Share one row per absolute position across requests when the window
+    // is compact. Sparse histories instead use packed token offsets, so a
+    // single long prefix never forces a context-sized allocation.
+    std::size_t origin = 0;
+    bool packed_angles = false;
+    if (bulk) {
+        const auto& offsets = batch->scratch.offsets_;
+        origin = batch->chunks[0].context->length_;
+        std::size_t end = 0;
+        for (std::size_t j=0; j+1<offsets.size(); ++j) {
+            const auto& chunk = batch->chunks[j];
+            origin = std::min(origin,chunk.context->length_);
+            end = std::max(end,chunk.context->length_+chunk.count);
+        }
+        packed_angles = end-origin > std::size_t(rows);
+        const auto size = packed_angles ? std::size_t(rows) : end-origin;
+        scratch.rotary.resize(size*d);
+        const auto half = d/2;
+        for (std::int64_t k=0; k<half; ++k) {
+            const float divisor = std::pow(w.llama->rope_theta,float(k)/float(half));
+            auto fill = [&](std::size_t r, std::size_t position) {
+                const float angle = float(position)/divisor;
+                auto* cs = scratch.rotary.data()+r*d;
+                cs[k] = std::cos(angle);
+                cs[k+half] = std::sin(angle);
+            };
+            if (!packed_angles) {
+                for (std::size_t r=0; r<size; ++r) fill(r,origin+r);
+            } else {
+                for (std::size_t j=0; j+1<offsets.size(); ++j)
+                    for (auto r=offsets[j]; r<offsets[j+1]; ++r)
+                        fill(r,batch->chunks[j].context->length_+(r-offsets[j]));
+            }
+        }
+        timer.finish(&DecodeProfile::rope_ns);
+    }
     auto prepare = [&](const Tensor& x) {
         if (!a8) return;
         StageTimer quantization(profile);
-        a8->quantize(x);
+        a8->quantize(x,bulk ? pool_.get() : nullptr);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (profile) ++profile->activation_quantizations;
     };
@@ -784,7 +819,13 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         using Clock = std::chrono::steady_clock;
         const auto begin = sample ? Clock::now() : Clock::time_point{};
         const auto& layer = w.layers[i];
-        w.normalize(normalized, input, layer.attention_norm);
+        // Consume the previous Down projection before Q overwrites it.
+        // Keep the next layer's weight access behind its validation barrier.
+        if (bulk && i && layer.attention_norm.is_contiguous())
+            ops::add_rms_norm_out(input, normalized, residual, projection,
+                                  layer.attention_norm, w.llama->rms_epsilon);
+        else
+            w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
         if (!batch && mode==AppendMode::Prefill) timer.finish(&DecodeProfile::qkv_ns);
@@ -825,8 +866,17 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                             cs[half+j] = std::sin(angle);
                         }
                     }
-                    rotate_heads(queries, cs, d);
-                    rotate_heads(keys, cs, d);
+                    rotate_heads(queries.data_f32(), queries.numel(), cs, d);
+                    rotate_heads(keys.data_f32(), keys.numel(), cs, d);
+                } else if (bulk && keys.is_contiguous()) {
+                    const auto base = packed_angles
+                        ? batch->scratch.offsets_[row]+(std::size_t(position)-ctx.length_)
+                        : std::size_t(position)-origin;
+                    for (std::int64_t t=0; t<count; ++t) {
+                        const auto* cs = scratch.rotary.data()+(base+t)*d;
+                        rotate_heads(queries.data_f32()+t*w.hidden_width(),w.hidden_width(),cs,d);
+                        rotate_heads(keys.data_f32()+t*w.kv_width,w.kv_width,cs,d);
+                    }
                 } else {
                     ops::rope_out(queries, queries, w.hidden_width() / d, position, w.llama->rope_theta);
                     ops::rope_out(keys, keys, w.kv_width / d, position, w.llama->rope_theta);
@@ -968,7 +1018,15 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             if (layer.gate) project_ffn(Projection::Gate, normalized, *layer.gate, activated);
         }
         timer.finish(&DecodeProfile::up_gate_ns);
-        if (layer.gate) {
+        if (bulk && layer.gate) {
+            auto activate = [&](std::size_t first, std::size_t last) {
+                auto gate = activated.narrow(0,first,last-first);
+                ops::swiglu_batch_out(gate,up.narrow(0,first,last-first));
+            };
+            if (pool_ && pool_->size()>1 && rows>1 && activated.numel()>=16384)
+                pool_->parallel_for(rows,activate,std::min<std::size_t>(8,activated.numel()/8192));
+            else activate(0,rows);
+        } else if (layer.gate) {
             ops::swiglu_out(activated, activated, up);
         } else {
             ops::relu_out(activated, up);
@@ -977,8 +1035,10 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         prepare(activated);
         project_ffn(Projection::Down, activated, layer.down, projection);
         timer.finish(&DecodeProfile::down_ns);
-        ops::add_out(input, residual, projection);
-        timer.finish(&DecodeProfile::residual_ns);
+        if (!bulk || i+1==w.layers.size() || !w.layers[i+1].attention_norm.is_contiguous()) {
+            ops::add_out(input, residual, projection);
+            timer.finish(&DecodeProfile::residual_ns);
+        }
         if (sample) w.segments->computed(i+1,
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count());
     }
@@ -1097,7 +1157,8 @@ void DecodeBatchWorkspace::ensure(DecodeContext& executor, std::size_t tokens,
 }
 
 const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>& chunks,
-                                           DecodeBatchProfile* trace, bool parallel_attention) {
+                                           DecodeBatchProfile* trace, bool parallel_attention,
+                                           bool optimize_prefill) {
     if (chunks.empty() || !chunks.front().context) throw std::invalid_argument("empty prefill batch");
     auto& executor = *chunks.front().context;
     const auto& plan = *executor.weights_;
@@ -1145,7 +1206,7 @@ const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>&
             ctx.kv_->begin_append(ctx.length_,chunk.tokens,chunk.count);
             ++staged;
         }
-        DecodeContext::Batch batch{*this,nullptr,{},chunks.data(),parallel_attention};
+        DecodeContext::Batch batch{*this,nullptr,{},chunks.data(),parallel_attention,optimize_prefill};
         executor.forward_chunk(executor,tokens_.data(),initial ? 0 : executor.length_,total,
                                AppendMode::Prefill,outer,&batch,trace ? &measured : nullptr);
         StageTimer norm(outer);

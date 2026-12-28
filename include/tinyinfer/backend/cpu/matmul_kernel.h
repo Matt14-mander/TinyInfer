@@ -91,7 +91,9 @@ public:
                   std::shared_ptr<Allocator> allocator = default_allocator(),
                   W8A8Kernel kernel = W8A8Kernel::Auto);
     W8A8Kernel kernel() const noexcept { return kernel_; }
-    void quantize(const Tensor& input);
+    // A batch pool enables vector peak scans and row partitioning for large
+    // inputs. Failed conversions leave the workspace unprojectable.
+    void quantize(const Tensor& input, ThreadPool* batch_pool = nullptr);
     // Zero uses the pool policy. Explicit teams are bounded by pool and tile count.
     void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr,
                  std::size_t team = 0) const;

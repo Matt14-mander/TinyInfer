@@ -10,4 +10,7 @@ namespace tinyinfer::ops {
 Tensor swiglu(const Tensor& gate, const Tensor& up);
 void swiglu_out(Tensor& output, const Tensor& gate, const Tensor& up);
 
+// In-place Gate = SiLU(Gate) * Up, optimized for contiguous bulk stripes.
+void swiglu_batch_out(Tensor& gate, const Tensor& up);
+
 }  // namespace tinyinfer::ops

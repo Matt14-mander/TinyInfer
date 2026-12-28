@@ -193,6 +193,7 @@ private:
         DecodeTeams teams;
         const PrefillBatchChunk* chunks = nullptr;
         bool parallel_prefill = true;
+        bool optimize_prefill = true;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -220,7 +221,8 @@ private:
         std::vector<Query> queries;
         Tensor scores;
         std::vector<std::uint64_t> softmax_ns;
-        // One split-half cos/sin row per active Decode position, shared by Q/K across layers.
+        // Rebuilt per forward. Decode indexes by request, Prefill by position
+        // in a compact window or by packed token index for sparse histories.
         std::vector<float> rotary;
     };
     bool parallel_attention_ = true;
@@ -267,7 +269,7 @@ public:
     // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
     // request in input order. Shares scratch and invalidation rules with decode.
     const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
-                         bool parallel_attention = true);
+                         bool parallel_attention = true, bool optimize_prefill = true);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

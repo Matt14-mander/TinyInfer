@@ -1222,6 +1222,42 @@ void int8_weights(int group) {
     require(y.at(64) == 0, "INT8 zero depth");
 }
 
+void batch_quantization() {
+    using namespace cpu;
+    ThreadPool pool(4);
+    constexpr int rows=257, width=523;
+    Tensor input({rows,width}), weights({width,17});
+    for (std::size_t i=0; i<weights.numel(); ++i) weights.at(i)=float(int(i%37)-18)/9.f;
+    for (int i=0; i<rows*width; ++i)
+        input.at(i)=i<width ? 0.f : (i%32==0 ? 127.f : float(i%113)-56.5f);
+    for (int group : {32,64,128}) {
+        PackedMatMulRhs packed(weights,false,WeightLayout::Int8Panel64,group);
+        W8A8Workspace baseline(rows,width,group);
+        W8A8Workspace batch(rows+1,width+128,group);
+        Tensor ref({rows,17}), result({rows,17});
+        baseline.quantize(input);
+        baseline.project(packed,ref);
+        auto check = [&] {
+            batch.quantize(input,&pool);
+            batch.project(packed,result);
+            require(!std::memcmp(ref.data(),result.data(),ref.size_bytes()), "parallel activation quantization");
+        };
+        check();
+        // A late stripe can fail after other workers have written output.
+        // Neither the previous nor the partial matrix may remain projectable.
+        for (int col : {0,7,15,width-1}) {
+            const auto i = (rows-1)*width+col;
+            const float original=input.at(i);
+            input.at(i)=col==7 ? std::numeric_limits<float>::infinity() :
+                                std::numeric_limits<float>::quiet_NaN();
+            rejects<std::invalid_argument>([&]{ batch.quantize(input,&pool); });
+            rejects<std::logic_error>([&]{ batch.project(packed,result); });
+            input.at(i)=original;
+            check();
+        }
+    }
+}
+
 void integer_dot_kernels() {
     using namespace cpu;
     const auto best = w8a8_kernel_available(W8A8Kernel::AvxVnni) ? W8A8Kernel::AvxVnni :
@@ -1496,6 +1532,7 @@ void dynamic_int8(int group) {
 }
 
 int main() {
+    batch_quantization();
     integer_dot_kernels();
     int4_decoder();
     for (int group : {32, 64, 128}) int4_projection(group);

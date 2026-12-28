@@ -16,6 +16,10 @@ SUBSETS = ('quantize', 'softmax')
 
 
 def modes(row):
+    if 'operator_team' in row:
+        if 'profile_team' in row:
+            raise ValueError('ambiguous comparison')
+        return ('baseline', 'optimized')
     return ('baseline', 'parallel') if 'profile_team' in row else ('serial', 'batch')
 
 
@@ -47,9 +51,10 @@ def validate(row):
         raise ValueError('invalid nested stage')
     if (int(row['trial']) == -1) != (stage > 0) or stage > times[-1]*1e6 + 1:
         raise ValueError('invalid profile separation')
-    if 'profile_team' in row:
-        team = int(row['profile_team'])
-        parallel = n > 1 and row['mode'] == 'parallel'
+    if 'profile_team' in row or 'operator_team' in row:
+        # Both arms in the operator experiment keep parallel Attention.
+        team = int(row.get('operator_team',row.get('profile_team')))
+        parallel = n > 1 and ('operator_team' in row or row['mode'] == 'parallel')
         valid = 2 <= team <= 8 if parallel else team == 1
         if (stage and not valid) or (not stage and team != 0):
             raise ValueError('unexpected Attention team')
@@ -78,6 +83,9 @@ def summarize(rows, repeats):
             raise ValueError('unpaired measurements')
         if len({r['steps'] for r in group.values()})!=1:
             raise ValueError('different decode lengths')
+        if 'operator_team' in group[arms[0],-1]:
+            if group[arms[0],-1]['operator_team'] != group[arms[1],-1]['operator_team']:
+                raise ValueError('different Attention teams')
         for mode in arms:
             timed = [group[mode,i] for i in range(repeats)]
             prof = group[mode,-1]
@@ -109,6 +117,10 @@ def summarize(rows, repeats):
             for k in STAGES + SUBSETS:
                 result[k.removesuffix('_ns')+'_ms'] = int(prof[k])/1e6
             result['projection_ms'] = sum(result[k+'_ms'] for k in PROJECTIONS)
+            if 'operator_team' in prof:
+                result['attention_threads'] = int(prof['operator_team'])
+                result['norm_residual_ms'] = result['norm_ms'] + result['residual_ms']
+                result['projection_excl_quantize_ms'] = result['projection_ms'] - result['quantize_ms']
             result['unattributed_ms'] = result['profile_ms'] - sum(int(prof[k]) for k in STAGES)/1e6
             yield result
 

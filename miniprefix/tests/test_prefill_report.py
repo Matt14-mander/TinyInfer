@@ -44,6 +44,17 @@ class PrefillReportTests(unittest.TestCase):
             with self.subTest(i=i, change=change), self.assertRaises(ValueError):
                 validate({**rows[i], **change})
 
+    def test_operator_control(self):
+        rows = [dict(sample('batch', i), mode=mode, operator_team='4' if i==-1 else '0')
+                for i in (-1,0,1) for mode in ('baseline','optimized')]
+        for row in summarize(rows,2):
+            self.assertEqual(row['attention_threads'],4)
+            self.assertEqual(row['projection_excl_quantize_ms'],0.5)
+        for change in [dict(operator_team='1'),dict(operator_team='2'),dict(profile_team='4'),
+                       dict(mode='parallel')]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(summarize([dict(rows[0],**change)] + rows[1:],2))
+
     def test_ragged_work(self):
         row = dict(self.rows[0], ragged='1', pct='0', hit='0', cow_pages='0', tokens='96')
         validate(row)

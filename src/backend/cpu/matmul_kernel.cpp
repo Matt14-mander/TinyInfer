@@ -819,7 +819,7 @@ W8A8Workspace::W8A8Workspace(std::int64_t rows, std::int64_t width, std::size_t 
     scales_ = Tensor({rows, groups}, DataType::Float32, allocator);
 }
 
-void W8A8Workspace::quantize(const Tensor& input) {
+void W8A8Workspace::quantize(const Tensor& input, ThreadPool* batch_pool) {
     rows_ = 0;  // A failed conversion cannot expose stale or partially written data.
     if (input.dtype() != DataType::Float32 || input.rank() != 2 ||
         input.shape()[0] <= 0 || input.shape()[1] <= 0 ||
@@ -827,32 +827,58 @@ void W8A8Workspace::quantize(const Tensor& input) {
         throw std::invalid_argument("invalid W8A8 activation shape or dtype");
     width_ = static_cast<std::size_t>(input.shape()[1]);
     const auto step = input.strides()[1];
-    auto* q = values_.data<std::int8_t>();
-    auto* scale = scales_.data<float>();
-    for (std::int64_t r = 0; r < input.shape()[0]; ++r) {
-        const auto* x = input.data<float>() + r * input.strides()[0];
-        for (std::size_t k = 0; k < width_; k += group_) {
-            const auto end = std::min(width_, k + group_);
-            float peak = 0;
-            for (auto i = k; i < end; ++i) {
-                const float v = x[i*step];
-                if (!std::isfinite(v)) throw std::invalid_argument("nonfinite W8A8 activation");
-                peak = std::max(peak, std::abs(v));
-            }
-            const float s = peak == 0 ? 1.f :
-                std::max(peak / 127.f, std::numeric_limits<float>::denorm_min());
-            *scale++ = s;
-            auto i = k;
+    const auto rows = static_cast<std::size_t>(input.shape()[0]);
+    const auto groups = 1 + (width_-1)/group_;
+    auto convert = [&](std::size_t first, std::size_t last) {
+        // Packed strides follow the active matrix, not workspace capacity.
+        auto* q = values_.data<std::int8_t>() + first*width_;
+        auto* scale = scales_.data<float>() + first*groups;
+        for (auto r = first; r < last; ++r) {
+            const auto* x = input.data<float>() + r * input.strides()[0];
+            for (std::size_t k = 0; k < width_; k += group_) {
+                const auto end = std::min(width_, k + group_);
+                float peak = 0;
+                auto scan = k;
 #if defined(__AVX2__)
-            if (kernel_ != W8A8Kernel::Scalar && step == 1) {
-                for (; i + 8 <= end; i += 8, q += 8) w8a8::quantize8(x + i, s, q);
-            }
+                if (batch_pool && kernel_ != W8A8Kernel::Scalar && step == 1 && end-k >= 8) {
+                    // Magnitudes are nonnegative IEEE bits. Integer max propagates
+                    // every infinity and NaN, even when a later lane is finite.
+                    auto peaks = _mm256_setzero_si256();
+                    for (; scan+8<=end; scan+=8) {
+                        const auto v = _mm256_castps_si256(_mm256_loadu_ps(x+scan));
+                        peaks = _mm256_max_epi32(peaks, _mm256_and_si256(v, _mm256_set1_epi32(0x7fffffff)));
+                    }
+                    auto m = _mm_max_epi32(_mm256_castsi256_si128(peaks), _mm256_extracti128_si256(peaks,1));
+                    m = _mm_max_epi32(m, _mm_shuffle_epi32(m,0x4e));
+                    m = _mm_max_epi32(m, _mm_shuffle_epi32(m,0xb1));
+                    if (_mm_cvtsi128_si32(m) >= 0x7f800000)
+                        throw std::invalid_argument("nonfinite W8A8 activation");
+                    peak = _mm_cvtss_f32(_mm_castsi128_ps(m));
+                }
 #endif
-            for (; i < end; ++i)
-                *q++ = static_cast<std::int8_t>(std::clamp(std::round(x[i*step] / s), -127.f, 127.f));
+                for (; scan < end; ++scan) {
+                    const float v = x[scan*step];
+                    if (!std::isfinite(v)) throw std::invalid_argument("nonfinite W8A8 activation");
+                    peak = std::max(peak, std::abs(v));
+                }
+                const float s = peak == 0 ? 1.f :
+                    std::max(peak / 127.f, std::numeric_limits<float>::denorm_min());
+                *scale++ = s;
+                auto i = k;
+#if defined(__AVX2__)
+                if (kernel_ != W8A8Kernel::Scalar && step == 1) {
+                    for (; i + 8 <= end; i += 8, q += 8) w8a8::quantize8(x + i, s, q);
+                }
+#endif
+                for (; i < end; ++i)
+                    *q++ = static_cast<std::int8_t>(std::clamp(std::round(x[i*step] / s), -127.f, 127.f));
+            }
         }
-    }
-    rows_ = static_cast<std::size_t>(input.shape()[0]);
+    };
+    if (batch_pool && batch_pool->size()>1 && rows>1 && input.numel()>=65536)
+        batch_pool->parallel_for(rows,convert,std::min<std::size_t>(8,input.numel()/32768));
+    else convert(0,rows);
+    rows_ = rows;
 }
 
 void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool,

@@ -629,6 +629,52 @@ void parallel_prefill(const MpfxDecoder& model) {
     }
 }
 
+void prefill_operator_equivalence(const MpfxDecoder& model) {
+    auto pool = std::make_shared<ThreadPool>(4);
+    auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    // create() reserves ceil(320/7) pages per request, plus cache capacity.
+    const KvCacheConfig config{7,192,32};
+    auto base = make_paged_quantized_cpu_runner(model,scheduler,config,
+        tinyinfer::default_allocator(),{},{},true,false);
+    auto fast = make_paged_quantized_cpu_runner(model,scheduler,config,
+        tinyinfer::default_allocator(),{},{},true,true);
+    std::vector<TokenId> seed(137);
+    for (int i=0; i<137; ++i) seed[i]=(i*5+1)%113;
+    for (auto* runner : {base.get(),fast.get()}) {
+        runner->create("seed");
+        runner->append("seed",seed);
+        runner->cache_prefix("seed");
+        runner->release("seed");
+        auto prompt=seed;
+        prompt.push_back(43);
+        for (const auto* id : {"long","fork"}) {
+            runner->create(id);
+            check(runner->reuse_prefix(id,prompt)==seed.size());
+        }
+        runner->create("short");
+    }
+    auto compare = [&](const std::vector<BatchInput>& inputs) {
+        auto old=base->append_batch(inputs);
+        auto now=fast->append_batch(inputs);
+        check(old && now && now->size()==inputs.size() && old->size()==now->size());
+        for (std::size_t i=0; i<now->size(); ++i)
+            check(old->at(i).size()==128 &&
+                  !std::memcmp(old->at(i).data(),now->at(i).data(),128*sizeof(float)));
+    };
+    // Share absolute positions, then switch to sparse histories with both
+    // COW and page splits. Reorder the rows and reuse scratch after Decode.
+    compare({{"fork",{1,2,3,4,5}},{"long",{43,44,45,46,47,48,49,50}}});
+    check(fast->cost_stats().cow_pages==2);
+    compare({{"short",{9,8,7,6,5,4,3,2,1}},{"long",{33},true},{"fork",{55,54}}});
+    for (auto* runner : {base.get(),fast.get()})
+        check(bool(runner->append_decode_batch({{"short",1},{"fork",2},{"long",3}})));
+    compare({{"long",{6,7}},{"short",{11,12,13}},{"fork",{27},true}});
+    for (auto* runner : {base.get(),fast.get()}) {
+        runner->clear();
+        check(!runner->stats().kv_live_blocks);
+    }
+}
+
 void parallel_attention() {
     // Two query heads share one KV head. A 255-token prefix ends on a
     // partial page and exposes enough work to parallelize even one row.
@@ -638,6 +684,7 @@ void parallel_attention() {
     auto threads = std::make_shared<ThreadPool>(4);
     auto alloc = std::make_shared<FailOnce>();
     parallel_prefill(model);
+    prefill_operator_equivalence(model);
     std::vector<TokenId> prompt(255);
     for (int i=0; i<255; ++i) prompt[i]=(i*11)%107;
     for (auto mode : {PagedAttentionMode::Segmented, PagedAttentionMode::Gather}) {

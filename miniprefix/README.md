@@ -21,6 +21,8 @@ Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmark
 详见 [SmolLM2 Prefill 对照与瓶颈分析](../docs/benchmarks/cpu-prefill-profile/README.md)。
 批量 Prefill 和混合批次默认在同一个线程池内[跨请求与 GQA 查询头并行](../docs/benchmarks/cpu-prefill-attention/README.md)。
 小任务和不支持稳定 KV 视图的存储自动使用串行 Attention。
+W8A8 批量 Prefill 还会跨层复用 RoPE 表，合并 FFN 残差与下一层 RMSNorm，
+并按输入规模并行执行 SwiGLU 和激活量化。详见[非矩阵算子对照](../docs/benchmarks/cpu-prefill-operators/README.md)。
 Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用[按层批量 GEMM](../docs/benchmarks/cpu-batched-decode/README.md)，
 RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 批量投影按工作量调整线程数，保留手动设置。参见[逐层耗时、微内核与批量调度基准](../docs/benchmarks/cpu-decode-profile/README.md)。

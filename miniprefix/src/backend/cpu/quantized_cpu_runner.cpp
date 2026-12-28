@@ -26,7 +26,7 @@ class QuantizedCpuRunner final : public ModelRunner {
     std::optional<cpu::DecodeBatchWorkspace> workspace_;
     std::shared_ptr<cpu::DecodeBatchProfile> profile_;
     std::shared_ptr<cpu::DecodeProfile> single_;
-    bool parallel_prefill_;
+    bool parallel_prefill_, optimize_prefill_;
 
     std::vector<float> forward(const RequestId& id, const std::vector<TokenId>& tokens,
                                std::optional<cpu::AppendMode> mode) {
@@ -46,10 +46,10 @@ public:
     QuantizedCpuRunner(cpu::MpfxDecoder model, std::shared_ptr<const cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
                        std::optional<KvCacheConfig> pages = std::nullopt,
                        std::shared_ptr<cpu::DecodeBatchProfile> profile = {},
-                       std::shared_ptr<cpu::DecodeProfile> single = {}, bool parallel_prefill = true)
+                       std::shared_ptr<cpu::DecodeProfile> single = {}, bool parallel_prefill = true, bool optimize_prefill = true)
         : model_(std::move(model)), scheduler_(std::move(scheduler)), dense_(std::move(dense)),
           bytes_per_context_(model_.plan.dense_kv_bytes()), profile_(std::move(profile)), single_(std::move(single)),
-          parallel_prefill_(parallel_prefill) {
+          parallel_prefill_(parallel_prefill), optimize_prefill_(optimize_prefill) {
         config().validate();
         if (!dense_.allocator) throw std::invalid_argument("missing context allocator");
         if (!scheduler_ || !model_.plan.preinterleaved())
@@ -249,7 +249,7 @@ public:
         }
         auto result = execute_batch(inputs.size(),tokens,prefill_.fallbacks,
             [&] { return pages_->manager.prepare_batch(inputs); },
-            [&] { return workspace_->prefill(chunks,profile_.get(),parallel_prefill_); });
+            [&] { return workspace_->prefill(chunks,profile_.get(),parallel_prefill_,optimize_prefill_); });
         if (!result) return std::nullopt;
         if (decodes) ++prefill_.mixed_batches;
         else ++prefill_.prefill_batches;
@@ -322,9 +322,9 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
     std::shared_ptr<cpu::DecodeBatchProfile> profile, std::shared_ptr<cpu::DecodeProfile> single,
-    bool parallel_prefill) {
+    bool parallel_prefill, bool optimize_prefill) {
     return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler), std::move(dense),
-                                                std::nullopt, std::move(profile), std::move(single), parallel_prefill);
+                                                std::nullopt, std::move(profile), std::move(single), parallel_prefill, optimize_prefill);
 }
 std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
@@ -336,9 +336,9 @@ std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,
     std::shared_ptr<tinyinfer::Allocator> allocator,
     std::shared_ptr<cpu::DecodeBatchProfile> profile, std::shared_ptr<cpu::DecodeProfile> single,
-    bool parallel_prefill) {
+    bool parallel_prefill, bool optimize_prefill) {
     return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler),
                                                 DenseKvConfig{SIZE_MAX, std::move(allocator)}, pages,
-                                                std::move(profile), std::move(single), parallel_prefill);
+                                                std::move(profile), std::move(single), parallel_prefill, optimize_prefill);
 }
 } // namespace miniprefix

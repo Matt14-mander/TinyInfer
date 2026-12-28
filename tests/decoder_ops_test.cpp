@@ -80,6 +80,9 @@ void contiguous_decoder_ops() {
         }
         auto expected = ops::silu(x);
         for (int i=0; i<3*width; ++i) expected.at(i) *= up.at(i);
+        auto bulk = x;
+        ops::swiglu_batch_out(bulk,up);
+        require(!std::memcmp(bulk.data(),expected.data(),bulk.size_bytes()), "bulk SIMD gate tail");
         auto gate = x;
         ops::swiglu_out(gate,gate,up);
         require(!std::memcmp(gate.data(),expected.data(),gate.size_bytes()), "SIMD gate alias");
@@ -109,6 +112,14 @@ void contiguous_decoder_ops() {
     auto up = Tensor::from_vector({8},{1,1,1,1,1,1,1,1});
     auto actual = ops::swiglu(gate,up);
     auto ref = ops::silu(gate);
+    Tensor bulk({39}), ones({39});
+    for (int i=0; i<39; ++i) {
+        bulk.at(i)=gate.at(i%8);
+        ones.at(i)=1.f;
+    }
+    auto expected=ops::swiglu(bulk,ones);
+    ops::swiglu_batch_out(bulk,ones);
+    require(!std::memcmp(bulk.data(),expected.data(),bulk.size_bytes()), "bulk SwiGLU special values");
     require(!std::memcmp(actual.data(),ref.data(),ref.size_bytes()), "SwiGLU special values");
     auto copy = gate;
     rejects([&]{ ops::add_rms_norm_out(copy,copy,gate,up,up); });

@@ -67,8 +67,9 @@ void accumulate(DecodeProfile& dst,const DecodeProfile& src) {
 }
 
 Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& scheduler,
-           const std::vector<Tokens>& texts,Shape shape,bool paged,bool packed,int trial,bool compare) {
-    const bool parallel = !compare || packed;
+           const std::vector<Tokens>& texts,Shape shape,bool paged,bool packed,int trial,bool compare,bool operators) {
+    const bool parallel = !compare || operators || packed;
+    const bool optimize = !compare || (operators && packed);
     const bool profile=trial<0;
     const int n=shape.batch, hit=shape.length*shape.percent/100;
     auto mem=std::make_shared<Memory>();
@@ -76,8 +77,8 @@ Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& 
     auto single=profile ? std::make_shared<DecodeProfile>() : nullptr;
     const int blocks=(model.plan.context_limit()+15)/16;
     auto runner=paged ? make_paged_quantized_cpu_runner(model,scheduler,
-                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel)
-                      : make_quantized_cpu_runner(model,scheduler,{SIZE_MAX,mem},batch,single,parallel);
+                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel,optimize)
+                      : make_quantized_cpu_runner(model,scheduler,{SIZE_MAX,mem},batch,single,parallel,optimize);
     runner->set_cost_timing(profile);
     Tokens seed(texts[0].begin(),texts[0].begin()+hit);
     if (paged && hit) {
@@ -169,7 +170,7 @@ Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& 
     std::ostringstream line;
     line.precision(12);
     line << n << ',' << shape.length << ',' << shape.percent << ',' << hit << ',' << shape.ragged
-         << ',' << (paged?"paged":"dense") << ',' << trial << ',' << (compare ? (parallel?"parallel":"baseline") : (packed?"batch":"serial"))
+         << ',' << (paged?"paged":"dense") << ',' << trial << ',' << (compare ? (packed ? (operators ? "optimized" : "parallel") : "baseline") : (packed?"batch":"serial"))
          << ',' << work << ',' << prefill << ',' << pre_cpu << ',' << decode << ',' << cpu << ',' << steps
          << ',' << stats.kv_reserved_bytes << ',' << base << ',' << peak << ',' << retained
          << ',' << costs.cow_pages << ',' << costs.cow_copy_ns;
@@ -192,10 +193,11 @@ Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& 
 
 int main(int argc,char** argv) try {
     const std::string mode = argc==5 ? argv[4] : "";
-    const bool compare = mode=="attention" || mode=="attention-tail";
-    const bool tail = mode=="tail" || mode=="attention-tail";
+    const bool operators = mode=="operators" || mode=="operators-tail";
+    const bool compare = operators || mode=="attention" || mode=="attention-tail";
+    const bool tail = mode=="operators-tail" || mode=="tail" || mode=="attention-tail";
     if (argc!=4 && !tail && !compare)
-        throw std::invalid_argument("usage: miniprefix_prefill_bench model.mpf samples.txt repeats [tail|attention|attention-tail]");
+        throw std::invalid_argument("usage: miniprefix_prefill_bench model.mpf samples.txt repeats [tail|attention|attention-tail|operators|operators-tail]");
     const int repeats=std::stoi(argv[3]);
     if (repeats<1) throw std::invalid_argument("positive repeats required");
     std::ifstream in(argv[2]);
@@ -230,15 +232,15 @@ int main(int argc,char** argv) try {
                  "decode_cpu_ms,steps,kv_bytes,base_bytes,peak_bytes,retained_bytes,cow_pages,cow_ns,"
                  "embedding,norm,qkv,kv_write,rope,attention,output,up_gate,activation,down,residual,head,"
                  "validate,quantize,softmax,ttft_ms"
-              << (compare ? ",profile_team" : "") << ",identical\n";
+              << (operators ? ",operator_team" : compare ? ",profile_team" : "") << ",identical\n";
     for (int t=-1;t<repeats;++t) {
         for (std::size_t j=0;j<cases.size();++j) {
             const auto index=(j+(t+1)*7)%cases.size();
             const auto shape=cases[index];
             for (int k=0;k<2;++k) {
                 bool paged=(t+1+k)%2, packed=(t+1+index+paged)%2;
-                auto a=run(model,scheduler,texts,shape,paged,packed,t,compare);
-                auto b=run(model,scheduler,texts,shape,paged,!packed,t,compare);
+                auto a=run(model,scheduler,texts,shape,paged,packed,t,compare,operators);
+                auto b=run(model,scheduler,texts,shape,paged,!packed,t,compare,operators);
                 for (int step=0;step<=steps;++step) for (int i=0;i<shape.batch;++i) {
                     const auto& x=a.outputs[step].at(i);
                     const auto& y=b.outputs[step].at(i);
