@@ -15,7 +15,8 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 缓存默认关闭。跨请求复用需要保持同一 Worker 存活，单次生成命令退出后不会保留缓存。
 
 Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmarks/decode-batch/README.md)。
-Engine 按现有调度顺序自动组批，计算仍逐行执行。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
+Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用[按层批量 GEMM](../docs/benchmarks/cpu-batched-decode/README.md)，
+RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 
 ## 当前开发阶段
 

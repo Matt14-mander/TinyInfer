@@ -530,20 +530,21 @@ void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query
     }
 }
 
-void DecodeContext::project_w8a8(Projection projection, const PackedMatMulRhs& weights,
+void DecodeContext::project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights,
                                   Tensor& output, AppendMode mode, DecodeProfile* profile) {
     const auto index = static_cast<std::size_t>(projection);
     const auto team = mode == AppendMode::Decode ? decode_teams_[index] : 0;
     using Clock = std::chrono::steady_clock;
     const auto start = profile ? Clock::now() : Clock::time_point{};
-    w8a8_->project(weights, output, pool_.get(), team);
+    activations.project(weights, output, pool_.get(), team);
     if (profile)
         profile->projection_ns[index] +=
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 }
 
 void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
-                                  AppendMode mode, DecodeProfile* profile) {
+                                  AppendMode mode, DecodeProfile* profile, Batch* batch) {
+    auto& a8 = batch ? batch->scratch.activations_ : w8a8_;
     StageTimer timer(profile);
     if (profile) {
         ++profile->chunks;
@@ -551,38 +552,39 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     }
     const auto& w = *weights_;
     const auto d = w.head_width;
-    auto input = input_.narrow(0, 0, rows);
-    auto normalized = normalized_.narrow(0, 0, rows);
-    auto projection = projection_.narrow(0, 0, rows);
-    auto residual = residual_.narrow(0, 0, rows);
-    auto up = up_.narrow(0, 0, rows);
-    auto activated = activated_.narrow(0, 0, rows);
+    auto input = (batch ? batch->scratch.input_ : input_).narrow(0, 0, rows);
+    auto normalized = (batch ? batch->scratch.hidden_ : normalized_).narrow(0, 0, rows);
+    auto projection = (batch ? batch->scratch.projection_ : projection_).narrow(0, 0, rows);
+    auto residual = (batch ? batch->scratch.residual_ : residual_).narrow(0, 0, rows);
+    auto up = (batch ? batch->scratch.up_ : up_).narrow(0, 0, rows);
+    auto activated = (batch ? batch->scratch.activated_ : activated_).narrow(0, 0, rows);
     for (std::int64_t r = 0; r < rows; ++r) {
-        if (w.segments) w.segments->check(tokens[r] / CheckedBlocks::rows);
-        const auto embedding = w.embedding.narrow(0, tokens[r], 1);
+        const auto token = batch ? batch->items[r].token : tokens[r];
+        if (w.segments) w.segments->check(token / CheckedBlocks::rows);
+        const auto embedding = w.embedding.narrow(0, token, 1);
         auto dst = input.narrow(0, r, 1);
         if (w.position) ops::add_out(dst, embedding, w.position->narrow(0, pos + r, 1));
         else std::copy_n(embedding.data<float>(), dst.numel(), dst.data<float>());
     }
     timer.finish(&DecodeProfile::embedding_ns);
     auto prepare = [&](const Tensor& x) {
-        if (!w8a8_) return;
+        if (!a8) return;
         StageTimer quantization(profile);
-        w8a8_->quantize(x);
+        a8->quantize(x);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (profile) ++profile->activation_quantizations;
     };
     auto project = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (w8a8_) project_w8a8(kind, weights, out, mode, profile);
+        if (a8) project_w8a8(*a8, kind, weights, out, mode, profile);
         else if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
-    const bool joint = joint_decode_ && mode == AppendMode::Decode && w8a8_ && pool_ && pool_->size() > 1;
+    const bool joint = joint_decode_ && mode == AppendMode::Decode && a8 && pool_ && pool_->size() > 1;
     auto team = [&](Projection kind) { return decode_teams_[static_cast<std::size_t>(kind)]; };
     auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (!w8a8_ && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
+        if (!a8 && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(kind, x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
@@ -594,10 +596,12 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
-        auto [key_rows, value_rows] = sequence.kv_->writable(i, pos, rows);
+        auto [key_rows, value_rows] = batch
+            ? DecoderKvRows{batch->scratch.keys_.narrow(0, 0, rows), batch->scratch.values_.narrow(0, 0, rows)}
+            : sequence.kv_->writable(i, pos, rows);
         if (joint) {
             StageTimer dispatch(profile);
-            w8a8_->project_joint({{layer.query, projection, team(Projection::Query)},
+            a8->project_joint({{layer.query, projection, team(Projection::Query)},
                                   {layer.key, key_rows, team(Projection::Key)},
                                   {layer.value, value_rows, team(Projection::Value)}}, *pool_);
             dispatch.finish(&DecodeProfile::joint_qkv_ns);
@@ -607,34 +611,53 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             project(Projection::Key, normalized, layer.key, key_rows);
             project(Projection::Value, normalized, layer.value, value_rows);
         }
-        sequence.projected_rows_ += rows;
         timer.finish(&DecodeProfile::qkv_ns);
-        if (w.llama) {
-            // Rotate only the incoming keys. Cached rows already encode their positions.
-            ops::rope_out(projection, projection, w.hidden_width() / d, pos, w.llama->rope_theta);
-            ops::rope_out(key_rows, key_rows, w.kv_width / d, pos, w.llama->rope_theta);
-            timer.finish(&DecodeProfile::rope_ns);
-        }
-
-        const auto spans = sequence.kv_->segments(i, pos + rows);
-        if (spans.count) {
-            if (!spans.data) throw std::logic_error("missing KV segments");
-            auto remaining = pos + rows;
-            for (std::size_t s = 0; s < spans.count; ++s) {
-                const auto& span = spans.data[s];
-                if (!span.keys || !span.values || span.rows <= 0 || span.rows > remaining)
-                    throw std::logic_error("invalid KV segment");
-                remaining -= span.rows;
+        auto attend_chunk = [&](DecodeContext& ctx, std::int64_t position, std::int64_t count,
+                                Tensor& queries, Tensor& keys, Tensor& output) {
+            ctx.projected_rows_ += count;
+            if (w.llama) {
+                // Rotate only the incoming keys. Cached rows already encode their positions.
+                ops::rope_out(queries, queries, w.hidden_width() / d, position, w.llama->rope_theta);
+                ops::rope_out(keys, keys, w.kv_width / d, position, w.llama->rope_theta);
+                timer.finish(&DecodeProfile::rope_ns);
             }
-            if (remaining) throw std::logic_error("incomplete KV segments");
-        }
-        // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
-        for (std::int64_t r = 0; r < rows; ++r) {
-            auto mixed = normalized.narrow(0, r, 1).view({w.hidden_width()});
-            const auto visible = pos + r + 1;
-            auto query = projection.narrow(0, r, 1);
-            if (spans.count) attend_segments(spans, query, mixed, visible, profile);
-            else attend(sequence.kv_->prefix(i, visible), query, mixed, visible, profile);
+
+            const auto spans = ctx.kv_->segments(i, position + count);
+            if (spans.count) {
+                if (!spans.data) throw std::logic_error("missing KV segments");
+                auto remaining = position + count;
+                for (std::size_t s = 0; s < spans.count; ++s) {
+                    const auto& span = spans.data[s];
+                    if (!span.keys || !span.values || span.rows <= 0 || span.rows > remaining)
+                        throw std::logic_error("invalid KV segment");
+                    remaining -= span.rows;
+                }
+                if (remaining) throw std::logic_error("incomplete KV segments");
+            }
+            // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
+            for (std::int64_t r = 0; r < count; ++r) {
+                auto mixed = output.narrow(0, r, 1).view({w.hidden_width()});
+                const auto visible = position + r + 1;
+                auto query = queries.narrow(0, r, 1);
+                if (spans.count) attend_segments(spans, query, mixed, visible, profile);
+                else attend(ctx.kv_->prefix(i, visible), query, mixed, visible, profile);
+            }
+        };
+        if (batch) {
+            // Scatter only this layer's new K/V. Each row has its own RoPE
+            // offset and page table. Consume borrowed spans before the next write.
+            for (std::int64_t r = 0; r < rows; ++r) {
+                auto& ctx = *batch->items[r].context;
+                const auto position = static_cast<std::int64_t>(ctx.length_);
+                auto dst = ctx.kv_->writable(i, position, 1);
+                std::copy_n(key_rows.data<float>() + r * w.kv_width, w.kv_width, dst.keys.data<float>());
+                std::copy_n(value_rows.data<float>() + r * w.kv_width, w.kv_width, dst.values.data<float>());
+                auto query = projection.narrow(0, r, 1);
+                auto mixed = normalized.narrow(0, r, 1);
+                attend_chunk(ctx, position, 1, query, dst.keys, mixed);
+            }
+        } else {
+            attend_chunk(sequence, pos, rows, projection, key_rows, normalized);
         }
         timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
@@ -647,7 +670,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         prepare(normalized); // Shared by Up and Gate.
         if (joint && layer.gate) {
             StageTimer dispatch(profile);
-            w8a8_->project_joint({{layer.up, up, team(Projection::Up)},
+            a8->project_joint({{layer.up, up, team(Projection::Up)},
                                   {*layer.gate, activated, team(Projection::Gate)}}, *pool_);
             dispatch.finish(&DecodeProfile::joint_up_gate_ns);
             if (profile) ++profile->joint_groups;
@@ -720,15 +743,17 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
     return logits;
 }
 
-void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active) {
+void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
+                                   W8A8Workspace* batched) {
+    auto* a8 = batched ? batched : (w8a8_ ? &*w8a8_ : nullptr);
     StageTimer timer(active);
-    if (w8a8_ && (weights_->head.layout() == WeightLayout::Int8Panel64 ||
+    if (a8 && (weights_->head.layout() == WeightLayout::Int8Panel64 ||
                   weights_->head.layout() == WeightLayout::Int4K4)) {
         StageTimer quantization(active);
-        w8a8_->quantize(last);
+        a8->quantize(last);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (active) ++active->activation_quantizations;
-        project_w8a8(Projection::Head, weights_->head, row, mode, active);
+        project_w8a8(*a8, Projection::Head, weights_->head, row, mode, active);
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);
@@ -756,33 +781,57 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
 
     const auto width = plan.hidden_width();
     const auto& allocator = executor.input_.allocator();
-    if (capacity_ < rows.size() || hidden_.shape()[1]!=width || logits_.shape()[1]!=vocab ||
-        hidden_.allocator()!=allocator) {
-        const auto n = static_cast<std::int64_t>(rows.size());
-        Tensor hidden({n,width},DataType::Float32,allocator);
-        Tensor logits({n,vocab},DataType::Float32,allocator);
-        hidden_ = std::move(hidden);
-        logits_ = std::move(logits);
-        capacity_ = rows.size();
+    const auto n = static_cast<std::int64_t>(rows.size());
+    const bool gemm = n > 1 && executor.w8a8_ && plan.llama->layout == WeightLayout::Int8Panel64 &&
+                      plan.head.layout() == WeightLayout::Int8Panel64;
+    if (capacity_ < rows.size() || plan_.lock() != executor.weights_ || hidden_.allocator() != allocator ||
+        (gemm && (!activations_ || activations_->kernel() != executor.w8a8_->kernel()))) {
+        DecodeBatchWorkspace next;
+        next.hidden_ = Tensor({n, width}, DataType::Float32, allocator);
+        next.logits_ = Tensor({n, vocab}, DataType::Float32, allocator);
+        if (gemm) {
+            const auto f = static_cast<std::int64_t>(plan.layers.front().up.columns());
+            auto matrix = [&](std::int64_t cols) { return Tensor({n, cols}, DataType::Float32, allocator); };
+            next.input_ = matrix(width);
+            next.projection_ = matrix(width);
+            next.residual_ = matrix(width);
+            next.up_ = matrix(f);
+            next.activated_ = matrix(f);
+            next.keys_ = matrix(plan.kv_width);
+            next.values_ = matrix(plan.kv_width);
+            next.activations_.emplace(n, std::max(width, f), plan.llama->int8.group_size,
+                                      allocator, executor.w8a8_->kernel());
+        }
+        next.capacity_ = rows.size();
+        next.plan_ = executor.weights_;
+        *this = std::move(next);
     }
     const float* result = logits_.data_f32();
     ThreadPool::CallerBinding caller(executor.pool_.get());
     std::size_t staged = 0;
     try {
-        // Use a single set of layer/A8 temporaries for the serial row kernels.
-        // Physical history, absolute position and work counters stay per row.
+        // Claim prepared transactions in scheduler order before any batched projection.
         for (const auto& item : rows) {
             auto& ctx = *item.context;
             ctx.kv_->begin_append(ctx.length_, &item.token, 1);
             ++staged;
             if (ctx.kv_->write_limit(ctx.length_,1)!=1)
                 throw std::logic_error("invalid decode write limit");
+            if (gemm) continue;
             executor.forward_chunk(ctx, &item.token, static_cast<std::int64_t>(ctx.length_),
                                    1, AppendMode::Decode, nullptr);
             auto last = hidden_.narrow(0,static_cast<std::int64_t>(staged-1),1);
             plan.normalize(last,executor.input_.narrow(0,0,1),plan.norm);
         }
-        for (std::int64_t i=0;i<static_cast<std::int64_t>(rows.size());++i) {
+        if (gemm) {
+            DecodeContext::Batch batch{*this, rows.data()};
+            executor.forward_chunk(executor, nullptr, static_cast<std::int64_t>(executor.length_),
+                                   n, AppendMode::Decode, nullptr, &batch);
+            auto last = hidden_.narrow(0, 0, n);
+            auto output = logits_.narrow(0, 0, n);
+            plan.normalize(last, input_.narrow(0, 0, n), plan.norm);
+            executor.project_logits(last, output, AppendMode::Decode, nullptr, &*activations_);
+        } else for (std::int64_t i = 0; i < n; ++i) {
             auto output = logits_.narrow(0,i,1);
             executor.project_logits(hidden_.narrow(0,i,1),output,AppendMode::Decode,nullptr);
         }

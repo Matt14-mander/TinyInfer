@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.6.2 W8A8 layer-major batched Decode GEMM](cpu-batched-decode/README.md)
+
 - [P11.6.1 W8A8 multi-request Decode batch transactions](decode-batch/README.md)
 
 - [P11.5 W8A8 prefix reuse, COW and two-turn replay](quantized-prefix/README.md)

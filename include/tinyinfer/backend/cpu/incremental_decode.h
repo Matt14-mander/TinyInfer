@@ -14,6 +14,8 @@ namespace tinyinfer::cpu {
 
 struct DecoderWeights;
 class DecodeContext;
+class DecodeBatchWorkspace;
+struct DecodeBatchRow;
 
 struct DecoderConfig {
     std::int64_t heads;
@@ -168,9 +170,14 @@ private:
                   std::int64_t chunk_size, std::unique_ptr<DecoderKvStorage> storage);
     Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
                        DecodeProfile* profile);
-    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active);
+    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
+                        W8A8Workspace* batched = nullptr);
+    struct Batch {
+        DecodeBatchWorkspace& scratch;
+        const DecodeBatchRow* items;
+    };
     void forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
-                       AppendMode mode, DecodeProfile* profile);
+                       AppendMode mode, DecodeProfile* profile, Batch* batch = nullptr);
     std::shared_ptr<const DecoderWeights> weights_;
     std::unique_ptr<DecoderKvStorage> kv_;
     void attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed, std::int64_t visible,
@@ -186,7 +193,7 @@ private:
     ProjectionScheduler::Decisions decisions_{};
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
-    void project_w8a8(Projection projection, const PackedMatMulRhs& weights, Tensor& output,
+    void project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights, Tensor& output,
                       AppendMode mode, DecodeProfile* profile);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
@@ -208,7 +215,12 @@ public:
     const float* decode(const std::vector<DecodeBatchRow>& rows);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
+    friend class DecodeContext;
     Tensor hidden_, logits_;
+    // Layer-major scratch grows independently of the sequence prefill chunk limit.
+    Tensor input_, projection_, residual_, up_, activated_, keys_, values_;
+    std::optional<W8A8Workspace> activations_;
+    std::weak_ptr<const DecoderWeights> plan_;
     std::size_t capacity_ = 0;
 };
 

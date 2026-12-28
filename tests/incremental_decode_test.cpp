@@ -148,6 +148,8 @@ struct ObservedKv final : cpu::DecoderKvStorage {
     std::size_t committed = 0, end = 0, begins = 0, commits = 0, rollbacks = 0;
     mutable std::int64_t visible = 0;
     bool fail_begin = false, fail_read = false;
+    const ObservedKv* peer = nullptr;
+    std::vector<std::size_t>* layers = nullptr;
     cpu::DecoderKvSegments injected{};
     cpu::DecoderKvSegments segments(std::size_t, std::int64_t) const override { return injected; }
 
@@ -160,7 +162,10 @@ struct ObservedKv final : cpu::DecoderKvStorage {
         visible = static_cast<std::int64_t>(start);
     }
     cpu::DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) override {
-        require(layer == 0 && start == visible && static_cast<std::size_t>(start + count) <= end,
+        if (peer) require(peer->end != 0, "batch did not stage every row");
+        if (layers) layers->push_back(layer);
+        if (layer) visible = start;
+        require(start == visible && static_cast<std::size_t>(start + count) <= end,
                 "KV write outside transaction");
         return dense->writable(layer, start, count);
     }
@@ -174,7 +179,7 @@ struct ObservedKv final : cpu::DecoderKvStorage {
     void reset() noexcept override { committed = end = 0; }
 };
 
-void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids) {
+void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, bool gemm = false) {
     auto first = std::make_unique<ObservedKv>(plan.kv_layout());
     auto second = std::make_unique<ObservedKv>(plan.kv_layout());
     auto* x = first.get();
@@ -188,6 +193,12 @@ void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids) {
     rejects<std::invalid_argument>([&]{batch.decode({{&a,0},{&a,0}});});
     rejects<std::invalid_argument>([&]{batch.decode({{&a,0},{&b,-1}});});
     require(x->begins==1 && y->begins==1, "invalid batch reached KV");
+    std::vector<std::size_t> order;
+    if (gemm) {
+        x->peer = y;
+        y->peer = x;
+        x->layers = y->layers = &order;
+    }
     y->fail_begin = true;
     rejects<std::bad_alloc>([&]{batch.decode({{&a,0},{&b,0}});});
     require(x->rollbacks==1 && !y->rollbacks, "failed begin rollback");
@@ -197,7 +208,13 @@ void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids) {
     require(x->rollbacks==2 && y->rollbacks==1 && a.length()==1 && b.length()==1 &&
             x->committed==1 && y->committed==1, "batch failure leaked history");
     y->fail_read = false;
+    order.clear();
     const auto* result = batch.decode({{&b,ids[0]},{&a,ids[1]}});
+    if (gemm) {
+        require(order.size() == 2 * plan.kv_layout().layers, "missing batched layers");
+        for (std::size_t i = 0; i < order.size(); ++i)
+            require(order[i] == i / 2, "expected layer-major KV writes");
+    }
     auto ref = plan.create_context();
     const auto b_row = ref.prefill({ids[1],ids[0]});
     ref.reset();
@@ -456,6 +473,7 @@ void stacked(cpu::DecoderConfig config, int h = 6, bool llama = false) {
                         require(!alias.preinterleaved(), "shared plan was modified");
                     }
                     prepared.preinterleave_w8a8();
+                    if (!fp_head) batch_protocol(prepared, ids, true);
                     auto fast = prepared.create_context(default_allocator(), 2);
                     fast.set_thread_pool(std::make_shared<cpu::ThreadPool>(
                         3, cpu::ThreadPolicy::Hybrid, cpu::CoreAffinity::Unbound, 12,

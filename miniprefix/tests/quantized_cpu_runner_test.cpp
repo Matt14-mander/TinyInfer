@@ -377,11 +377,50 @@ void prefix_sharing(const MpfxDecoder& model) {
     check(!engine.runner().stats().kv_live_blocks);
 }
 
+void variable_batches(const MpfxDecoder& model) {
+    auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(4));
+    auto alloc = std::make_shared<FailOnce>();
+    auto runner = make_paged_quantized_cpu_runner(model,scheduler,{3,128,0},alloc);
+    auto serial = make_quantized_cpu_runner(model,scheduler);
+    for (int i=0; i<16; ++i) {
+        const auto id = std::to_string(i);
+        std::vector<TokenId> prompt(1+i%9, i+1);
+        runner->create(id);
+        serial->create(id);
+        check(runner->append(id,prompt)==serial->append(id,prompt));
+    }
+    int step = 0;
+    for (int size : {2,4,8,16,3,7,16}) {
+        std::vector<DecodeInput> inputs;
+        for (int j=0; j<size; ++j)
+            inputs.push_back({std::to_string((step+15-j)%16), j+step});
+        if (size==8) {
+            const auto before = runner->stats();
+            alloc->countdown = 6;
+            rejects<std::bad_alloc>([&]{ runner->append_decode_batch(inputs); });
+            check(before.kv_live_blocks==runner->stats().kv_live_blocks &&
+                  before.forward_tokens==runner->stats().forward_tokens);
+        }
+        alloc->countdown = step>=4 ? 0 : -1;
+        auto rows = runner->append_decode_batch(inputs);
+        check(rows && rows->size()==inputs.size());
+        for (std::size_t j=0; j<inputs.size(); ++j) {
+            const auto ref = serial->append(inputs[j].id,{inputs[j].token});
+            const auto& row = rows->at(j);
+            check(row.size()==ref.size() && !std::memcmp(row.data(),ref.data(),row.size()*sizeof(float)));
+        }
+        ++step;
+    }
+    runner->clear();
+    check(!runner->stats().kv_live_blocks && !runner->decode_batch_stats().fallbacks);
+}
+
 void segmented_attention() {
     mpfx_test::fixture(path,true,1.f,true,true,128,19);
     auto model = load_mpfx_decoder(path,19,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
     decode_batches(model);
+    variable_batches(model);
     prefix_sharing(model);
     const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};
     auto dense = model.plan.create_context();
