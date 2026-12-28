@@ -888,11 +888,12 @@ void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPo
     if (tile==W8A8Tile::Auto)
         tile=prefill_ffn_tile(rows_,width_,rhs.columns(),group_,pool && pool->size()>1 && team!=1);
     split_columns(pool, rows_, rhs, 64, [&](std::size_t first, std::size_t last) {
-        project_range(rhs, output, first, last, tile);
+        project_range(rhs, output, first, last, tile, 0, rows_);
     }, team);
 }
 
-void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadPool& pool) const {
+void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadPool& pool,
+                                   W8A8Tile tile, bool balance) const {
     // Concatenate tile indices, never the tensors. Use the largest requested
     // team in the group, preserving the serial path for small projections.
     std::size_t tiles = 0, team = 1;
@@ -905,7 +906,8 @@ void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadP
             projection_threads(pool, rows_, width_ * n * sizeof(float), count);
         team = std::max(team, std::min(requested, count));
     }
-    auto run = [&](std::size_t begin, std::size_t end) {
+    team = std::min(team,pool.size());
+    auto project_tiles = [&](std::size_t begin, std::size_t end, std::size_t row, std::size_t count) {
         std::size_t offset = 0;
         for (const auto& t : targets) {
             const auto n = t.weights.columns();
@@ -913,13 +915,35 @@ void W8A8Workspace::project_joint(std::initializer_list<Target> targets, ThreadP
             if (begin < next && end > offset) {
                 const auto first = (std::max(begin, offset) - offset) * 64;
                 const auto last = std::min(n, (end - offset) * 64);
-                project_range(t.weights, t.output, first, last);
+                // Select using the full Prefill shape, even on a split panel.
+                const auto kernel = tile==W8A8Tile::Auto
+                    ? prefill_ffn_tile(rows_,width_,n,group_,team>1) : tile;
+                project_range(t.weights,t.output,first,last,kernel,row,count);
             }
             offset = next;
         }
     };
-    if (team == 1) run(0, tiles);
-    else pool.parallel_for(tiles, run, team);
+    // Keep the common panels intact. Divide just the excess panels along
+    // M when equal groups of lanes can share them without tiny row slices.
+    // Each task owns complete dot products, including all K groups.
+    const auto extra = tiles % team;
+    const auto lanes = extra && team%extra==0 ? team/extra : 1;
+    if (balance && lanes>1 && rows_/lanes>=8) {
+        pool.parallel_for(team,[&](std::size_t begin, std::size_t end) {
+            const auto whole = tiles/team;
+            for (auto lane=begin; lane<end; ++lane) {
+                project_tiles(lane*whole,(lane+1)*whole,0,rows_);
+                const auto panel = tiles-extra+lane/lanes;
+                const auto part = lane%lanes;
+                const auto per = rows_/lanes;
+                const auto row = part*per+std::min(part,rows_%lanes);
+                project_tiles(panel,panel+1,row,per+(part<rows_%lanes));
+            }
+        },team);
+    } else if (team==1) project_tiles(0,tiles,0,rows_);
+    else pool.parallel_for(tiles,[&](std::size_t begin, std::size_t end) {
+        project_tiles(begin,end,0,rows_);
+    },team);
 }
 
 void W8A8Workspace::validate_projection(const PackedMatMulRhs& rhs, const Tensor& output) const {
@@ -935,7 +959,8 @@ void W8A8Workspace::validate_projection(const PackedMatMulRhs& rhs, const Tensor
 }
 
 void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
-                                   std::size_t first, std::size_t last, W8A8Tile tile) const {
+                                   std::size_t first, std::size_t last, W8A8Tile tile,
+                                   std::size_t row_start, std::size_t row_count) const {
     const auto n = rhs.columns();
 #if defined(TINYINFER_HAS_AVX_VNNI)
     using TileKernel = decltype(&w8a8::reuse_bias<4>);
@@ -943,15 +968,17 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
     if (kernel_==W8A8Kernel::AvxVnni && rhs.preinterleaved() && rhs.layout()==WeightLayout::Int8Panel64) {
         if (tile==W8A8Tile::Mixed && group_==64 && rows_>=64)
             tile=width_>n ? W8A8Tile::Rows5 : W8A8Tile::Rows4;
-        if (tile==W8A8Tile::Rows4 && rows_>=4) bulk=w8a8::reuse_bias<4>;
-        if (tile==W8A8Tile::Rows5 && rows_>=5) bulk=w8a8::reuse_bias<5>;
-        if (tile==W8A8Tile::Rows6 && rows_>=6) bulk=w8a8::reuse_bias<6>;
+        if (tile==W8A8Tile::Rows4 && row_count>=4) bulk=w8a8::reuse_bias<4>;
+        if (tile==W8A8Tile::Rows5 && row_count>=5) bulk=w8a8::reuse_bias<5>;
+        if (tile==W8A8Tile::Rows6 && row_count>=6) bulk=w8a8::reuse_bias<6>;
     }
 #else
     (void)tile;
 #endif
     const auto groups = 1 + (width_ - 1) / group_;
-    auto* y = output.data<float>();
+    auto* y = output.data<float>() + row_start*n;
+    const auto* values = values_.data<std::int8_t>() + row_start*width_;
+    const auto* scales = scales_.data<float>() + row_start*groups;
     if (rhs.layout() == WeightLayout::Int4K4) {
         for (auto j = first; j < last; j += 64) {
             for (std::size_t g = 0; g < groups; ++g) {
@@ -959,9 +986,9 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
                 const auto depth = std::min(group_, width_ - k);
                 const auto* w = rhs.int4_data() + j * width_ / 2 + k * 32;
                 const auto* sw = rhs.scales() + g * n + j;
-                for (std::size_t r = 0; r < rows_; ++r) {
-                    const auto* x = values_.data<std::int8_t>() + r * width_ + k;
-                    const float sx = scales_.data<float>()[r * groups + g];
+                for (std::size_t r = 0; r < row_count; ++r) {
+                    const auto* x = values + r * width_ + k;
+                    const float sx = scales[r * groups + g];
                     auto* dst = y + r * n + j;
 #if defined(__AVX2__)
                     if (kernel_ != W8A8Kernel::Scalar) {
@@ -992,15 +1019,15 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
             const auto k = g*group_;
             const auto depth = std::min(group_, width_ - k);
             const auto* sw = rhs.scales() + g*n + j;
-            const auto* sx = scales_.data<float>() + g;
-            const auto* input = values_.data<std::int8_t>() + k;
+            const auto* sx = scales + g;
+            const auto* input = values + k;
             const auto* weights = panel + k*pitch;
             const bool packed = rhs.preinterleaved() && depth % 4 == 0;
             std::size_t c = 0;
 #if defined(__AVX2__)
             if (kernel_ != W8A8Kernel::Scalar && depth % 4 == 0) {
                 const bool vnni = kernel_ == W8A8Kernel::AvxVnni;
-                if (packed && rows_ == 1 && pitch == 64) {
+                if (packed && row_count == 1 && pitch == 64) {
                     if (vnni) w8a8::gemv64<true>(input, weights, y+j, *sx, sw, depth, g == 0);
                     else w8a8::gemv64<false>(input, weights, y+j, *sx, sw, depth, g == 0);
                     continue;
@@ -1008,7 +1035,7 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
 #if defined(TINYINFER_HAS_AVX_VNNI)
                 if (bulk && packed && pitch==64) {
                     for (std::size_t col : {0u,32u})
-                        bulk(input,weights+col*depth,y+j+col,sx,sw+col,rows_,width_,n,groups,depth,g==0);
+                        bulk(input,weights+col*depth,y+j+col,sx,sw+col,row_count,width_,n,groups,depth,g==0);
                     continue;
                 }
 #endif
@@ -1016,13 +1043,13 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
                     (vnni ? w8a8::panel32<true,true> : w8a8::panel32<false,true>) :
                     (vnni ? w8a8::panel32<true> : w8a8::panel32<false>);
                 for (; c + 32 <= pitch; c += 32)
-                    kernel(input, weights + (packed ? c*depth : c), y + j + c, sx, sw + c, rows_,
+                    kernel(input, weights + (packed ? c*depth : c), y + j + c, sx, sw + c, row_count,
                            width_, n, pitch, groups, depth, g == 0);
             }
 #endif
             if (packed) {
                 for (; c + 32 <= pitch; c += 32) {
-                    for (std::size_t r = 0; r < rows_; ++r) {
+                    for (std::size_t r = 0; r < row_count; ++r) {
                         std::int32_t sums[32]{};
                         const auto* x = input + r*width_;
                         for (std::size_t t = 0; t < depth; ++t) {
@@ -1038,7 +1065,7 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
             // A compact tail or a final group not divisible by four
             // uses the same bounded INT32 reduction as the scalar oracle.
             if (c == pitch) continue;
-            for (std::size_t r = 0; r < rows_; ++r) {
+            for (std::size_t r = 0; r < row_count; ++r) {
                 std::int32_t sums[64]{};
                 const auto* x = input + r*width_;
                 for (std::size_t t = 0; t < depth; ++t) {

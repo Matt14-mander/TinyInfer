@@ -145,7 +145,59 @@ void check(const Rows& actual,const Rows& reference) {
             throw std::runtime_error("logits mismatch");
 }
 
-void integrated(const char* path,const char* samples,int repeats,const std::vector<Pool>& pools,bool tiles,bool verify) {
+// Dispatch tracing touches every worker. Keep it out of the timed sweep.
+void dispatch_case(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>& scheduler,
+                   const std::vector<BatchInput>& inputs, const std::vector<DecodeInput>& next,
+                   const Rows& first, const Rows& second, int trial) {
+    struct Arm { const char* name; PrefillDispatch dispatch; W8A8Tile tile; };
+    using D=PrefillDispatch;
+    using T=W8A8Tile;
+    constexpr Arm arms[]={{"separate",D::Separate,T::Auto},{"joint",D::Joint,T::Auto},
+                          {"balanced",D::Balanced,T::Auto},{"mixed",D::Separate,T::Mixed},
+                          {"balanced_mixed",D::Balanced,T::Mixed}};
+    auto& pool=*scheduler->pool();
+    const auto batch=static_cast<int>(inputs.size());
+    const auto length=static_cast<int>(inputs.front().tokens.size());
+    const int count=batch*length==256 ? 5 : 3;
+    for (int a=0;a<count;++a) {
+        const auto& arm=arms[(a+trial+count)%count];
+        auto trace=std::make_shared<DecodeBatchProfile>();
+        auto runner=make_paged_quantized_cpu_runner(model,scheduler,{16,batch*9,0},
+            default_allocator(),trace,{},true,true,arm.tile,arm.dispatch);
+        for (auto& input:inputs) runner->create(input.id);
+        std::optional<Rows> result;
+        ThreadPool::DispatchProfile stats{};
+        if (trial<0) pool.begin_dispatch_profile();
+        auto ns=elapsed([&]{result=runner->append_batch(inputs);});
+        if (trial<0) stats=pool.end_dispatch_profile();
+        if (!result || trace->layers.size()!=std::size_t(model.config.layers))
+            throw std::runtime_error("missing Prefill");
+        check(*result,first);
+        std::uint64_t qkv=0,output=0,ffn=0,down=0;
+        for (auto& layer:trace->layers) {
+            auto get=[&](Projection p){return layer.projection_ns[static_cast<std::size_t>(p)];};
+            const bool joint=arm.dispatch!=D::Separate;
+            if (layer.joint_groups!=(joint?2u:0u)) throw std::runtime_error("unexpected joint groups");
+            qkv+=joint ? layer.joint_qkv_ns :
+                get(Projection::Query)+get(Projection::Key)+get(Projection::Value);
+            ffn+=joint ? layer.joint_up_gate_ns : get(Projection::Gate)+get(Projection::Up);
+            output+=get(Projection::Output);
+            down+=get(Projection::Down);
+        }
+        auto head=trace->outer.projection_ns[static_cast<std::size_t>(Projection::Head)];
+        auto decoded=runner->append_decode_batch(next);
+        if (!decoded) throw std::runtime_error("missing Decode");
+        check(*decoded,second);
+        runner->clear();
+        if (runner->stats().kv_live_blocks) throw std::runtime_error("leaked KV");
+        std::cout << batch << ',' << length << ',' << pool.size() << ',' << trial << ',' << arm.name
+                  << ',' << ns << ',' << qkv << ',' << output << ',' << ffn << ',' << down << ',' << head
+                  << ',' << stats.submissions << ',' << stats.last_worker_ns << ",1\n";
+    }
+    std::cout.flush();
+}
+
+void integrated(const char* path,const char* samples,int repeats,const std::vector<Pool>& pools,bool tiles,bool verify,bool dispatch) {
     std::ifstream file(samples);
     std::vector<TokenId> ids;
     for (std::string line;std::getline(file,line);) {
@@ -160,7 +212,10 @@ void integrated(const char* path,const char* samples,int repeats,const std::vect
     std::vector<std::shared_ptr<ProjectionScheduler>> schedulers;
     for (auto& p:pools) schedulers.push_back(std::make_shared<ProjectionScheduler>(p));
     const auto groups=stages(model.config);
-    for (auto [batch,length]:std::vector<std::pair<int,int>>{{2,1},{4,4},{8,8},{8,16},{16,16},{8,64},{8,128}}) {
+    std::vector<std::pair<int,int>> cases{{2,1},{4,4},{8,8},{8,16},{16,16},{8,64},{8,128}};
+    if (dispatch) cases.insert(cases.end(),{{4,64},{8,32}});
+    for (auto [batch,length]:cases) {
+        if (dispatch && batch*length<16) continue;
         std::vector<BatchInput> inputs;
         std::vector<DecodeInput> next;
         Rows first,second;
@@ -177,8 +232,13 @@ void integrated(const char* path,const char* samples,int repeats,const std::vect
             auto follow=context.decode(next.back().token);
             second.emplace_back(follow.data_f32(),follow.data_f32()+follow.numel());
         }
-        for (int t=0;t<repeats;++t) for (std::size_t j=0;j<pools.size();++j) {
-            const auto index=(j+t)%pools.size();
+        for (int t=dispatch ? -2 : 0;t<repeats;++t) for (std::size_t j=0;j<pools.size();++j) {
+            const auto index=(j+pools.size()+t)%pools.size();
+            if (dispatch) {
+                if (pools[index]->size()>=4)
+                    dispatch_case(model,schedulers[index],inputs,next,first,second,t);
+                continue;
+            }
             if (tiles && (batch*length<16 || pools[index]->size()<4)) continue;
             for (int arm=0;arm<(verify ? 2 : tiles ? 5 : 1);++arm) {
                 // Preserve the original five-way comparison. Verify measures
@@ -187,7 +247,7 @@ void integrated(const char* path,const char* samples,int repeats,const std::vect
                 if (!verify && variant.tile==W8A8Tile::Auto) variant.tile=W8A8Tile::Mixed;
                 auto trace=std::make_shared<DecodeBatchProfile>();
                 auto runner=make_paged_quantized_cpu_runner(model,schedulers[index],{16,batch*9,0},
-                                                             default_allocator(),trace,{},true,true,variant.tile);
+                                                             default_allocator(),trace,{},true,true,variant.tile,PrefillDispatch::Separate);
                 for (auto& input:inputs) runner->create(input.id);
                 std::optional<Rows> result;
                 auto total=elapsed([&]{result=runner->append_batch(inputs);});
@@ -226,8 +286,9 @@ void integrated(const char* path,const char* samples,int repeats,const std::vect
 int main(int argc,char** argv) try {
     const bool verify=argc==5 && std::string(argv[4])=="verify" && std::string(argv[2])!="micro";
     const bool tiles=verify || (argc==5 && std::string(argv[4])=="tiles");
-    if (argc!=4 && !tiles)
-        throw std::invalid_argument("usage: miniprefix_prefill_gemm model.mpf micro|samples.txt repeats [tiles|verify]");
+    const bool dispatch=argc==5 && std::string(argv[4])=="dispatch" && std::string(argv[2])!="micro";
+    if (argc!=4 && !tiles && !dispatch)
+        throw std::invalid_argument("usage: miniprefix_prefill_gemm model.mpf micro|samples.txt repeats [tiles|verify|dispatch]");
     int repeats=std::stoi(argv[3]);
     if (repeats<1) throw std::invalid_argument("positive repeats required");
     auto kernel=default_w8a8_kernel();
@@ -237,14 +298,16 @@ int main(int argc,char** argv) try {
         throw std::runtime_error("tile comparison requires AVX-VNNI");
     std::vector<Pool> pools;
     for (int n:teams) pools.push_back(std::make_shared<ThreadPool>(n));
-    std::cout << "mode,stage,rows,batch,layers,k,widths,threads,active,trial,ns,prefill_ns,tokens,identical\n";
+    if (dispatch)
+        std::cout << "batch,length,threads,trial,mode,prefill_ns,qkv_ns,o_ns,gate_up_ns,down_ns,head_ns,submissions,last_worker_ns,identical\n";
+    else std::cout << "mode,stage,rows,batch,layers,k,widths,threads,active,trial,ns,prefill_ns,tokens,identical\n";
     if (std::string(argv[2])=="micro") {
 #if defined(_M_X64) || defined(__x86_64__)
         micro(argv[1],repeats,pools,tiles);
 #else
         throw std::runtime_error("weight flush probe requires x86-64");
 #endif
-    } else integrated(argv[1],argv[2],repeats,pools,tiles,verify);
+    } else integrated(argv[1],argv[2],repeats,pools,tiles,verify,dispatch);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

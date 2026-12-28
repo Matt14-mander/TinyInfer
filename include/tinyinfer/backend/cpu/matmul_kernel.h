@@ -115,10 +115,12 @@ private:
     friend class DecodeContext;
     struct Target { const PackedMatMulRhs& weights; Tensor& output; std::size_t team; };
     // Decoder owns the disjoint output buffers and the quantized input.
-    void project_joint(std::initializer_list<Target> targets, ThreadPool& pool) const;
+    void project_joint(std::initializer_list<Target> targets, ThreadPool& pool,
+                       W8A8Tile tile = W8A8Tile::Baseline, bool balance = false) const;
     void validate_projection(const PackedMatMulRhs& weights, const Tensor& output) const;
     void project_range(const PackedMatMulRhs& weights, Tensor& output,
-                       std::size_t first, std::size_t last, W8A8Tile tile = W8A8Tile::Baseline) const;
+                       std::size_t first, std::size_t last, W8A8Tile tile,
+                       std::size_t row_start, std::size_t row_count) const;
     W8A8Kernel kernel_;
     std::size_t group_, rows_ = 0, width_ = 0;
     Tensor values_, scales_;

@@ -1386,6 +1386,62 @@ void integer_dot_kernels() {
     }
 }
 
+void prefill_dispatch() {
+    using namespace cpu;
+    Graph graph;
+    auto add = [&](const std::string& name, Shape shape) {
+        Tensor t(shape);
+        for (std::size_t i=0; i<t.numel(); ++i)
+            t.at(i) = shape.size()==1 ? 1.f : float(int(i*13%31)-15)/256.f;
+        graph.add_constant(name,t);
+    };
+    add("embedding",{64,576});
+    add("final_norm_scale",{576});
+    add("lm_head",{576,64});
+    const std::string p="layers.0.";
+    for (auto key : {"attention_norm_scale","ffn_norm_scale"}) add(p+key,{576});
+    for (auto key : {"query_weight","out_weight"}) add(p+key,{576,576});
+    for (auto key : {"key_weight","value_weight"}) add(p+key,{576,192});
+    for (auto key : {"up_weight","gate_weight"}) add(p+key,{576,768});
+    add(p+"down_weight",{768,576});
+    auto plan=DecoderPlan::llama(graph,{9,1,3},{80,1e-5f,10000.f,WeightLayout::Int8Panel64,{64,false}});
+    plan.preinterleave_w8a8();
+    Tokens ids(67); // Nine O/Down panels, uneven row slices and ragged requests.
+    for (std::size_t i=0; i<ids.size(); ++i) ids[i]=(17*i)%64;
+    DecodeBatchWorkspace work;
+    for (auto threads : {1,4,8}) {
+        auto pool=std::make_shared<ThreadPool>(threads);
+        std::vector<float> expected;
+        std::size_t separate=0;
+        for (auto mode : {PrefillDispatch::Separate,PrefillDispatch::Joint,PrefillDispatch::Balanced}) {
+            auto a=plan.create_context(), b=plan.create_context();
+            for (auto ctx : {&a,&b}) {
+                ctx->enable_w8a8();
+                ctx->set_thread_pool(pool);
+            }
+            DecodeBatchProfile trace;
+            pool->begin_dispatch_profile();
+            std::vector<PrefillBatchChunk> chunks{{&a,ids.data(),31},{&b,ids.data()+31,36}};
+            auto out=mode==PrefillDispatch::Joint ? work.prefill(chunks,&trace)
+                : work.prefill(chunks,&trace,true,true,W8A8Tile::Auto,mode);
+            const auto jobs=pool->end_dispatch_profile().submissions;
+            const bool joint=threads>1 && mode!=PrefillDispatch::Separate;
+            require(trace.layers.at(0).joint_groups==(joint ? 2u : 0u),"Prefill joint groups");
+            std::vector<float> actual(out,out+128);
+            out=work.decode({{&a,3},{&b,7}});
+            actual.insert(actual.end(),out,out+128);
+            if (mode==PrefillDispatch::Separate) {
+                expected=actual;
+                separate=jobs;
+            } else {
+                require(jobs+joint==separate,"Prefill dispatch count");
+                require(!std::memcmp(actual.data(),expected.data(),actual.size()*sizeof(float)),
+                        "Prefill joint dispatch logits or KV changed");
+            }
+        }
+    }
+}
+
 void int4_decoder() {
     using namespace cpu;
     Graph graph;
@@ -1607,6 +1663,7 @@ int main() {
     prefill_projection_teams();
     batch_quantization();
     integer_dot_kernels();
+    prefill_dispatch();
     int4_decoder();
     for (int group : {32, 64, 128}) int4_projection(group);
     for (int group : {32, 64, 128}) dynamic_int8(group);

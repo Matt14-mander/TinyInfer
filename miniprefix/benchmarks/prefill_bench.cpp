@@ -76,9 +76,11 @@ Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& 
     auto batch=profile ? std::make_shared<DecodeBatchProfile>() : nullptr;
     auto single=profile ? std::make_shared<DecodeProfile>() : nullptr;
     const int blocks=(model.plan.context_limit()+15)/16;
+    // Historical operator and attention comparisons must not include joint dispatch.
+    const auto dispatch=compare ? PrefillDispatch::Separate : PrefillDispatch::Joint;
     auto runner=paged ? make_paged_quantized_cpu_runner(model,scheduler,
-                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel,optimize)
-                      : make_quantized_cpu_runner(model,scheduler,{SIZE_MAX,mem},batch,single,parallel,optimize);
+                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel,optimize,W8A8Tile::Auto,dispatch)
+                      : make_quantized_cpu_runner(model,scheduler,{SIZE_MAX,mem},batch,single,parallel,optimize,dispatch);
     runner->set_cost_timing(profile);
     Tokens seed(texts[0].begin(),texts[0].begin()+hit);
     if (paged && hit) {

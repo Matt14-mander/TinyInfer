@@ -133,6 +133,11 @@ struct DecodeBatchProfile {
     std::vector<std::size_t> offsets;
 };
 
+// Joint uses one column space per QKV or Gate/Up group. Balanced also
+// splits tail panels across rows (opt-in, sensitive to worker skew).
+// Separate preserves the earlier projection-by-projection control.
+enum class PrefillDispatch { Separate, Joint, Balanced };
+
 enum class AppendMode { Prefill, Decode };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
@@ -195,6 +200,7 @@ private:
         bool parallel_prefill = true;
         bool optimize_prefill = true;
         W8A8Tile ffn_tile = W8A8Tile::Auto;
+        PrefillDispatch dispatch = PrefillDispatch::Joint;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -240,7 +246,8 @@ private:
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
     void project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights, Tensor& output,
-                      std::size_t team, DecodeProfile* profile, W8A8Tile tile = W8A8Tile::Baseline);
+                      std::size_t team, DecodeProfile* profile, W8A8Tile tile = W8A8Tile::Baseline,
+                      bool balance = false);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
@@ -271,7 +278,8 @@ public:
     // request in input order. Shares scratch and invalidation rules with decode.
     const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
                          bool parallel_attention = true, bool optimize_prefill = true,
-                         W8A8Tile ffn_tile = W8A8Tile::Auto);
+                         W8A8Tile ffn_tile = W8A8Tile::Auto,
+                         PrefillDispatch dispatch = PrefillDispatch::Joint);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

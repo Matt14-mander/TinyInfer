@@ -26,6 +26,8 @@ W8A8 批量 Prefill 还会跨层复用 RoPE 表，合并 FFN 残差与下一层 
 各投影的行数、线程数、权重复用与计算耗时见 [W8A8 Prefill GEMM 基线](../docs/benchmarks/cpu-prefill-gemm/README.md)。
 批量 Prefill 的 Gate/Up 和 Down 支持 [AVX-VNNI 寄存器分块对照](../docs/benchmarks/cpu-prefill-tiles/README.md)，
 保留原 4×32 内核。分块选择不改变权重文件格式、KV 布局和 Decode 投影。
+多线程 W8A8 批量 Prefill 默认[联合派发 QKV 和 Gate/Up](../docs/benchmarks/cpu-prefill-dispatch/README.md)。
+Dense 和 Paged Runner 均可用 `PrefillDispatch::Separate` 复现独立派发，或用 `PrefillDispatch::Balanced` 额外拆分尾块。
 Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用[按层批量 GEMM](../docs/benchmarks/cpu-batched-decode/README.md)，
 RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 批量投影按工作量调整线程数，保留手动设置。参见[逐层耗时、微内核与批量调度基准](../docs/benchmarks/cpu-decode-profile/README.md)。

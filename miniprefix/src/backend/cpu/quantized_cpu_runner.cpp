@@ -28,6 +28,7 @@ class QuantizedCpuRunner final : public ModelRunner {
     std::shared_ptr<cpu::DecodeProfile> single_;
     bool parallel_prefill_, optimize_prefill_;
     cpu::W8A8Tile ffn_tile_;
+    cpu::PrefillDispatch dispatch_;
 
     std::vector<float> forward(const RequestId& id, const std::vector<TokenId>& tokens,
                                std::optional<cpu::AppendMode> mode) {
@@ -48,10 +49,11 @@ public:
                        std::optional<KvCacheConfig> pages = std::nullopt,
                        std::shared_ptr<cpu::DecodeBatchProfile> profile = {},
                        std::shared_ptr<cpu::DecodeProfile> single = {}, bool parallel_prefill = true, bool optimize_prefill = true,
-                       cpu::W8A8Tile ffn_tile = cpu::W8A8Tile::Auto)
+                       cpu::W8A8Tile ffn_tile = cpu::W8A8Tile::Auto,
+                       cpu::PrefillDispatch dispatch = cpu::PrefillDispatch::Joint)
         : model_(std::move(model)), scheduler_(std::move(scheduler)), dense_(std::move(dense)),
           bytes_per_context_(model_.plan.dense_kv_bytes()), profile_(std::move(profile)), single_(std::move(single)),
-          parallel_prefill_(parallel_prefill), optimize_prefill_(optimize_prefill), ffn_tile_(ffn_tile) {
+          parallel_prefill_(parallel_prefill), optimize_prefill_(optimize_prefill), ffn_tile_(ffn_tile), dispatch_(dispatch) {
         config().validate();
         if (!dense_.allocator) throw std::invalid_argument("missing context allocator");
         if (!scheduler_ || !model_.plan.preinterleaved())
@@ -251,7 +253,7 @@ public:
         }
         auto result = execute_batch(inputs.size(),tokens,prefill_.fallbacks,
             [&] { return pages_->manager.prepare_batch(inputs); },
-            [&] { return workspace_->prefill(chunks,profile_.get(),parallel_prefill_,optimize_prefill_,ffn_tile_); });
+            [&] { return workspace_->prefill(chunks,profile_.get(),parallel_prefill_,optimize_prefill_,ffn_tile_,dispatch_); });
         if (!result) return std::nullopt;
         if (decodes) ++prefill_.mixed_batches;
         else ++prefill_.prefill_batches;
@@ -324,9 +326,10 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
     std::shared_ptr<cpu::DecodeBatchProfile> profile, std::shared_ptr<cpu::DecodeProfile> single,
-    bool parallel_prefill, bool optimize_prefill) {
+    bool parallel_prefill, bool optimize_prefill, cpu::PrefillDispatch dispatch) {
     return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler), std::move(dense),
-                                                std::nullopt, std::move(profile), std::move(single), parallel_prefill, optimize_prefill);
+                                                std::nullopt, std::move(profile), std::move(single), parallel_prefill, optimize_prefill,
+                                                cpu::W8A8Tile::Auto, dispatch);
 }
 std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
@@ -338,9 +341,10 @@ std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,
     std::shared_ptr<tinyinfer::Allocator> allocator,
     std::shared_ptr<cpu::DecodeBatchProfile> profile, std::shared_ptr<cpu::DecodeProfile> single,
-    bool parallel_prefill, bool optimize_prefill, cpu::W8A8Tile ffn_tile) {
+    bool parallel_prefill, bool optimize_prefill, cpu::W8A8Tile ffn_tile,
+    cpu::PrefillDispatch dispatch) {
     return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler),
                                                 DenseKvConfig{SIZE_MAX, std::move(allocator)}, pages,
-                                                std::move(profile), std::move(single), parallel_prefill, optimize_prefill, ffn_tile);
+                                                std::move(profile), std::move(single), parallel_prefill, optimize_prefill, ffn_tile, dispatch);
 }
 } // namespace miniprefix
