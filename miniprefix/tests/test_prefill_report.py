@@ -34,6 +34,16 @@ class PrefillReportTests(unittest.TestCase):
         self.assertEqual(batch['projection_ms'], 2)
         self.assertEqual(batch['unattributed_ms'], 3)
 
+    def test_attention_pairs(self):
+        rows = [dict(sample('batch', i), mode=mode, profile_team=str(team if i == -1 else 0))
+                for i in (-1, 0, 1) for mode, team in [('baseline', 1), ('parallel', 4)]]
+        self.assertEqual([r['profile_team'] for r in summarize(rows, 2)], [1, 4])
+        for i, change in [(0, dict(profile_team='4')), (1, dict(profile_team='1')),
+                          (2, dict(profile_team='1')), (0, dict(ttft_ms='4 10')),
+                          (1, dict(mode='batch'))]:
+            with self.subTest(i=i, change=change), self.assertRaises(ValueError):
+                validate({**rows[i], **change})
+
     def test_ragged_work(self):
         row = dict(self.rows[0], ragged='1', pct='0', hit='0', cow_pages='0', tokens='96')
         validate(row)

@@ -533,6 +533,102 @@ void variable_batches(const MpfxDecoder& model) {
     check(!runner->stats().kv_live_blocks && !runner->decode_batch_stats().fallbacks);
 }
 
+void parallel_prefill(const MpfxDecoder& model) {
+    auto threads = std::make_shared<ThreadPool>(4);
+    std::vector<TokenId> seed(191), left(40), right(9);
+    for (std::size_t i=0; i<seed.size(); ++i) seed[i]=(i*17)%101;
+    for (std::size_t i=0; i<left.size(); ++i) left[i]=i+1;
+    for (std::size_t i=0; i<right.size(); ++i) right[i]=91-i;
+    // Compare one large Dense append against token-by-token evaluation.
+    // A future key leaking into any earlier query changes the second layer.
+    {
+        auto a = model.plan.create_context();
+        auto b = model.plan.create_context();
+        auto x = model.plan.create_context();
+        auto y = model.plan.create_context();
+        a.set_thread_pool(threads);
+        b.set_thread_pool(threads);
+        DecodeBatchWorkspace work;
+        DecodeBatchProfile trace;
+        for (std::size_t n : {2u,40u}) {
+            const auto* out = work.prefill({{&a,left.data(),n},{&b,right.data(),right.size()}},&trace);
+            check(trace.layers.front().attention_threads==(n==2 ? 1u : 4u));
+            for (std::size_t i=0; i<n; ++i) {
+                auto row=x.append({left[i]},AppendMode::Prefill);
+                if (i+1==n) check(!std::memcmp(out,row.data(),row.size_bytes()));
+            }
+            auto ref=y.append(right,AppendMode::Prefill);
+            check(!std::memcmp(out+128,ref.data(),ref.size_bytes()));
+        }
+    }
+    for (auto mode : {PagedAttentionMode::Segmented, PagedAttentionMode::Gather}) {
+        auto alloc = std::make_shared<FailOnce>();
+        PagedDecoderPool pages({16,96,24},model.plan.kv_layout(),128,alloc,mode);
+        auto& manager = pages.manager;
+        auto a = model.plan.create_context_with_kv(pages.create("a"),alloc);
+        auto b = model.plan.create_context_with_kv(pages.create("b"),alloc);
+        auto x = model.plan.create_context();
+        auto y = model.plan.create_context();
+        a.set_thread_pool(threads);
+        b.set_thread_pool(threads);
+        DecodeBatchWorkspace work;
+        DecodeBatchProfile trace;
+        auto run = [&](const std::vector<TokenId>& l, const std::vector<TokenId>& r, bool parallel) {
+            pages.prepared=manager.prepare_batch({{"b",r},{"a",l}});
+            check(pages.prepared.size()==2);
+            std::reverse(pages.prepared.begin(),pages.prepared.end());
+            return work.prefill({{&b,r.data(),r.size()},{&a,l.data(),l.size()}},&trace,parallel);
+        };
+        // Warm the packed tensors without allocating the parallel score lanes.
+        run(left,right,false);
+        check(trace.layers.size()==2 && trace.layers.front().attention_threads==1);
+        a.reset();
+        b.reset();
+        a.prefill(seed);
+        x.prefill(seed);
+        y.prefill(seed);
+        manager.cache_prefix("a");
+        manager.fork_sequence("a","b");
+        check(b.restore_prefix()==seed.size());
+        const bool native = mode==PagedAttentionMode::Segmented;
+        if (native) {
+            const auto blocks=manager.sequence("a").blocks;
+            const auto live=manager.stats().kv_live_blocks;
+            trace.outer.chunks=99;
+            alloc->countdown=0;
+            rejects<std::bad_alloc>([&]{ run(left,right,true); });
+            check(a.length()==seed.size() && b.length()==seed.size() && trace.outer.chunks==99 &&
+                  manager.sequence("a").blocks==blocks && manager.sequence("b").blocks==blocks &&
+                  pages.prepared.empty() && pages.cost_stats().cow_pages==2 &&
+                  manager.stats().kv_live_blocks==live);
+        }
+        auto verify = [&](const std::vector<TokenId>& l, const std::vector<TokenId>& r, bool threaded) {
+            const auto* out=run(l,r,true);
+            const auto ar=x.append(l,AppendMode::Prefill);
+            const auto br=y.append(r,AppendMode::Prefill);
+            check(!std::memcmp(out,br.data(),br.size_bytes()) &&
+                  !std::memcmp(out+128,ar.data(),ar.size_bytes()));
+            for (const auto& layer : trace.layers)
+                check(layer.attention_threads==(threaded ? 4u : 1u) && layer.softmax_ns<=layer.attention_ns);
+        };
+        // First claim whole GQA groups across page boundaries. Then split
+        // three queries across four workers with different absolute positions.
+        verify(left,right,native);
+        if (native) alloc->countdown=0;
+        verify({7},{8,9},native);
+        alloc->countdown=-1;
+        a.enable_parallel_attention(false);
+        verify({13,14},{12},false);
+        auto next=a.decode(23);
+        auto ref=x.decode(23);
+        check(!std::memcmp(next.data(),ref.data(),ref.size_bytes()));
+        a.reset();
+        b.reset();
+        manager.clear_prefix_cache();
+        check(!manager.stats().kv_live_blocks);
+    }
+}
+
 void parallel_attention() {
     // Two query heads share one KV head. A 255-token prefix ends on a
     // partial page and exposes enough work to parallelize even one row.
@@ -541,6 +637,7 @@ void parallel_attention() {
     model.plan.preinterleave_w8a8();
     auto threads = std::make_shared<ThreadPool>(4);
     auto alloc = std::make_shared<FailOnce>();
+    parallel_prefill(model);
     std::vector<TokenId> prompt(255);
     for (int i=0; i<255; ++i) prompt[i]=(i*11)%107;
     for (auto mode : {PagedAttentionMode::Segmented, PagedAttentionMode::Gather}) {

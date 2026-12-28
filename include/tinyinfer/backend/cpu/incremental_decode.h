@@ -192,6 +192,7 @@ private:
         const DecodeBatchRow* items;
         DecodeTeams teams;
         const PrefillBatchChunk* chunks = nullptr;
+        bool parallel_prefill = true;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -211,6 +212,12 @@ private:
             std::int64_t visible = 0;
         };
         std::vector<Row> rows;
+        // One entry per packed query token. KV descriptors stay per request.
+        struct Query {
+            std::size_t request, row;
+            std::int64_t visible;
+        };
+        std::vector<Query> queries;
         Tensor scores;
         std::vector<std::uint64_t> softmax_ns;
         // One split-half cos/sin row per active Decode position, shared by Q/K across layers.
@@ -219,7 +226,7 @@ private:
     bool parallel_attention_ = true;
     AttentionWorkspace attention_;
     void attend_parallel(AttentionWorkspace& scratch, const Tensor& queries, Tensor& output,
-                         std::size_t team, DecodeProfile* profile);
+                         std::size_t team, DecodeProfile* profile, bool prefill);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
@@ -259,7 +266,8 @@ public:
     const float* decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace = nullptr);
     // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
     // request in input order. Shares scratch and invalidation rules with decode.
-    const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr);
+    const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
+                         bool parallel_attention = true);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

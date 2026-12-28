@@ -610,7 +610,7 @@ void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query
 }
 
 void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& queries,
-                                    Tensor& output, std::size_t team, DecodeProfile* profile) {
+                                    Tensor& output, std::size_t team, DecodeProfile* profile, bool prefill) {
     const auto& w = *weights_;
     const auto heads = static_cast<std::size_t>(w.hidden_width() / w.head_width);
     const auto count = static_cast<std::size_t>(queries.shape()[0]) * heads;
@@ -618,31 +618,36 @@ void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& q
     auto* mixed = output.data_f32();
     auto* scores = scratch.scores.data_f32();
     const auto stride = scratch.scores.shape()[1];
-    // A lane owns its scratch and complete query heads. Cyclic distribution
-    // spreads a long history over workers even when other rows are short.
-    // On long batches, late workers need not strand an entire static lane.
-    // Claim whole heads so the reduction order inside each head is unchanged.
-    const bool balance = pool_->load_aware() && count >= team*4 &&
+    // Prefill traverses expensive queries first. Claim a whole GQA group
+    // when enough groups remain to keep the team busy. Each head retains
+    // its own output and logical KV reduction order.
+    const bool balance = prefill || (pool_->load_aware() && count >= team*4 &&
         std::any_of(scratch.rows.begin(), scratch.rows.begin()+queries.shape()[0],
-                    [](const auto& row) { return row.visible >= 256; });
+                    [](const auto& row) { return row.visible >= 256; }));
+    const std::size_t group = prefill && count / w.group_size >= team*4 ? w.group_size : 1;
     std::atomic<std::size_t> next{0};
     auto run = [&](std::size_t first, std::size_t last) {
         for (auto lane = first; lane < last; ++lane) {
             auto* logits = scores + lane * stride;
             DecodeProfile local;
-            auto claim = [&] { return next.fetch_add(1, std::memory_order_relaxed); };
+            auto claim = [&] { return next.fetch_add(group, std::memory_order_relaxed); };
             for (auto task = balance ? claim() : lane; task < count;
                  task = balance ? claim() : task + team) {
-                const auto& row = scratch.rows[task / heads];
-                const auto offset = task * w.head_width;
+                const auto token = task / heads;
+                const auto& row = scratch.rows[prefill ? scratch.queries[token].request : token];
+                const auto visible = prefill ? scratch.queries[token].visible : row.visible;
+                const auto index = prefill ? scratch.queries[token].row : token;
                 const DecoderKvSegments spans{row.spans.data(), row.spans.size()};
-                attend_head(w, spans, row.visible, task % heads, input + offset,
-                            mixed + offset, logits, [&] {
-                    StageTimer softmax(profile ? &local : nullptr);
-                    normalize_scores(logits, row.visible);
-                    softmax.finish(&DecodeProfile::softmax_ns);
-                    return logits;
-                });
+                const auto first_head = task % heads;
+                for (auto h = first_head; h < first_head+group; ++h) {
+                    const auto offset = (index*heads+h)*w.head_width;
+                    attend_head(w, spans, visible, h, input+offset, mixed+offset, logits, [&] {
+                        StageTimer softmax(profile ? &local : nullptr);
+                        normalize_scores(logits, visible);
+                        softmax.finish(&DecodeProfile::softmax_ns);
+                        return logits;
+                    });
+                }
             }
             if (profile) scratch.softmax_ns[lane] = local.softmax_ns;
         }
@@ -678,31 +683,55 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     const auto d = w.head_width;
     auto& scratch = batch ? batch->scratch.attention_ : attention_;
     std::size_t attention_team = 0;
-    if (mode == AppendMode::Decode && parallel_attention_ && pool_ && pool_->size() > 1 &&
-        a8 && w.llama->layout == WeightLayout::Int8Panel64 && (batch || rows == 1)) {
-        std::size_t visible = 0, longest = 0;
+    const bool prefill = mode==AppendMode::Prefill && batch && batch->chunks && batch->parallel_prefill;
+    const bool decode = mode==AppendMode::Decode && (batch || rows==1);
+    if ((prefill || decode) && parallel_attention_ && pool_ && pool_->size()>1 &&
+        a8 && w.llama->layout==WeightLayout::Int8Panel64) {
+        const auto requests = prefill ? batch->scratch.offsets_.size()-1 : std::size_t(rows);
+        const auto heads = static_cast<std::size_t>(w.hidden_width()/d);
+        const auto lanes = std::min({pool_->size(),std::size_t{8},heads*std::size_t(rows)});
+        std::size_t work = 0, longest = 0;
         bool stable = true;
-        for (std::int64_t r = 0; r < rows; ++r) {
-            auto& ctx = batch ? *batch->items[r].context : sequence;
-            stable = stable && ctx.kv_->stable_attention_data();
-            visible += ctx.length_ + 1;
-            longest = std::max(longest, ctx.length_ + 1);
+        for (std::size_t j=0; j<requests; ++j) {
+            auto& ctx = prefill ? *batch->chunks[j].context : batch ? *batch->items[j].context : sequence;
+            if (!ctx.parallel_attention_ || !ctx.kv_->stable_attention_data()) {
+                stable = false;
+                break;
+            }
+            const auto count = prefill ? batch->chunks[j].count : 1;
+            longest = std::max(longest, ctx.length_+count);
+            // Saturate the triangular work estimate once even a congested
+            // pool would use all lanes. Avoid overflow for very long histories.
+            const auto cap = lanes*1024;
+            const auto n = std::min(count,cap);
+            const auto visible = n*std::min(ctx.length_,cap) + n*(n+1)/2;
+            work = std::min(cap,work+std::min(visible,cap)*std::min(heads,cap));
         }
         if (stable) {
-            const auto heads = static_cast<std::size_t>(w.hidden_width() / d);
-            // Stay on the caller for short histories. Bound scratch and wakeups.
-            attention_team = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows),
-                                       std::max<std::size_t>(1, heads*visible/256)});
-            attention_team = pool_->attention_threads(attention_team, heads*visible);
-            if (attention_team > 1) {
-                if (scratch.rows.size() < std::size_t(rows)) scratch.rows.resize(rows);
-                if (scratch.softmax_ns.size() < attention_team) scratch.softmax_ns.resize(attention_team);
+            attention_team = pool_->attention_threads(std::min(lanes,std::max<std::size_t>(1,work/256)),work);
+            // Retain the original per-chunk path for tiny Prefills. The
+            // single-lane Decode fast path assumes exactly one token per row.
+            if (prefill && attention_team==1) attention_team=0;
+            if (attention_team>1) {
+                if (scratch.rows.size()<requests) scratch.rows.resize(requests);
+                if (scratch.softmax_ns.size()<attention_team) scratch.softmax_ns.resize(attention_team);
                 const auto pitch = static_cast<std::int64_t>((longest+63)/64*64);
-                if (scratch.scores.shape().empty() || scratch.scores.shape()[0] < std::int64_t(attention_team) ||
-                    scratch.scores.shape()[1] < pitch) {
-                    const auto lanes = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows)});
-                    scratch.scores = Tensor({static_cast<std::int64_t>(lanes), pitch},
-                                            DataType::Float32, input_.allocator());
+                if (scratch.scores.shape().empty() || scratch.scores.shape()[0]<std::int64_t(attention_team) ||
+                    scratch.scores.shape()[1]<pitch) {
+                    scratch.scores = Tensor({static_cast<std::int64_t>(lanes),pitch},
+                                            DataType::Float32,input_.allocator());
+                }
+                if (prefill) {
+                    scratch.queries.clear();
+                    scratch.queries.reserve(rows);
+                    for (std::size_t j=0; j<requests; ++j) {
+                        const auto& chunk=batch->chunks[j];
+                        for (std::size_t k=0; k<chunk.count; ++k)
+                            scratch.queries.push_back({j,batch->scratch.offsets_[j]+k,
+                                static_cast<std::int64_t>(chunk.context->length_+k+1)});
+                    }
+                    std::sort(scratch.queries.begin(),scratch.queries.end(),
+                              [](const auto& a,const auto& b){return a.visible>b.visible;});
                 }
             }
         }
@@ -805,6 +834,11 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                 timer.finish(&DecodeProfile::rope_ns);
             }
 
+            // Earlier page slices have completed RoPE. Snapshot the entire
+            // request only at its final slice, before another store can reuse
+            // the borrowed descriptor array. Each query carries its causal end.
+            if (prefill && attention_team>1 &&
+                std::size_t(position+count)<ctx.length_+batch->chunks[row].count) return;
             const auto spans = ctx.kv_->segments(i, position + count);
             if (spans.count) {
                 if (!spans.data) throw std::logic_error("missing KV segments");
@@ -847,7 +881,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                 // Snapshot descriptors on the submitting thread. Workers never
                 // access the KV manager, the mutable page table or transaction.
                 auto& dst = scratch.rows[row];
-                dst.visible = position + 1;
+                dst.visible = position + count;
                 if (spans.count) dst.spans.assign(spans.data, spans.data + spans.count);
                 else {
                     const auto prefix = ctx.kv_->prefix(i, dst.visible);
@@ -884,7 +918,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                     auto query = projection.narrow(0,r,count);
                     auto mixed = normalized.narrow(0,r,count);
                     timer.finish(&DecodeProfile::kv_write_ns);
-                    attend_chunk(ctx,position,count,query,dst.keys,mixed,r);
+                    attend_chunk(ctx,position,count,query,dst.keys,mixed,j);
                     r += count;
                 }
             }
@@ -905,7 +939,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             attend_chunk(sequence, pos, rows, projection, key_rows, normalized, 0);
         }
         if (attention_team > 1) {
-            attend_parallel(scratch, projection, normalized, attention_team, profile);
+            attend_parallel(scratch, projection, normalized, attention_team, profile, prefill);
             timer.finish(&DecodeProfile::attention_ns);
         }
         prepare(normalized); // Attention overwrote the normalized input.
@@ -1063,7 +1097,7 @@ void DecodeBatchWorkspace::ensure(DecodeContext& executor, std::size_t tokens,
 }
 
 const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>& chunks,
-                                           DecodeBatchProfile* trace) {
+                                           DecodeBatchProfile* trace, bool parallel_attention) {
     if (chunks.empty() || !chunks.front().context) throw std::invalid_argument("empty prefill batch");
     auto& executor = *chunks.front().context;
     const auto& plan = *executor.weights_;
@@ -1111,7 +1145,7 @@ const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>&
             ctx.kv_->begin_append(ctx.length_,chunk.tokens,chunk.count);
             ++staged;
         }
-        DecodeContext::Batch batch{*this,nullptr,{},chunks.data()};
+        DecodeContext::Batch batch{*this,nullptr,{},chunks.data(),parallel_attention};
         executor.forward_chunk(executor,tokens_.data(),initial ? 0 : executor.length_,total,
                                AppendMode::Prefill,outer,&batch,trace ? &measured : nullptr);
         StageTimer norm(outer);

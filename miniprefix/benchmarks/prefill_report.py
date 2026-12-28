@@ -15,12 +15,16 @@ STAGES = ('embedding', 'norm', 'kv_write', 'rope', 'attention', 'activation',
 SUBSETS = ('quantize', 'softmax')
 
 
+def modes(row):
+    return ('baseline', 'parallel') if 'profile_team' in row else ('serial', 'batch')
+
+
 def validate(row):
     n, length, pct, hit, ragged = (int(row[k]) for k in ('batch','length','pct','hit','ragged'))
     actual = sum((length >> (i%4) if ragged else length) - hit for i in range(n))
     if (n < 1 or (ragged and length >> min(3,n-1) <= hit) or ragged not in (0,1) or not 0 <= pct < 100 or hit != length*pct//100
             or actual != int(row['tokens']) or actual < n or row['identical'] != '1'
-            or row['mode'] not in ('serial','batch') or row['kv'] not in ('dense','paged')):
+            or row['mode'] not in modes(row) or row['kv'] not in ('dense','paged')):
         raise ValueError('invalid batch, reuse or logits')
     cow = n if row['kv']=='paged' and hit%16 else 0
     if int(row['cow_pages']) != cow:
@@ -28,7 +32,7 @@ def validate(row):
     times = list(map(float,row['ttft_ms'].split()))
     if (len(times)!=n or any(not math.isfinite(x) or x<=0 for x in times)
             or times != sorted(times) or times[-1]!=float(row['prefill_ms'])
-            or (row['mode']=='batch' and times[0]!=times[-1])):
+            or (row['mode']!='serial' and times[0]!=times[-1])):
         raise ValueError('invalid TTFT')
     if any(not math.isfinite(float(row[k])) or float(row[k])<0 for k in
            ('prefill_cpu_ms','decode_cpu_ms','decode_ms') + STAGES + SUBSETS):
@@ -43,13 +47,24 @@ def validate(row):
         raise ValueError('invalid nested stage')
     if (int(row['trial']) == -1) != (stage > 0) or stage > times[-1]*1e6 + 1:
         raise ValueError('invalid profile separation')
+    if 'profile_team' in row:
+        team = int(row['profile_team'])
+        parallel = n > 1 and row['mode'] == 'parallel'
+        valid = 2 <= team <= 8 if parallel else team == 1
+        if (stage and not valid) or (not stage and team != 0):
+            raise ValueError('unexpected Attention team')
     return times
 
 
 def summarize(rows, repeats):
     groups = defaultdict(dict)
+    arms = None
     for row in rows:
         validate(row)
+        if arms is None:
+            arms = modes(row)
+        elif arms != modes(row):
+            raise ValueError('mixed benchmark modes')
         key = tuple(row[k] for k in KEY)
         index = (row['mode'],int(row['trial']))
         if index in groups[key]:
@@ -57,13 +72,13 @@ def summarize(rows, repeats):
         groups[key][index] = row
     if not groups or repeats < 1:
         raise ValueError('empty benchmark')
-    expected = {(mode,i) for mode in ('serial','batch') for i in range(-1,repeats)}
+    expected = {(mode,i) for mode in arms for i in range(-1,repeats)}
     for key, group in groups.items():
         if group.keys() != expected:
             raise ValueError('unpaired measurements')
         if len({r['steps'] for r in group.values()})!=1:
             raise ValueError('different decode lengths')
-        for mode in ('serial','batch'):
+        for mode in arms:
             timed = [group[mode,i] for i in range(repeats)]
             prof = group[mode,-1]
             n = int(key[0])
@@ -74,6 +89,8 @@ def summarize(rows, repeats):
             result = dict(zip(KEY,key))
             result.update(mode=mode, requests=len(ttft), repeats=repeats, tokens=tokens,
                           hit=int(prof['hit']), cow_pages=int(prof['cow_pages']))
+            if 'profile_team' in prof:
+                result['profile_team'] = int(prof['profile_team'])
             result['first_request_ms'] = median(times[0] for times in per_request)
             for label, values in [('ttft',ttft),('tpot',tpot),('burst',[t[-1] for t in per_request])]:
                 for p in (50,95,99):

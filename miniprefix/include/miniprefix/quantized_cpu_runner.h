@@ -11,6 +11,7 @@ struct DenseKvConfig {
     std::shared_ptr<tinyinfer::Allocator> allocator = tinyinfer::default_allocator();
 };
 
+// Set parallel_prefill=false to isolate the P11.7.2 serial Attention control.
 // Supply an immutable, preinterleaved A8 plan and a scheduler calibrated
 // once for the shared pool. Each request gets its own dense KV and scratch.
 std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
@@ -20,7 +21,8 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
-    std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {});
+    std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
+    bool parallel_prefill = true);
 
 // Paged KV uses a shared physical pool. Set prefix_cache_blocks to enable exact prefix reuse.
 // Optional diagnostics contain the most recent successful multi-request Decode or Prefill.
@@ -30,6 +32,7 @@ std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,
     std::shared_ptr<tinyinfer::Allocator> allocator = tinyinfer::default_allocator(),
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
-    std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {});
+    std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
+    bool parallel_prefill = true);
 
 } // namespace miniprefix
