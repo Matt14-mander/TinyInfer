@@ -155,6 +155,8 @@ public:
     // Legacy prefill remains initial-only.
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
     Tensor decode(std::int32_t token, DecodeProfile* profile = nullptr);
+    // Adopt only rows held by this context's store after a cache hit or fork.
+    std::size_t restore_prefix();
     void reset() noexcept { kv_->reset(); length_ = 0; }
     std::size_t length() const noexcept { return length_; }
     // Cumulative per-layer K/V row pairs projected, including staged work in failed calls.

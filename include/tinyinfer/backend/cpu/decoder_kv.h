@@ -49,6 +49,8 @@ public:
     virtual DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const = 0;
     virtual void commit() noexcept = 0;
     virtual void rollback() noexcept = 0;
+    // Only stores supporting external prefix restoration expose committed rows.
+    virtual std::size_t restored_rows() const { return 0; }
     virtual void reset() noexcept = 0;
 };
 

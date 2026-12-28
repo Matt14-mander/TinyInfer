@@ -430,6 +430,15 @@ Tensor DecodeContext::append(const std::vector<std::int32_t>& tokens, AppendMode
     return append_impl(tokens.data(), tokens.size(), mode, profile);
 }
 
+std::size_t DecodeContext::restore_prefix() {
+    if (length_) throw std::logic_error("prefix restoration requires an empty context");
+    const auto rows = kv_->restored_rows();
+    if (rows > static_cast<std::size_t>(weights_->capacity))
+        throw std::length_error("restored prefix exceeds decoder capacity");
+    length_ = rows;
+    return rows;
+}
+
 Tensor DecodeContext::prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile) {
     if (length_) throw std::logic_error("prefill requires an empty context");
     return append(tokens, AppendMode::Prefill, profile);

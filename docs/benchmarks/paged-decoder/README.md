@@ -1,6 +1,6 @@
 # P11.4.2 · W8A8 分页 KV 与 Dense 复核
 
-本文记录 P11.4.2 的 Gather 实现。从 [P11.4.3](../segmented-attention/README.md)
+本文记录 P11.4.2 的 Gather 实现。W8A8 前缀缓存已在 [P11.5](../quantized-prefix/README.md) 开放。从 [P11.4.3](../segmented-attention/README.md)
 起，分页 Worker 默认使用分段计算，Gather 仅供基准和回归对照。
 
 ## 使用

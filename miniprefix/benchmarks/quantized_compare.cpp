@@ -10,19 +10,22 @@ using namespace tinyinfer::cpu;
 
 int main(int argc, char** argv) try {
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
-    if (argc != 3 && !paged)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged]");
+    const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
+    if (argc != 3 && !paged && !prefix)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
     auto pool = std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
-    auto runner = paged ? make_paged_quantized_cpu_runner(model,scheduler,{7,28,0})
+    auto runner = prefix ? make_paged_quantized_cpu_runner(model,scheduler,{7,64,16})
+                  : paged ? make_paged_quantized_cpu_runner(model,scheduler,{7,28,0})
                         : make_quantized_cpu_runner(model,scheduler);
     auto oracle = model.plan.create_context(); // single-thread, no joint projection
     std::ifstream file(argv[2]);
     int texts = 0;
-    std::cout << "text,position,phase,vocab,identical,chunk_checked\n";
+    std::cout << "text,position,phase,vocab,identical,chunk_checked"
+              << (prefix ? ",full_checked,partial_checked" : "") << '\n';
     for (std::string line; texts < 3 && std::getline(file,line);) {
         std::istringstream in(line);
         std::string kind, name;
@@ -46,6 +49,17 @@ int main(int argc, char** argv) try {
                     throw std::runtime_error(name+" "+id+" mismatch at "+std::to_string(i+1));
             };
             check("single",i);
+            if (prefix) {
+                if (i==41 || i==46) {
+                    runner->cache_prefix("single");
+                    const auto branch = i==41 ? "full" : "partial";
+                    runner->create(branch);
+                    if (runner->reuse_prefix(branch,ids)!=std::size_t(i+1))
+                        throw std::runtime_error("unexpected prefix length");
+                }
+                if (i>=42) check("full",i);
+                if (i>=47) check("partial",i);
+            }
             // Initial chunk, 33-token continuation across a workspace boundary,
             // one-token prefill tail, then 48 Decode calls.
             const bool chunk = i == 13 || i >= 46;
@@ -54,16 +68,26 @@ int main(int argc, char** argv) try {
                 begin = i+1;
             }
             std::cout << name << ',' << i+1 << ',' << (i < 48 ? "prefill" : "decode")
-                      << ',' << expected.numel() << ",1," << chunk << '\n';
+                      << ',' << expected.numel() << ",1," << chunk;
+            if (prefix) std::cout << ',' << (i>=42) << ',' << (i>=47);
+            std::cout << '\n';
         }
         runner->release("chunked");
         runner->release("single");
+        if (prefix) {
+            runner->release("full");
+            runner->release("partial");
+            runner->clear_prefix_cache();
+        }
     }
     const auto stats = runner->stats();
-    if (texts != 3 || stats.live_sequences || stats.live_kv_bytes || stats.forward_tokens != 6*length)
+    if (texts != 3 || stats.live_sequences || stats.live_kv_bytes || stats.forward_tokens != 6*length + (prefix ? 3*(54+49) : 0))
         throw std::runtime_error("missing inputs or wrong lifecycle counters");
     if (paged && (stats.kv_live_blocks || stats.kv_peak_blocks != 28))
         throw std::runtime_error("unexpected page use");
+    if (prefix && (stats.prefix_hits!=6 || stats.prefix_reused_tokens!=3*(42+47) ||
+                   runner->cost_stats().cow_pages!=6))
+        throw std::runtime_error("unexpected prefix/COW counters");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

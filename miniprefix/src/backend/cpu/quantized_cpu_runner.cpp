@@ -55,10 +55,22 @@ public:
     int context_limit() const override { return static_cast<int>(model_.plan.context_limit()); }
 
     KvAdmission reserve_request(const RequestId& id, std::size_t tokens) override {
+        return reserve(id, tokens, nullptr);
+    }
+    KvAdmission reserve_request(const RequestId& id, std::size_t tokens,
+                                const std::vector<TokenId>& prompt) override {
+        return reserve(id, tokens, &prompt);
+    }
+
+private:
+    KvAdmission reserve(const RequestId& id, std::size_t tokens, const std::vector<TokenId>* prompt) {
         if (id.empty() || contexts_.count(id) || !tokens || tokens > std::size_t(context_limit()))
             throw std::invalid_argument("invalid or duplicate KV reservation");
         if (pages_) {
-            auto result = pages_->manager.reserve_request(id, tokens);
+            auto& manager = pages_->manager;
+            auto result = prompt && manager.config().prefix_cache_blocks
+                ? manager.reserve_request(id, tokens, *prompt)
+                : manager.reserve_request(id, tokens);
             if (result == KvAdmission::Ready) {
                 try { contexts_.emplace(id, nullptr); }
                 catch (...) { pages_->manager.release_reservation(id); throw; }
@@ -69,6 +81,38 @@ public:
         if (contexts_.size() >= dense_.budget_bytes / bytes_per_context_) return KvAdmission::Wait;
         contexts_.emplace(id, nullptr);
         return KvAdmission::Ready;
+    }
+
+    cpu::DecodeContext& empty_target(const RequestId& id) {
+        auto it = contexts_.find(id);
+        if (it == contexts_.end() || !it->second || it->second->length())
+            throw std::invalid_argument("expected an empty live decoder");
+        return *it->second;
+    }
+
+public:
+    std::size_t reuse_prefix(const RequestId& id, const std::vector<TokenId>& prompt) override {
+        if (!pages_ || !pages_->manager.config().prefix_cache_blocks) return 0;
+        auto& ctx = empty_target(id);
+        pages_->manager.reuse_prefix(id, prompt);
+        return ctx.restore_prefix();
+    }
+    void fork_sequence(const RequestId& source, const RequestId& target) override {
+        if (!pages_) throw std::logic_error("fork unsupported");
+        auto& ctx = empty_target(target);
+        pages_->manager.fork_sequence(source, target);
+        ctx.restore_prefix();
+    }
+    void cache_prefix(const RequestId& id) override {
+        if (pages_ && pages_->manager.config().prefix_cache_blocks) pages_->manager.cache_prefix(id);
+    }
+    void clear_prefix_cache() override {
+        if (pages_) pages_->manager.clear_prefix_cache();
+    }
+    CostStats cost_stats() const override { return pages_ ? pages_->cost_stats() : CostStats{}; }
+    void set_cost_timing(bool enabled) override { if (pages_) pages_->set_cost_timing(enabled); }
+    KvCapacityLedger capacity_ledger() const override {
+        return pages_ ? pages_->manager.capacity_ledger() : KvCapacityLedger{};
     }
 
     void release_reservation(const RequestId& id) noexcept override {

@@ -182,7 +182,7 @@ void paged(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>&
     check(ctx.length()==1 && ctx.projected_rows()==layout.layers && small.manager.stats().kv_live_blocks==1);
     ctx.decode(2);
 
-    rejects<std::invalid_argument>([&]{ make_paged_quantized_cpu_runner(model,schedule,{2,2,1}); });
+    rejects<std::invalid_argument>([&]{ make_paged_quantized_cpu_runner(model,schedule,{2,2,3}); });
     auto runner = make_paged_quantized_cpu_runner(model,schedule,{2,2,0},allocator);
     check(runner->reserve_request("a",3)==KvAdmission::Ready);
     check(runner->reserve_request("b",1)==KvAdmission::Wait && !runner->stats().kv_live_blocks);
@@ -219,10 +219,86 @@ void paged(const MpfxDecoder& model, const std::shared_ptr<ProjectionScheduler>&
           events[1].finish_reason==FinishReason::Length && !engine.runner().stats().kv_live_blocks);
 }
 
+void prefix_sharing(const MpfxDecoder& model) {
+    auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
+    auto alloc = std::make_shared<FailOnce>();
+    auto r = make_paged_quantized_cpu_runner(model,scheduler,{4,20,12},alloc);
+    r->set_cost_timing(true);
+    const std::vector<TokenId> seed{1,2,3,4,5,6,7};
+    auto oracle = model.plan.create_context();
+    r->create("seed");
+    equal(r->append("seed",seed),oracle.prefill(seed));
+    r->cache_prefix("seed");
+    r->create("branch");
+    r->fork_sequence("seed","branch");
+    check(r->stats().kv_live_blocks==2);
+    alloc->countdown=0;
+    rejects<std::bad_alloc>([&]{ r->append("branch",{9,10}); });
+    check(r->stats().kv_live_blocks==2 && r->stats().forward_tokens==7);
+    check(r->cost_stats().cow_pages==1 && r->cost_stats().cow_bytes==3*model.plan.dense_kv_bytes()/19);
+    equal(r->append("branch",{11,12}),oracle.append({11,12}));
+    r->release("branch");
+    r->create("hit");
+    check(r->reuse_prefix("hit",seed)==6); // recompute one token for logits
+    rejects<std::invalid_argument>([&]{r->reuse_prefix("hit",seed);});
+    oracle.reset();
+    equal(r->append("hit",{7}),oracle.prefill(seed));
+    r->release("hit");
+    equal(r->append("seed",{8}),oracle.decode(8));
+    check(r->cost_stats().cow_pages==4 && r->cost_stats().cow_timed_copies==4);
+    r->cache_prefix("seed");
+    r->release("seed");
+    r->clear_prefix_cache();
+    check(!r->stats().kv_live_blocks);
+
+    // Two three-page promises fit four pages only with two shared full pages.
+    auto small = make_paged_quantized_cpu_runner(model,scheduler,{4,4,3});
+    const std::vector<TokenId> prompt{1,2,3,4,5,6,7,8,9};
+    check(small->reserve_request("seed",8)==KvAdmission::Ready);
+    small->create("seed");
+    small->append("seed",{1,2,3,4,5,6,7,8});
+    small->cache_prefix("seed");
+    small->release("seed");
+    for (auto id : {"a","b"}) check(small->reserve_request(id,9,prompt)==KvAdmission::Ready);
+    check(small->capacity_ledger().committed_blocks==4);
+    check(small->reserve_request("wait",9,prompt)==KvAdmission::Wait);
+    small->clear_prefix_cache(); // pending leases survive LRU/cache eviction
+    small->release_reservation("b");
+    check(small->capacity_ledger().committed_blocks==3);
+    small->create("a");
+    check(small->reuse_prefix("a",prompt)==8);
+    equal(small->append("a",{9}),oracle.decode(9));
+    small->release("a");
+    check(!small->capacity_ledger().committed_blocks && !small->stats().kv_live_blocks);
+
+    // Publish only committed history. The last sampled token has no KV yet.
+    Engine engine(std::move(r),{2,8,4,19});
+    engine.submit({"first",seed,{4}});
+    while (!engine.idle()) check(engine.step() && !engine.failed());
+    auto next=seed;
+    for (const auto& event : engine.poll_events()) next.push_back(event.token_id.value());
+    check(next.size()==11);
+    next.push_back(42);
+    const auto before=engine.runner().stats();
+    engine.submit({"next",next,{1}});
+    while (!engine.idle()) check(engine.step() && !engine.failed());
+    const auto after=engine.runner().stats();
+    check(after.prefix_reused_tokens-before.prefix_reused_tokens==10 &&
+          after.forward_tokens-before.forward_tokens==2);
+    const auto events=engine.poll_events();
+    oracle.reset();
+    auto logits=oracle.prefill(next);
+    const auto* p=logits.data_f32();
+    check(events.size()==1 && events.front().token_id==std::max_element(p,p+logits.numel())-p);
+    engine.shutdown();
+    check(!engine.runner().stats().kv_live_blocks);
+}
+
 void segmented_attention() {
     mpfx_test::fixture(path,true,1.f,true,true,128,19);
     auto model = load_mpfx_decoder(path,19,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
+    prefix_sharing(model);
     const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};
     auto dense = model.plan.create_context();
     std::vector<tinyinfer::Tensor> expected;

@@ -20,7 +20,7 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense);
 
-// Paged KV uses a shared physical pool. Prefix sharing is not enabled.
+// Paged KV uses a shared physical pool. Set prefix_cache_blocks to enable exact prefix reuse.
 std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,

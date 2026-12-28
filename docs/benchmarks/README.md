@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.5 W8A8 prefix reuse, COW and two-turn replay](quantized-prefix/README.md)
+
 - [P11.4.3 CPU segmented attention, Gather and Dense comparison](segmented-attention/README.md)
 
 - [P11.4.2 Paged KV adapter and resident Dense KV recheck](paged-decoder/README.md)

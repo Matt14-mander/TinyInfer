@@ -11,12 +11,16 @@ enum class PagedAttentionMode { Segmented, Gather };
 // page tables and reservations. Only the backend knows about CPU payloads.
 class PagedDecoderPool {
     class Storage;
+    CostStats costs_;
+    bool timing_ = false;
     std::vector<tinyinfer::cpu::DecoderKvSegment> spans_;
     tinyinfer::cpu::DecoderKvLayout layout_;
     tinyinfer::cpu::DecoderKvRows pages_, scratch_;
 
 public:
     KVManager manager;
+    CostStats cost_stats() const;
+    void set_cost_timing(bool enabled) { timing_ = enabled; manager.set_cost_timing(enabled); }
     PagedDecoderPool(KvCacheConfig config, tinyinfer::cpu::DecoderKvLayout layout, int vocabulary,
                      const std::shared_ptr<tinyinfer::Allocator>& allocator,
                      PagedAttentionMode mode = PagedAttentionMode::Segmented);

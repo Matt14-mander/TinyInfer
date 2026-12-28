@@ -27,7 +27,6 @@ PagedDecoderPool::PagedDecoderPool(KvCacheConfig config, DecoderKvLayout layout,
                                    const std::shared_ptr<Allocator>& allocator, PagedAttentionMode mode)
     : layout_(layout), manager(config, dimension(layout.layers), dimension(layout.width),
                                dimension(layout.capacity), vocabulary) {
-    if (config.prefix_cache_blocks) throw std::invalid_argument("paged decoder prefix cache unsupported");
     const auto rows = manager.reserved_bytes() / (2 * sizeof(float)) / layout.width;
     pages_ = allocate_rows(rows, layout.width, allocator);
     if (mode == PagedAttentionMode::Segmented) {
@@ -38,6 +37,15 @@ PagedDecoderPool::PagedDecoderPool(KvCacheConfig config, DecoderKvLayout layout,
     const auto available = std::int64_t(config.max_blocks) * config.block_tokens;
     if (std::min(layout.capacity, available) > config.block_tokens)
         scratch_ = allocate_rows(std::min(layout.capacity, available), layout.width, allocator);
+}
+
+CostStats PagedDecoderPool::cost_stats() const {
+    auto result = manager.cost_stats();
+    result.cow_pages = costs_.cow_pages;
+    result.cow_bytes = costs_.cow_bytes;
+    result.cow_copy_ns = costs_.cow_copy_ns;
+    result.cow_timed_copies = costs_.cow_timed_copies;
+    return result;
 }
 
 class PagedDecoderPool::Storage final : public DecoderKvStorage {
@@ -63,6 +71,11 @@ public:
 
     DecoderKvLayout layout() const noexcept override { return pool_.layout_; }
 
+    std::size_t restored_rows() const override {
+        if (txn_) throw std::logic_error("cannot restore staged KV");
+        return pool_.manager.sequence(id_).used;
+    }
+
     void begin_append(std::size_t committed, const std::int32_t* tokens, std::size_t count) override {
         auto& manager = pool_.manager;
         if (txn_ || std::size_t(manager.sequence(id_).used) != committed)
@@ -71,7 +84,21 @@ public:
         // the first projection. Append's destructor rolls back on any exception.
         std::unique_ptr<KVManager::Append> pending(new KVManager::Append(
             manager.prepare_append(id_, std::vector<TokenId>(tokens, tokens+count))));
-        if (pending->tail_copy()) throw std::logic_error("unexpected shared decoder tail");
+        if (pending->tail_copy()) {
+            // The old lease stays pinned until commit. Copy only the valid rows
+            // (including already rotated keys) before exposing the private page.
+            auto& costs = pool_.costs_;
+            CostTimer timer(pool_.timing_, costs.cow_copy_ns);
+            pending->copy_shared_tail([&](std::size_t dst, std::size_t src, std::size_t n) {
+                auto* k = pool_.pages_.keys.data_f32();
+                auto* v = pool_.pages_.values.data_f32();
+                std::memcpy(k+dst, k+src, n*sizeof(float));
+                std::memcpy(v+dst, v+src, n*sizeof(float));
+                costs.cow_bytes += 2*n*sizeof(float);
+            });
+            ++costs.cow_pages;
+            if (pool_.timing_) ++costs.cow_timed_copies;
+        }
         reserved_end_ = static_cast<std::int64_t>(committed + count);
         end_ = 0;
         txn_ = std::move(pending);
@@ -128,7 +155,7 @@ public:
     }
 
     void commit() noexcept override {
-        // prepare_append reserved token capacity; no shared tails are accepted.
+        // Token capacity and any required private tail are ready before projection.
         txn_->commit();
         txn_.reset();
     }
