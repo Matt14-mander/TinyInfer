@@ -9,6 +9,7 @@ struct ScheduledRequest { std::size_t active_index; SchedulePhase phase; };
 struct SchedulerConfig {
     int max_batch_size=2,token_budget=32,prefill_chunk=16;
     std::uint32_t decode_target_us=0; // Zero preserves fixed scheduling.
+    bool joint_latency=false;
 };
 
 // Per-engine feedback, in microseconds. Mixed samples update the marginal
@@ -29,7 +30,12 @@ class SchedulePlan {
     std::vector<ScheduledRequest> order_;
     std::size_t remaining_,chunk_,prefills_=0;
     bool dynamic_=false;
-    SchedulePlan(const std::vector<SchedulePhase>& phases,const SchedulerConfig& config,const ExecutionCostModel&,std::size_t turn);
+    std::vector<std::size_t> weights_;
+    std::size_t weight_sum_=0;
+    void balance(const SchedulerConfig&,const ExecutionCostModel&,std::size_t decode,
+                 std::size_t turn,const std::vector<double>& waits,double pressure);
+    SchedulePlan(const std::vector<SchedulePhase>& phases,const SchedulerConfig& config,const ExecutionCostModel&,std::size_t turn,
+                 const std::vector<double>& waits,double pressure);
 public:
     const std::vector<ScheduledRequest>& order() const;
     bool has_budget() const;
@@ -39,12 +45,14 @@ public:
 class Scheduler {
     SchedulerConfig config_;
     ExecutionCostModel costs_;
+    double pressure_=0;
 public:
     explicit Scheduler(SchedulerConfig config);
     // Engine moves this many requests from the front of its waiting queue once
     // at the iteration boundary, never refilling after a same-step completion.
     std::size_t admission_count(std::size_t active,std::size_t waiting) const;
-    SchedulePlan plan(const std::vector<SchedulePhase>& active_phases,std::size_t turn=0) const;
+    SchedulePlan plan(const std::vector<SchedulePhase>& active_phases,std::size_t turn=0,
+                      const std::vector<double>& waits_us={}) const;
     void observe(std::size_t decode,std::size_t prefill,double elapsed_us);
     const ExecutionCostModel& costs() const{return costs_;}
 };

@@ -1,6 +1,11 @@
+import os
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from miniprefix.benchmarks.mixed_budget import LENGTHS, PREFIX, fairness, prompts, saturation, summarize
+from miniprefix.benchmarks.mixed_budget import (
+    JOINT, LENGTHS, PREFIX, TARGET, fairness, prompts, saturation, saturation_window, summarize, worker,
+)
 
 
 class MixedBudgetTests(unittest.TestCase):
@@ -11,6 +16,29 @@ class MixedBudgetTests(unittest.TestCase):
         self.assertEqual(len({p[PREFIX] for p in rows}), len(rows))
         for n in LENGTHS:
             self.assertEqual(sum(len(p) == n for p in rows), 16)
+
+    def test_worker_policy_isolation(self):
+        def fail(*args, **kwargs):
+            self.assertEqual(os.environ[JOINT], "1")
+            self.assertEqual(os.environ[TARGET], "65000")
+            raise RuntimeError("startup failed")
+
+        with patch.dict(os.environ, {TARGET: "42"}):
+            os.environ.pop(JOINT, None)
+            with patch("miniprefix.benchmarks.mixed_budget.NativeEngine", side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                    with worker("worker", SimpleNamespace(model="model"), 65000, "cpu", joint=True):
+                        self.fail("unexpected startup")
+            self.assertEqual(os.environ[TARGET], "42")
+            self.assertNotIn(JOINT, os.environ)
+
+    def test_short_window_excludes_drain(self):
+        rows = [dict(arrival_ms=0, token_times_ms=[100*i]) for i in range(1, 31)]
+        self.assertEqual(saturation_window(rows, 8), (10, 1))
+        for i, q in enumerate(rows):
+            q["arrival_ms"] = 100*i
+        self.assertEqual(saturation_window(rows, 8), (10, 0))
+        self.assertRaises(ValueError, saturation_window, rows[:8], 8)
 
     def test_fairness_and_tail(self):
         rows = [dict(request_id=str(i), length=n, arrival_ms=i, tokens=[1, 2],
@@ -32,6 +60,8 @@ class MixedBudgetTests(unittest.TestCase):
         paired[-1]["metrics"] = dict(metrics, backlogged_fraction=.8)
         self.assertIsNone(saturation(paired)["shared"])
         self.assertIsNone(saturation(runs)["off"])
+        self.assertEqual(result[0]["itl_p50_ms"], 10)
+        self.assertEqual(result[0]["itl_p95_ms"], 100)
         self.assertEqual(result[0]["itl_p99_ms"], 100)
         self.assertEqual(result[1]["tpot_ms_p99"], 10)
         self.assertRaises(ValueError, list, summarize(meta, runs + runs[:1]))

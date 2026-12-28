@@ -12,7 +12,7 @@ from statistics import mean, median
 from miniprefix.benchmarks.baseline import measure, percentile
 from miniprefix.benchmarks.cpu_sustained import counters, verify
 from miniprefix.benchmarks.dense_recheck import NativeEngine, ROOT, pin
-from miniprefix.benchmarks.sustained import arrivals, metrics
+from miniprefix.benchmarks.sustained import arrivals, metrics, window_metrics
 from miniprefix.tools.verify_real_model import sha256
 
 CONFIG = dict(context=160, batch_size=8, token_budget=256, chunk_size=96,
@@ -20,6 +20,7 @@ CONFIG = dict(context=160, batch_size=8, token_budget=256, chunk_size=96,
 LENGTHS = (24, 64, 128)
 PREFIX = 17
 OUTPUT = 12
+JOINT = "MINIPREFIX_JOINT_LATENCY"
 TARGET = "MINIPREFIX_DECODE_TARGET_US"
 
 
@@ -41,16 +42,18 @@ def prompts(count):
 
 
 @contextmanager
-def worker(exe, args, target, backend, **config):
-    previous = os.environ.get(TARGET)
+def worker(exe, args, target, backend, joint=False, **config):
+    previous = {k: os.environ.get(k) for k in (TARGET, JOINT)}
+    os.environ[JOINT] = str(int(joint))
     os.environ[TARGET] = str(target)
     try:
         engine = NativeEngine(exe, args.model, backend, **config)
     finally:
-        if previous is None:
-            os.environ.pop(TARGET, None)
-        else:
-            os.environ[TARGET] = previous
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     with engine:
         pin(engine.process, args.mask)
         yield engine
@@ -72,7 +75,7 @@ def oracle(args):
 
 def run(args):
     refs = list(oracle(args))
-    header = dict(config=CONFIG, target_us=args.target_us, mask=args.mask, seed=args.seed,
+    header = dict(config=CONFIG, joint=args.joint, target_us=args.target_us, mask=args.mask, seed=args.seed,
                   repeats=args.repeats, rates=args.rates, requests=args.requests, prompts=refs,
                   policy=os.getenv("MINIPREFIX_CPU_POLICY", "blocking"),
                   hashes={key: sha256(getattr(args, key)) for key in ("model", "base", "final")})
@@ -81,8 +84,10 @@ def run(args):
         for cache in ("off", "shared"):
             with ExitStack() as stack:
                 engines = {}
-                for name, exe, target in (("base", args.base, 0), ("final", args.final, args.target_us)):
+                base_target = args.target_us if args.joint else 0
+                for name, exe, target in (("base", args.base, base_target), ("final", args.final, args.target_us)):
                     e = stack.enter_context(worker(exe, args, target, "cpu-w8a8-paged",
+                                            joint=args.joint and name == "final",
                                             prefix_cache_blocks=128 if cache == "shared" else 0, **CONFIG))
                     engines[name] = e
                     measure(e, arrivals(refs, 6, 128, args.seed))
@@ -131,6 +136,18 @@ def fairness(rows):
     return jain(speeds)
 
 
+def latency_stats(rows):
+    result = {}
+    gaps = [b-a for q in rows for a, b in zip(q["token_times_ms"], q["token_times_ms"][1:])]
+    for p in (50, 95, 99):
+        for field in ("ttft_ms", "tpot_ms", "latency_ms"):
+            result[f"{field}_p{p}"] = round(percentile([q[field] for q in rows], p/100), 3)
+        result[f"itl_p{p}_ms"] = round(percentile(gaps, p/100), 3)
+    result["max_ttft_ms"] = round(max(q["ttft_ms"] for q in rows), 3)
+    result["jain_requests"] = round(jain([1000/q["tpot_ms"] for q in rows]), 6)
+    return result
+
+
 def summarize(meta, records):
     cells = {}
     for r in records:
@@ -155,13 +172,7 @@ def summarize(meta, records):
                 for length in (0, *LENGTHS):
                     subset = [q for q in rows if not length or q["length"] == length]
                     item = dict(cache=cache, rate=rate, version=ver, length=length or "all", n=len(subset))
-                    for field in ("ttft_ms", "tpot_ms", "latency_ms"):
-                        for p in (50, 95, 99):
-                            item[f"{field}_p{p}"] = round(percentile([q[field] for q in subset], p/100), 3)
-                    gaps = [b-a for q in subset for a, b in zip(q["token_times_ms"], q["token_times_ms"][1:])]
-                    item["itl_p99_ms"] = round(percentile(gaps, .99), 3)
-                    item["max_ttft_ms"] = round(max(q["ttft_ms"] for q in subset), 3)
-                    item["jain_requests"] = round(jain([1000/q["tpot_ms"] for q in subset]), 6)
+                    item.update(latency_stats(subset))
                     item["jain"] = "" if length else round(fairness(rows), 6)
                     for field in ("interior_tok_s", "backlogged_fraction", "full_tok_s"):
                         item[field] = "" if length else round(median(r["metrics"][field] for r in group), 5)
@@ -170,20 +181,30 @@ def summarize(meta, records):
         raise ValueError("unmatched run")
 
 
-def saturation(records):
+def saturation_window(rows, batch):
+    # Stop before the final batch drains. In short traces the 80th
+    # percentile completion can already have fewer than B requests left.
+    ends = sorted(q["token_times_ms"][-1] for q in rows)
+    n = len(ends)
+    lo, hi = n//5, min(4*n//5, n-batch-1)
+    if hi <= lo or ends[hi] <= ends[lo]:
+        raise ValueError("insufficient sustained window")
+    return window_metrics(rows, ends[lo], ends[hi], batch)
+
+
+def saturation(records, *, speed="interior_tok_s", backlog="backlogged_fraction"):
     # Require persistent backlog in every paired window at both highest rates.
     result = {}
     for cache in ("off", "shared"):
         runs = [r for r in records if r["cache"] == cache]
         rates = sorted({r["rate"] for r in runs})[-2:]
         busy = [r for r in runs if r["rate"] in rates]
-        if len(rates) < 2 or any(r["metrics"]["backlogged_fraction"] < .9 for r in busy):
+        if len(rates) < 2 or any(r["metrics"][backlog] < .9 for r in busy):
             result[cache] = None
             continue
         result[cache] = dict(rates=rates)
         for v in ("base", "final"):
-            result[cache][v] = round(median(r["metrics"]["interior_tok_s"] for r in busy
-                                            if r["version"] == v), 3)
+            result[cache][v] = round(median(r["metrics"][speed] for r in busy if r["version"] == v), 3)
     return result
 
 
@@ -193,7 +214,15 @@ def report(path):
         records = list(map(json.loads, src))
         rows = list(summarize(meta, records))
     meta.pop("prompts")
-    meta["saturation_tok_s"] = saturation(records)
+    if meta.get("joint"):
+        for r in records:
+            r["metrics"].update(latency_stats(r["rows"]))
+            speed, backlog = saturation_window(r["rows"], meta["config"]["batch_size"])
+            r["metrics"].update(saturated_window_tok_s=speed, saturated_window_backlog=backlog)
+        meta["saturation_tok_s"] = saturation(
+            records, speed="saturated_window_tok_s", backlog="saturated_window_backlog")
+    else:
+        meta["saturation_tok_s"] = saturation(records)
     meta["runs"] = [{k: v for k, v in r.items() if k != "rows"} for r in records]
     path.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf8")
     with path.with_suffix(".csv").open("w", newline="") as dst:
@@ -206,6 +235,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("base", "final", "model", "output"):
         p.add_argument(name, type=Path)
+    p.add_argument("--joint", action="store_true", help="compare dynamic against joint with equal targets")
     p.add_argument("--rates", nargs="+", type=int, default=[6, 48, 128])
     p.add_argument("--requests", type=int, default=48)
     p.add_argument("--repeats", type=int, default=2)

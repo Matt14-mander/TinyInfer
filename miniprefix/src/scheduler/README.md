@@ -36,3 +36,27 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
 短后缀余量留给后续候选。硬预算不足时在相应阶段内按步轮转，
 若 Decode 用尽硬预算则 Prefill 仍需等待。没有抢占或延迟上界保证。
 见 [P11.8.2 实测与使用限制](../../../docs/benchmarks/cpu-dynamic-budget/README.md)。
+
+## 联合调度
+
+在正数目标 T 上启用 `EngineConfig::joint_latency` 或 `MINIPREFIX_JOINT_LATENCY=1`。
+默认关闭。Worker 只接受 0 或 1。开启时未指定正数目标会在启动时报告配置错误。
+
+1. 每个请求从 Engine 接收时开始计时。每步使用和超时检查相同的时钟快照，
+   把已准入且尚未产生首 Token 的请求等待时间除以 4T，在 [0, 1] 内截断。
+   包含准入前在 Engine 内的等待，不包含客户端未提交的时间。FIFO 和 KV 容量检查不变。
+2. 设 A 为当前最大的归一化等待时间。对含 Decode 的执行步计算
+   `clamp(耗时 / T - 1, 0, 1)`，以 35% 新样本权重维护指数移动平均 P。
+   这用执行耗时估计生成间隔。客户端可见的 ITL 另由实测统计。
+   混合步采用 `T × (1 + 0.10 × A × max(0, 1 - 4P) - 0.30 × P)`，
+   再扣除预测的 Decode 成本。压力达到 0.25 后不再为等待时间放宽目标。
+3. 硬预算足够时，每条 Prefill 至少留一行。混合步的最低总配额额外增加
+   `floor(3A)` 行，最多用完 Decode 留下的额度。剩余行数按每个请求
+   `1 + floor(2 × 归一化等待时间)` 的权重顺序分配。前缀命中或 chunk 上限节省的行
+   顺延给后面的候选。纯 Prefill 也按权重分享硬预算，无时间限制。
+4. 剩余行数不足时在 Prefill 组内轮转。如果 Decode 已占满全部硬预算，
+   有活跃 Prefill 等待至少 4T 时每四步保留一个 Token 给轮转的 Prefill。
+   此时可跳过部分 Decode，硬预算为 1 时该步只执行 Prefill。
+   此保障针对已准入请求，不绕过容量等待，也不保证首 Token 或生成间隔的绝对上限。
+
+见 [P11.8.3 多轮对照](../../../docs/benchmarks/cpu-joint-latency/README.md)。

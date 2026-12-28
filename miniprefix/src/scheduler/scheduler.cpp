@@ -25,9 +25,17 @@ void ExecutionCostModel::observe(std::size_t decode,std::size_t prefill,double e
     }
 }
 void Scheduler::observe(std::size_t decode,std::size_t prefill,double elapsed_us){
-    if(config_.decode_target_us)costs_.observe(decode,prefill,elapsed_us);
+    if(!config_.decode_target_us)return;
+    costs_.observe(decode,prefill,elapsed_us);
+    // Execution time is a proxy for the gap seen by already active streams.
+    if(config_.joint_latency && decode && elapsed_us>0 && std::isfinite(elapsed_us)){
+        const double overrun=std::clamp(elapsed_us/config_.decode_target_us-1.0,0.0,1.0);
+        pressure_=0.65*pressure_+0.35*overrun;
+    }
 }
 Scheduler::Scheduler(SchedulerConfig config):config_(config){
+    if(config.joint_latency && !config.decode_target_us)
+        throw std::invalid_argument("joint latency requires a positive Decode target");
     if(config.max_batch_size<1||config.token_budget<1||config.prefill_chunk<1)
         throw std::invalid_argument("invalid scheduler configuration");
 }
@@ -35,11 +43,14 @@ std::size_t Scheduler::admission_count(std::size_t active,std::size_t waiting) c
     const auto capacity=std::size_t(config_.max_batch_size);
     return active>=capacity?0:std::min(waiting,capacity-active);
 }
-SchedulePlan Scheduler::plan(const std::vector<SchedulePhase>& phases,std::size_t turn) const{
-    return SchedulePlan(phases,config_,costs_,turn);
+SchedulePlan Scheduler::plan(const std::vector<SchedulePhase>& phases,std::size_t turn,
+                             const std::vector<double>& waits) const{
+    if(!waits.empty() && waits.size()!=phases.size())throw std::invalid_argument("invalid wait vector");
+    return SchedulePlan(phases,config_,costs_,turn,waits,pressure_);
 }
 SchedulePlan::SchedulePlan(const std::vector<SchedulePhase>& phases,const SchedulerConfig& config,
-                           const ExecutionCostModel& costs,std::size_t turn):
+                           const ExecutionCostModel& costs,std::size_t turn,
+                           const std::vector<double>& waits,double pressure):
     remaining_(config.token_budget),chunk_(config.prefill_chunk),dynamic_(config.decode_target_us!=0){
     for(auto phase:{SchedulePhase::Decode,SchedulePhase::Prefill})
         for(std::size_t i=0;i<phases.size();++i)
@@ -47,6 +58,10 @@ SchedulePlan::SchedulePlan(const std::vector<SchedulePhase>& phases,const Schedu
     if(!dynamic_)return;
     const auto decode=std::size_t(std::count(phases.begin(),phases.end(),SchedulePhase::Decode));
     prefills_=phases.size()-decode;
+    if(config.joint_latency && prefills_){
+        balance(config,costs,decode,turn,waits,pressure);
+        return;
+    }
     // Rotate only within a phase when the hard budget cannot serve every row.
     if(remaining_<decode)
         std::rotate(order_.begin(),order_.begin()+turn%decode,order_.begin()+decode);
@@ -59,6 +74,51 @@ SchedulePlan::SchedulePlan(const std::vector<SchedulePhase>& phases,const Schedu
     const auto affordable=std::size_t(std::min(double(hard),slack/costs.prefill_token_us()));
     remaining_=decode+std::min(hard,std::max(prefills_,affordable));
 }
+void SchedulePlan::balance(const SchedulerConfig& config,const ExecutionCostModel& costs,
+                           std::size_t decode,std::size_t turn,const std::vector<double>& waits,
+                           double pressure){
+    const double target=config.decode_target_us;
+    auto age=[&](const ScheduledRequest& row){
+        const double us=waits.empty()?0:waits[row.active_index];
+        return std::isfinite(us)?std::clamp(us/(4*target),0.0,1.0):0.0;
+    };
+    auto first=order_.begin()+decode;
+    double oldest=0;
+    for(auto it=first;it!=order_.end();++it)oldest=std::max(oldest,age(*it));
+    // A saturated hard cap would otherwise starve even a single prompt.
+    // Reserve one slot every fourth turn, rotating both phases independently.
+    if(remaining_<=decode){
+        const bool reserve=oldest>=1 && turn%4==3;
+        const auto served=remaining_-std::size_t(reserve);
+        const auto offset=(turn-turn/4)%decode;
+        std::rotate(order_.begin(),order_.begin()+offset,first);
+        if(!reserve)return;
+        std::rotate(first,first+(turn/4)%prefills_,order_.end());
+        order_.erase(order_.begin()+served,first);
+        return;
+    }
+    const auto hard=remaining_-decode;
+    if(hard<prefills_){
+        std::rotate(first,first+turn%prefills_,order_.end());
+        return;
+    }
+    // Keep publication order. Allocate extra rows proportionally to time
+    // since submission, always leaving one for each later prompt.
+    for(auto it=first;it!=order_.end();++it){
+        const auto weight=1+std::size_t(2*age(*it));
+        weights_.push_back(weight);
+        weight_sum_+=weight;
+    }
+    if(!decode)return;
+    // Suppress the age bonus when recent Decode steps already missed
+    // the target. The service floor below remains independent of feedback.
+    const double bonus=0.10*oldest*std::max(0.0,1-4*pressure);
+    const double effective=target*(1+bonus-0.3*pressure);
+    const double slack=std::max(0.0,effective-costs.decode_us(decode));
+    const auto affordable=std::size_t(std::min(double(hard),slack/costs.prefill_token_us()));
+    const auto floor=std::min(hard,prefills_+std::size_t(oldest*3));
+    remaining_=decode+std::max(floor,affordable);
+}
 const std::vector<ScheduledRequest>& SchedulePlan::order() const{return order_;}
 bool SchedulePlan::has_budget() const{return remaining_!=0;}
 std::size_t SchedulePlan::take_input(SchedulePhase phase,std::size_t unprefilled_tokens){
@@ -68,7 +128,14 @@ std::size_t SchedulePlan::take_input(SchedulePhase phase,std::size_t unprefilled
     auto limit=remaining_;
     if(dynamic_ && phase==SchedulePhase::Prefill && prefills_){
         // Restore first. A short hit leaves its unused share for later rows.
-        limit=remaining_/prefills_+std::size_t(remaining_%prefills_!=0);
+        if(weights_.empty()){
+            limit=remaining_/prefills_+std::size_t(remaining_%prefills_!=0);
+        }else{
+            const auto weight=weights_[weights_.size()-prefills_];
+            const auto extra=(remaining_-prefills_)*weight;
+            limit=1+extra/weight_sum_+std::size_t(extra%weight_sum_!=0);
+            weight_sum_-=weight;
+        }
         --prefills_;
     }
     const auto count=phase==SchedulePhase::Decode?std::size_t(1):

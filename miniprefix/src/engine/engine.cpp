@@ -9,7 +9,7 @@ namespace {
 SchedulerConfig scheduler_config(const EngineConfig& config){
     if(config.max_batch_size<1||config.token_budget<1||config.prefill_chunk<1)
         throw std::invalid_argument("invalid engine configuration");
-    return {config.max_batch_size,config.token_budget,config.prefill_chunk,config.decode_target_us};
+    return {config.max_batch_size,config.token_budget,config.prefill_chunk,config.decode_target_us,config.joint_latency};
 }
 }
 Engine::Engine(std::unique_ptr<ModelRunner> runner,EngineConfig config,Now now):runner_(std::move(runner)),config_(config),
@@ -29,7 +29,8 @@ void Engine::submit(Request request){
     const auto slots=std::size_t(request.generation.max_new_tokens)+1;
     if(waiting_.size()>=config_.max_waiting_requests)throw QueueFullError("waiting queue full");
     if(slots>config_.max_event_slots-event_slots_)throw QueueFullError("event capacity exhausted; poll events or reduce output budget");
-    State state;if(request.timeout_ms)state.deadline=now+std::chrono::milliseconds(request.timeout_ms);
+    State state;state.submitted=now;
+    if(request.timeout_ms)state.deadline=now+std::chrono::milliseconds(request.timeout_ms);
     state.request=std::move(request);
     const auto inserted=seen_.insert(state.request.id);
     try{waiting_.push_back(std::move(state));}catch(...){seen_.erase(inserted.first);throw;}
@@ -108,8 +109,13 @@ bool Engine::step(){
         }
         if(active_.empty())return progressed;
         std::vector<SchedulePhase> phases;
-        for(const auto& state:active_)phases.push_back(state.output.empty()?SchedulePhase::Prefill:SchedulePhase::Decode);
-        auto plan=scheduler_.plan(phases,scheduling_turn_++);
+        std::vector<double> waits;
+        for(const auto& state:active_){
+            phases.push_back(state.output.empty()?SchedulePhase::Prefill:SchedulePhase::Decode);
+            if(config_.joint_latency)
+                waits.push_back(std::chrono::duration<double,std::micro>(now-state.submitted).count());
+        }
+        auto plan=scheduler_.plan(phases,scheduling_turn_++,waits);
         const auto start=config_.decode_target_us?Clock::now():Clock::time_point{};
         if(execution_timing_)admission_plan_ns_+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count();
         using Results=std::vector<GenerationResult>;

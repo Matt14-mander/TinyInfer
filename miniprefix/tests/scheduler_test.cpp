@@ -70,6 +70,76 @@ void adaptive_budget(){
         assert(d.order().front().active_index==turn);
     }
 }
+void joint_latency(){
+    using P=SchedulePhase;
+    const std::vector<P> mixed{P::Prefill,P::Decode,P::Prefill};
+    Scheduler s({3,128,100,40000,true});
+    auto grants=[&](double wait){
+        auto plan=s.plan(mixed,0,{wait,0,0});
+        assert(plan.order()[0].active_index==1 && plan.order()[1].active_index==0);
+        assert(plan.take_input(P::Decode,0)==1);
+        auto copy=plan;
+        const auto a=plan.take_input(P::Prefill,100);
+        const auto b=plan.take_input(P::Prefill,100);
+        assert(copy.take_input(P::Prefill,1)==1);
+        assert(copy.take_input(P::Prefill,100)==a+b-1);
+        return std::make_pair(a,b);
+    };
+    auto fresh=grants(0),aged=grants(160000);
+    assert(fresh.first+fresh.second==25 && aged.first>2*aged.second);
+    assert(aged.first+aged.second>25 && grants(1e9)==aged);
+    // A short mixed sample only changes pressure, not the cost estimates.
+    s.observe(1,2,80000);
+    auto slow=grants(0);
+    assert(slow.first+slow.second<25);
+    for(int i=0;i<12;++i)s.observe(1,2,10000);
+    auto recovered=grants(0);
+    assert(recovered.first+recovered.second>slow.first+slow.second);
+    bool invalid=false;
+    try{s.plan(mixed,0,{1});}catch(const std::invalid_argument&){invalid=true;}
+    assert(invalid);
+    invalid=false;
+    try{Scheduler bad({2,2,2,0,true});}catch(const std::invalid_argument&){invalid=true;}
+    assert(invalid);
+    // At a hard cap of one, both prompts and both streams must progress.
+    Scheduler tiny({4,1,1,100,true});
+    int calls[4]={};
+    for(int i=0;i<16;++i){
+        auto plan=tiny.plan({P::Decode,P::Prefill,P::Decode,P::Prefill},i,{0,400,0,400});
+        auto row=plan.order().front();
+        ++calls[row.active_index];
+        assert(plan.take_input(row.phase,10)==1 && !plan.has_budget());
+    }
+    assert(calls[0]==6 && calls[2]==6 && calls[1]==2 && calls[3]==2);
+}
+void joint_budget_bounds(){
+    using P=SchedulePhase;
+    for(int d=0;d<=4;++d)for(int n=1;n<=4;++n){
+        std::vector<P> phases(d,P::Decode);
+        phases.insert(phases.end(),n,P::Prefill);
+        std::vector<double> waits(d+n);
+        for(int j=0;j<n;++j)waits[d+j]=j*50000;
+        for(int cap=1;cap<=12;++cap)for(int turn=0;turn<8;++turn){
+            Scheduler s({8,cap,3,30000,true});
+            auto plan=s.plan(phases,turn,waits);
+            auto probe=plan;
+            std::vector<int> seen(d+n);
+            std::size_t used=0;
+            for(auto row:plan.order()){
+                if(!plan.has_budget())break;
+                assert(++seen.at(row.active_index)==1);
+                auto suffix=row.active_index%2?1u:10u;
+                auto count=plan.take_input(row.phase,suffix);
+                assert(count==probe.take_input(row.phase,suffix));
+                assert(count && count<=suffix && count<=3);
+                if(row.phase==P::Decode)assert(count==1);
+                used+=count;
+            }
+            assert(used && used<=std::size_t(cap));
+            if(cap>=d+n)for(int visits:seen)assert(visits==1);
+        }
+    }
+}
 void legacy_policy_equivalence(){
     // Independent reference: original Engine's two passes and budget arithmetic.
     // Enumerate phase mixtures, including budgets smaller than decoder count.
@@ -98,4 +168,4 @@ void legacy_policy_equivalence(){
     }
 }
 }
-int main(){adaptive_budget();policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}
+int main(){joint_budget_bounds();joint_latency();adaptive_budget();policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}

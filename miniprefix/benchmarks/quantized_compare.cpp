@@ -53,7 +53,7 @@ public:
     }
 };
 
-void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler> pool,const char* path){
+void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler> pool,const char* path,bool joint){
     using Tokens=std::vector<TokenId>;
     std::ifstream file(path);
     std::vector<Tokens> prompts;
@@ -67,8 +67,10 @@ void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler
         prompts.push_back(std::move(ids));
     }
     if(prompts.size()!=6)throw std::runtime_error("missing prompts");
+    if(joint)std::cout<<"joint,";
     std::cout<<"target_us,shared,step,id,position,token,vocab,identical\n";
-    for(int shared:{0,17})for(unsigned target:{0u,65000u}){
+    for(int shared:{0,17})for(bool enabled:{false,true}){
+        const unsigned target=(joint || enabled)?65000u:0u;
         auto runner=std::make_unique<CaptureRunner>(make_paged_quantized_cpu_runner(model,pool,{16,256,shared ? 128 : 0}));
         auto* capture=runner.get();
         auto oracle=make_quantized_cpu_runner(model,pool);
@@ -83,6 +85,7 @@ void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler
         }
         EngineConfig config{8,256,96,160};
         config.decode_target_us=target;
+        config.joint_latency=joint && enabled;
         Engine engine(std::move(runner),config);
         std::map<RequestId,int> emitted;
         std::map<RequestId,TokenId> previous;
@@ -107,6 +110,7 @@ void compare_budget(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler
                    *event.token_id!=std::max_element(gold.begin(),gold.end())-gold.begin())
                     throw std::runtime_error("budget logits mismatch");
                 previous[id]=*event.token_id;
+                if(joint)std::cout<<int(enabled)<<',';
                 std::cout<<target<<','<<shared<<','<<step<<','<<id<<','<<pos<<','<<previous[id]<<','<<row.size()<<",1\n";
             }
             if(engine.idle())break;
@@ -389,7 +393,8 @@ void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool budget = argc==4 && std::string(argv[3])=="budget";
+    const bool joint = argc==4 && std::string(argv[3])=="joint";
+    const bool budget = joint || (argc==4 && std::string(argv[3])=="budget");
     const bool staged = argc==4 && std::string(argv[3])=="staged";
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
@@ -398,7 +403,7 @@ int main(int argc, char** argv) try {
     const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
     if (argc != 3 && !paged && !prefix && !batch && !prefill && !staged && !budget)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|staged|budget|prefill [logits.bin]]");
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|staged|budget|joint|prefill [logits.bin]]");
     const int length = budget ? 160 : 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
@@ -406,7 +411,7 @@ int main(int argc, char** argv) try {
         ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
         : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
-    if (budget) { compare_budget(model,scheduler,argv[2]); return 0; }
+    if (budget) { compare_budget(model,scheduler,argv[2],joint); return 0; }
     if (staged) { compare_staged(model,scheduler,argv[2]); return 0; }
     if (prefill) {
         // Optional row-major FP32 stream for byte comparisons across revisions.

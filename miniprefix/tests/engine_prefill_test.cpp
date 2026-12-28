@@ -392,6 +392,58 @@ void dynamic_suffix_budget(){
     assert(engine.idle() && !engine.failed() && trace->positions.empty());
     assert(engine.poll_events().size()==6);
 }
-int main(){dynamic_suffix_budget();explicit_phases();shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
+void joint_timeout_and_rollback(){
+    auto runner=std::make_unique<BoundedRunner>(3,true);
+    auto* raw=runner.get();
+    raw->create("seed");raw->append("seed",{1,2});raw->cache_prefix("seed");raw->release("seed");
+    EngineConfig config{2,1,1,32};
+    config.decode_target_us=1000;
+    config.joint_latency=true;
+    Engine::Clock::time_point now{};
+    Engine e(std::move(runner),config,[&]{return now;});
+    auto expiring=request("expire",3,2);
+    expiring.timeout_ms=4;
+    e.submit(request("a",3,2));e.submit(expiring);
+    assert(e.step() && !raw->kv.contains("expire"));
+    now+=std::chrono::milliseconds(4);
+    assert(e.step() && e.idle());
+    int timeouts=0;
+    for(const auto& ev:e.poll_events())timeouts+=ev.finish_reason==FinishReason::Timeout;
+    assert(timeouts==1);
+    e.submit(request("b",3,2));e.submit(request("c",3,2));
+    raw->inject_capacity=true;
+    for(int i=0;i<10 && !e.idle();++i)e.step();
+    int errors=0,completed=0;
+    for(const auto& ev:e.poll_events()){
+        errors+=ev.finish_reason==FinishReason::Error;
+        completed+=ev.finish_reason==FinishReason::Length;
+    }
+    raw->clear_prefix_cache();
+    assert(e.idle() && !e.failed() && errors==1 && completed==1);
+    assert(!raw->kv.capacity_ledger().committed_blocks && !raw->stats().kv_live_blocks);
+}
+void waiting_age_and_service(){
+    auto runner=std::make_unique<RecordingRunner>();
+    auto* trace=runner.get();
+    EngineConfig config{2,1,1,128};
+    config.decode_target_us=1000;
+    config.joint_latency=true;
+    Engine::Clock::time_point now{};
+    Engine e(std::move(runner),config,[&]{return now;});
+    e.submit(request("stream",1,12));
+    e.submit(request("blocker",1,1));
+    e.submit(request("old",6,1));
+    trace->hits["old"]=5;
+    for(int i=0;i<3;++i)assert(e.step());
+    now+=std::chrono::milliseconds(5);
+    e.cancel("blocker");
+    assert(e.step()); // The newly admitted prompt already aged in the queue.
+    assert(trace->calls.back().id=="old" && trace->calls.back().position==5);
+    assert(e.last_step_stats().prefix_reused_tokens==5 && e.last_step_stats().decode_tokens==0);
+    for(int i=0;i<20 && !e.idle();++i)assert(e.step());
+    assert(e.idle() && trace->positions.empty() && !e.failed());
+    assert(e.poll_events().size()==14);
+}
+int main(){joint_timeout_and_rollback();waiting_age_and_service();dynamic_suffix_budget();explicit_phases();shared_admission_lifecycle();capacity_admission();stats_mapping();runner_context_validation();interleaved_suffix();small_budget_and_cancel();invalid_hit_and_logits();cleanup_failure_still_finishes_requests();
     lazy_prefix_and_boundary_refill();stable_decode_priority_and_cancel();
     std::cout<<"incremental suffix prefill positions, budgets, interleaving, events and cleanup passed\n";}
