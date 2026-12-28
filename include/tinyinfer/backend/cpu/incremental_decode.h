@@ -108,6 +108,9 @@ struct DecodeProfile {
     std::uint64_t embedding_ns = 0, norm_ns = 0, qkv_ns = 0, rope_ns = 0;
     std::uint64_t attention_ns = 0, softmax_ns = 0, output_ns = 0, residual_ns = 0;
     std::uint64_t up_gate_ns = 0, activation_ns = 0, down_ns = 0;
+    // Exclusive KV destination setup and batch scatter. Direct projection writes
+    // into a serial KV destination remain part of QKV.
+    std::uint64_t kv_write_ns = 0;
     std::uint64_t logits_alloc_ns = 0, head_ns = 0, validate_ns = 0;
     std::size_t chunks = 0, layer_batches = 0;
     std::size_t attention_threads = 1; // Largest team requested for any layer.

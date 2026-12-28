@@ -392,7 +392,8 @@ void ragged_prefill(const MpfxDecoder& model) {
     auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
     auto alloc = std::make_shared<FailOnce>();
     auto trace = std::make_shared<DecodeBatchProfile>();
-    auto runner = make_paged_quantized_cpu_runner(model,scheduler,{4,24,8},alloc,trace);
+    auto single = std::make_shared<DecodeProfile>();
+    auto runner = make_paged_quantized_cpu_runner(model,scheduler,{4,24,8},alloc,trace,single);
     auto& r = *runner;
     const std::vector<TokenId> seed{1,2,3};
     r.create("seed");
@@ -402,6 +403,8 @@ void ragged_prefill(const MpfxDecoder& model) {
     for (auto id : {"a","b","c"}) r.create(id);
     for (auto id : {"a","b"}) check(r.reuse_prefix(id,{1,2,3,4,5})==3);
     const auto before = r.stats();
+    check(single->chunks==1 && trace->layers.empty());
+    single->chunks = 99;
     check(!r.append_batch({{"a",{4}},{"b",{}}}));
     check(!r.append_batch({{"a",{4}},{"a",{5}}}));
     check(!r.append_batch({{"a",{4}},{"b",{128}}}));
@@ -416,6 +419,8 @@ void ragged_prefill(const MpfxDecoder& model) {
     auto result = r.append_batch(first);
     check(result && result->size()==3 && trace->offsets==std::vector<std::size_t>({0,6,7,9}));
     check(r.stats().forward_tokens==before.forward_tokens+9 && r.cost_stats().cow_pages==2);
+    check(single->chunks==99 && trace->outer.chunks==1);
+    for (const auto& layer : trace->layers) check(layer.softmax_ns<=layer.attention_ns);
     auto a=model.plan.create_context(), b=model.plan.create_context(), c=model.plan.create_context();
     equal(result->at(0),b.prefill({1,2,3,9,10,11,12,13,14}));
     equal(result->at(1),c.prefill({7}));
@@ -436,7 +441,10 @@ void ragged_prefill(const MpfxDecoder& model) {
           stats.decode_tokens==1 && stats.fallbacks==6);
     r.create("verify");
     check(r.reuse_prefix("verify",{1,2,3,6})==3);
+    rejects<std::invalid_argument>([&]{ r.append("verify",{-1}); });
+    check(single->chunks==99);
     equal(r.append("verify",{6}),model.plan.create_context().prefill({1,2,3,6}));
+    check(single->chunks==1 && trace->layers.size()==model.plan.kv_layout().layers);
     r.clear();
     check(!r.stats().kv_live_blocks && !r.stats().live_sequences);
 

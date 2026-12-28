@@ -758,9 +758,11 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         w.normalize(normalized, input, layer.attention_norm);
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Q, K and V.
+        if (!batch && mode==AppendMode::Prefill) timer.finish(&DecodeProfile::qkv_ns);
         auto [key_rows, value_rows] = batch
             ? DecoderKvRows{batch->scratch.keys_.narrow(0, 0, rows), batch->scratch.values_.narrow(0, 0, rows)}
             : sequence.kv_->writable(i, pos, rows);
+        if (!batch && mode==AppendMode::Prefill) timer.finish(&DecodeProfile::kv_write_ns);
         if (joint) {
             StageTimer dispatch(profile);
             a8->project_joint({{layer.query, projection, team(Projection::Query)},
@@ -881,6 +883,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                     std::copy_n(value_rows.data_f32()+r*w.kv_width,count*w.kv_width,dst.values.data_f32());
                     auto query = projection.narrow(0,r,count);
                     auto mixed = normalized.narrow(0,r,count);
+                    timer.finish(&DecodeProfile::kv_write_ns);
                     attend_chunk(ctx,position,count,query,dst.keys,mixed,r);
                     r += count;
                 }

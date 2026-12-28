@@ -11,6 +11,7 @@ limitations needed to reproduce a result.
 - [P11.6.6 CPU Decode tail latency and open-loop W8A8 serving](cpu-decode-stability/README.md)
 - [P11.6.7 CPU load-aware waiting, attention and scheduling diagnostics](cpu-load-aware/README.md)
 - [P11.7.1 W8A8 ragged Prefill and mixed batches](cpu-ragged-prefill/README.md)
+- [P11.7.2 W8A8 Prefill latency, throughput, memory and stage costs](cpu-prefill-profile/README.md)
 
 - [P11.6.4 W8A8 cross-request and GQA head parallel attention](cpu-batch-attention/README.md)
 

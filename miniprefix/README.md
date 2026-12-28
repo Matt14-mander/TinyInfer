@@ -17,6 +17,8 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmarks/decode-batch/README.md)。
 两种后端也支持[变长 Prefill 与混合批次](../docs/benchmarks/cpu-ragged-prefill/README.md)。
 只计算各请求本次追加的 Token，可用 `NativeEngine.prefill_batch_stats()` 查看纯 Prefill、混合批次和回退计数。
+批量投影可以缩短整批处理时间，但排在前面的请求可能更晚拿到首个 Token。
+详见 [SmolLM2 Prefill 对照与瓶颈分析](../docs/benchmarks/cpu-prefill-profile/README.md)。
 Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用[按层批量 GEMM](../docs/benchmarks/cpu-batched-decode/README.md)，
 RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 批量投影按工作量调整线程数，保留手动设置。参见[逐层耗时、微内核与批量调度基准](../docs/benchmarks/cpu-decode-profile/README.md)。
