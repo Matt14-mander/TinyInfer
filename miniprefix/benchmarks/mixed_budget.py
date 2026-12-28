@@ -20,6 +20,8 @@ CONFIG = dict(context=160, batch_size=8, token_budget=256, chunk_size=96,
 LENGTHS = (24, 64, 128)
 PREFIX = 17
 OUTPUT = 12
+AUTO = "MINIPREFIX_AUTO_LATENCY"
+POLICIES = ("fixed", "dynamic", "joint", "auto")
 JOINT = "MINIPREFIX_JOINT_LATENCY"
 TARGET = "MINIPREFIX_DECODE_TARGET_US"
 
@@ -42,8 +44,9 @@ def prompts(count):
 
 
 @contextmanager
-def worker(exe, args, target, backend, joint=False, **config):
-    previous = {k: os.environ.get(k) for k in (TARGET, JOINT)}
+def worker(exe, args, target, backend, joint=False, auto=False, **config):
+    previous = {k: os.environ.get(k) for k in (TARGET, JOINT, AUTO)}
+    os.environ[AUTO] = str(int(auto))
     os.environ[JOINT] = str(int(joint))
     os.environ[TARGET] = str(target)
     try:
@@ -73,9 +76,17 @@ def oracle(args):
                        expected_tokens=[v["token_id"] for v in events])
 
 
+def policy_order(versions, rep):
+    if len(versions) == 2:
+        return versions[::-1] if rep % 2 else versions
+    # Balanced Latin square: each policy occupies each position once.
+    return [versions[(i+rep) % 4] for i in (0, 1, 3, 2)]
+
+
 def run(args):
     refs = list(oracle(args))
-    header = dict(config=CONFIG, joint=args.joint, target_us=args.target_us, mask=args.mask, seed=args.seed,
+    versions = POLICIES if args.policies else ("base", "final")
+    header = dict(config=CONFIG, versions=versions, joint=args.joint, target_us=args.target_us, mask=args.mask, seed=args.seed,
                   repeats=args.repeats, rates=args.rates, requests=args.requests, prompts=refs,
                   policy=os.getenv("MINIPREFIX_CPU_POLICY", "blocking"),
                   hashes={key: sha256(getattr(args, key)) for key in ("model", "base", "final")})
@@ -85,9 +96,12 @@ def run(args):
             with ExitStack() as stack:
                 engines = {}
                 base_target = args.target_us if args.joint else 0
-                for name, exe, target in (("base", args.base, base_target), ("final", args.final, args.target_us)):
+                for name in versions:
+                    exe = args.base if name == "base" else args.final
+                    target = base_target if name in ("base", "fixed") else args.target_us
                     e = stack.enter_context(worker(exe, args, target, "cpu-w8a8-paged",
-                                            joint=args.joint and name == "final",
+                                            joint=(args.joint and name == "final") or name == "joint",
+                                            auto=name == "auto",
                                             prefix_cache_blocks=128 if cache == "shared" else 0, **CONFIG))
                     engines[name] = e
                     measure(e, arrivals(refs, 6, 128, args.seed))
@@ -103,14 +117,19 @@ def run(args):
                         key = f"{rep}-{rate}-"
                         for req in workload:
                             req["request_id"] = key+req["request_id"]
-                        for name in (("final", "base") if rep % 2 else ("base", "final")):
+                        for name in policy_order(versions, rep):
                             e = engines[name]
                             if cache == "shared":
                                 e.submit(key+"seed", refs[0]["prompt_tokens"][:PREFIX], 1, None)
                                 while e.pending:
                                     e.step()
                             before = counters(e, True)
+                            start = e.scheduling_stats() if args.policies else {}
                             sample = measure(e, workload)
+                            schedule = {}
+                            if start:
+                                schedule = {k: v-start[k] for k, v in e.scheduling_stats().items()
+                                            if not k.startswith("last_")}
                             diff = {k: v-before[k] for k, v in counters(e, True).items()}
                             verify("off" if cache == "off" else "cold", workload, diff)
                             if diff["prefix_reused_tokens"] != (PREFIX*len(refs) if cache == "shared" else 0):
@@ -122,6 +141,10 @@ def run(args):
                                 q["length"] = len(request["prompt_tokens"])
                             record = dict(cache=cache, rate=rate, repeat=rep, version=name, counters=diff,
                                           metrics=metrics(sample, CONFIG["batch_size"]), rows=sample["requests"])
+                            if schedule:
+                                if schedule["used"] != diff["forward_tokens"] or schedule["budget"] < schedule["used"]:
+                                    raise RuntimeError("invalid scheduler accounting")
+                                record["schedule"] = schedule
                             print(json.dumps(record, separators=(",", ":")), file=out, flush=True)
                             print(cache, rep, rate, name, round(record["metrics"]["interior_tok_s"], 1), flush=True)
 
@@ -158,14 +181,15 @@ def summarize(meta, records):
     for cache in ("off", "shared"):
         for rate in meta["rates"]:
             groups = {}
-            for ver in ("base", "final"):
+            versions = meta.get("versions", ("base", "final"))
+            for ver in versions:
                 if any((cache, rate, rep, ver) not in cells for rep in range(meta["repeats"])):
                     raise ValueError("missing paired run")
                 groups[ver] = [cells.pop((cache, rate, rep, ver)) for rep in range(meta["repeats"])]
-            for a, b in zip(groups["base"], groups["final"]):
-                def signature(run):
-                    return [(q["request_id"], q["length"], q["arrival_ms"], q["tokens"]) for q in run["rows"]]
-                if signature(a) != signature(b):
+            def signature(run):
+                return [(q["request_id"], q["length"], q["arrival_ms"], q["tokens"]) for q in run["rows"]]
+            for paired in zip(*groups.values()):
+                if any(signature(r) != signature(paired[0]) for r in paired[1:]):
                     raise ValueError("different arrivals or outputs")
             for ver, group in groups.items():
                 rows = [q for r in group for q in r["rows"]]
@@ -203,9 +227,37 @@ def saturation(records, *, speed="interior_tok_s", backlog="backlogged_fraction"
             result[cache] = None
             continue
         result[cache] = dict(rates=rates)
-        for v in ("base", "final"):
+        for v in sorted({r["version"] for r in busy}):
             result[cache][v] = round(median(r["metrics"][speed] for r in busy if r["version"] == v), 3)
     return result
+
+
+def policy_summary(records):
+    """Pool request latencies, but give each saturated window equal weight."""
+    for cache in ("off", "shared"):
+        rates = sorted({r["rate"] for r in records if r["cache"] == cache})[-2:]
+        for version in POLICIES:
+            group = [r for r in records if r["cache"] == cache and r["version"] == version
+                     and r["rate"] in rates]
+            rows = [q for r in group for q in r["rows"]]
+            totals = {k: sum(r["schedule"][k] for r in group) for k in group[0]["schedule"]}
+            steps = sum(totals[k] for k in ("fixed", "dynamic", "joint"))
+            if not steps or totals["used"] > totals["budget"]:
+                raise ValueError("invalid scheduler totals")
+            result = dict(cache=cache, version=version, windows=len(group), n=len(rows),
+                          **latency_stats(rows), **totals)
+            result["plan_us_per_step"] = round(totals["plan_ns"] / steps / 1000, 3)
+            execution = sum(totals[k] for k in ("prefill_ns", "decode_ns", "mixed_ns"))
+            result["execution_ms_per_step"] = round(execution / steps / 1e6, 3)
+            result["full_tok_s"] = round(median(r["metrics"]["full_tok_s"] for r in group), 3)
+            yield result
+
+
+def write_csv(path, rows):
+    with path.open("w", newline="") as dst:
+        writer = csv.DictWriter(dst, fieldnames=rows[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def report(path):
@@ -214,7 +266,7 @@ def report(path):
         records = list(map(json.loads, src))
         rows = list(summarize(meta, records))
     meta.pop("prompts")
-    if meta.get("joint"):
+    if meta.get("joint") or "auto" in meta.get("versions", []):
         for r in records:
             r["metrics"].update(latency_stats(r["rows"]))
             speed, backlog = saturation_window(r["rows"], meta["config"]["batch_size"])
@@ -225,17 +277,22 @@ def report(path):
         meta["saturation_tok_s"] = saturation(records)
     meta["runs"] = [{k: v for k, v in r.items() if k != "rows"} for r in records]
     path.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf8")
-    with path.with_suffix(".csv").open("w", newline="") as dst:
-        writer = csv.DictWriter(dst, fieldnames=rows[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    write_csv(path.with_suffix(".csv"), rows)
+    if "auto" in meta.get("versions", []):
+        pooled = list(policy_summary(records))
+        for r in pooled:
+            cell = meta["saturation_tok_s"][r["cache"]]
+            r["saturation_tok_s"] = cell[r["version"]] if cell else ""
+        write_csv(path.with_suffix(".high.csv"), pooled)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("base", "final", "model", "output"):
         p.add_argument(name, type=Path)
-    p.add_argument("--joint", action="store_true", help="compare dynamic against joint with equal targets")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--policies", action="store_true", help="compare four modes of final Worker")
+    modes.add_argument("--joint", action="store_true", help="compare dynamic against joint with equal targets")
     p.add_argument("--rates", nargs="+", type=int, default=[6, 48, 128])
     p.add_argument("--requests", type=int, default=48)
     p.add_argument("--repeats", type=int, default=2)

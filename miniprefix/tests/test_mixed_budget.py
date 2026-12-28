@@ -4,7 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from miniprefix.benchmarks.mixed_budget import (
-    JOINT, LENGTHS, PREFIX, TARGET, fairness, prompts, saturation, saturation_window, summarize, worker,
+    AUTO, JOINT, LENGTHS, POLICIES, PREFIX, TARGET, fairness, policy_order, policy_summary, prompts,
+    saturation, saturation_window, summarize, worker,
 )
 
 
@@ -17,13 +18,20 @@ class MixedBudgetTests(unittest.TestCase):
         for n in LENGTHS:
             self.assertEqual(sum(len(p) == n for p in rows), 16)
 
+    def test_policy_order(self):
+        rounds = [policy_order(POLICIES, rep) for rep in range(4)]
+        for column in zip(*rounds):
+            self.assertEqual(set(column), set(POLICIES))
+        self.assertEqual(len({pair for r in rounds for pair in zip(r, r[1:])}), 12)
+
     def test_worker_policy_isolation(self):
         def fail(*args, **kwargs):
             self.assertEqual(os.environ[JOINT], "1")
+            self.assertEqual(os.environ[AUTO], "0")
             self.assertEqual(os.environ[TARGET], "65000")
             raise RuntimeError("startup failed")
 
-        with patch.dict(os.environ, {TARGET: "42"}):
+        with patch.dict(os.environ, {TARGET: "42", AUTO: "1"}):
             os.environ.pop(JOINT, None)
             with patch("miniprefix.benchmarks.mixed_budget.NativeEngine", side_effect=fail):
                 with self.assertRaisesRegex(RuntimeError, "startup failed"):
@@ -31,6 +39,7 @@ class MixedBudgetTests(unittest.TestCase):
                         self.fail("unexpected startup")
             self.assertEqual(os.environ[TARGET], "42")
             self.assertNotIn(JOINT, os.environ)
+            self.assertEqual(os.environ[AUTO], "1")
 
     def test_short_window_excludes_drain(self):
         rows = [dict(arrival_ms=0, token_times_ms=[100*i]) for i in range(1, 31)]
@@ -53,6 +62,17 @@ class MixedBudgetTests(unittest.TestCase):
                 for cache in ("off", "shared") for v in ("base", "final")]
         result = list(summarize(meta, runs))
         self.assertEqual(len(result), 16)
+        modes = [dict(run, version=v, schedule=dict(fixed=0, joint=0, dynamic=2,
+                     used=3, budget=4, plan_ns=2000, prefill_ns=1000000,
+                     mixed_ns=2000000, decode_ns=1000000))
+                 for run in runs if run["version"] == "base" for v in POLICIES]
+        self.assertEqual(len(list(summarize(dict(meta, versions=POLICIES), modes))), 32)
+        summary = list(policy_summary(modes))
+        self.assertEqual(len(summary), 8)
+        self.assertEqual(summary[0]["plan_us_per_step"], 1)
+        self.assertEqual(summary[0]["execution_ms_per_step"], 2)
+        modes[-1]["rows"] = rows[:-1] + [dict(rows[-1], arrival_ms=77)]
+        self.assertRaises(ValueError, list, summarize(dict(meta, versions=POLICIES), modes))
         self.assertLess(result[0]["jain_requests"], .8)
         self.assertRaises(ValueError, list, summarize(meta, runs[:-1]))
         paired = runs + [dict(run, rate=24) for run in runs]

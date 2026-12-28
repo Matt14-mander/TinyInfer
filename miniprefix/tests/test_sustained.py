@@ -51,6 +51,15 @@ class SustainedMeasurements(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             engine.execution_stats()
 
+    def test_schedule_counters(self):
+        engine = NativeEngine.__new__(NativeEngine)
+        engine._command = lambda fields: list(range(18)) if fields == ["SCHEDULING_STATS"] else []
+        data = engine.scheduling_stats()
+        self.assertEqual((data["joint"], data["mixed_ns"], data["last_execution_ns"]), (2, 9, 17))
+        engine._command = lambda fields: [1, 2, 3]
+        with self.assertRaises(RuntimeError):
+            engine.scheduling_stats()
+
     def test_sampled_id_byte_count(self):
         engine = NativeEngine.__new__(NativeEngine)
         def respond(fields):

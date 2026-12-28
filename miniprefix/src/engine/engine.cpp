@@ -9,7 +9,7 @@ namespace {
 SchedulerConfig scheduler_config(const EngineConfig& config){
     if(config.max_batch_size<1||config.token_budget<1||config.prefill_chunk<1)
         throw std::invalid_argument("invalid engine configuration");
-    return {config.max_batch_size,config.token_budget,config.prefill_chunk,config.decode_target_us,config.joint_latency};
+    return {config.max_batch_size,config.token_budget,config.prefill_chunk,config.decode_target_us,config.joint_latency,config.auto_latency};
 }
 }
 Engine::Engine(std::unique_ptr<ModelRunner> runner,EngineConfig config,Now now):runner_(std::move(runner)),config_(config),
@@ -83,7 +83,7 @@ bool Engine::step(){
     bool progressed=false;
     try{
         using Clock=std::chrono::steady_clock;
-        const auto begin=execution_timing_?Clock::now():Clock::time_point{};
+        const auto begin=Clock::now();
         // One clock snapshot for the entire step: a running batch is never interrupted.
         const auto now=now_();prune_history(now);
         for(auto& state:active_)
@@ -112,12 +112,14 @@ bool Engine::step(){
         std::vector<double> waits;
         for(const auto& state:active_){
             phases.push_back(state.output.empty()?SchedulePhase::Prefill:SchedulePhase::Decode);
-            if(config_.joint_latency)
+            if(config_.joint_latency || config_.auto_latency)
                 waits.push_back(std::chrono::duration<double,std::micro>(now-state.submitted).count());
         }
-        auto plan=scheduler_.plan(phases,scheduling_turn_++,waits);
-        const auto start=config_.decode_target_us?Clock::now():Clock::time_point{};
-        if(execution_timing_)admission_plan_ns_+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count();
+        auto plan=scheduler_.plan(phases,scheduling_turn_++,waits,waiting_.size());
+        const auto granted=plan.remaining();
+        const auto start=Clock::now();
+        const auto planning=std::chrono::duration_cast<std::chrono::nanoseconds>(start-begin).count();
+        if(execution_timing_)admission_plan_ns_+=planning;
         using Results=std::vector<GenerationResult>;
         std::optional<Results> results;
         std::size_t group_begin=0,group_end=0;
@@ -221,9 +223,28 @@ bool Engine::step(){
                 terminal(s,FinishReason::Error,std::nullopt,error.what());
             }
         }
-        if(config_.decode_target_us)
-            scheduler_.observe(step_stats_.decode_tokens,step_stats_.prefill_tokens,
-                               std::chrono::duration<double,std::micro>(Clock::now()-start).count());
+        const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+        const auto d=step_stats_.decode_tokens,p=step_stats_.prefill_tokens;
+        scheduler_.observe(d,p,elapsed/1000.0);
+        auto& stats=scheduling_;
+        stats.fixed+=plan.policy()==SchedulePolicy::Fixed;
+        stats.dynamic+=plan.policy()==SchedulePolicy::Dynamic;
+        stats.joint+=plan.policy()==SchedulePolicy::Joint;
+        stats.busy+=plan.reason()==ScheduleReason::Busy;
+        stats.pressure+=plan.reason()==ScheduleReason::Pressure;
+        stats.service+=plan.reason()==ScheduleReason::Service;
+        stats.plan_ns+=planning;
+        if(d && p)stats.mixed_ns+=elapsed;
+        else if(d)stats.decode_ns+=elapsed;
+        else if(p)stats.prefill_ns+=elapsed;
+        stats.budget+=granted;
+        stats.used+=d+p;
+        stats.overruns+=d && config_.decode_target_us && elapsed/1000.0>config_.decode_target_us;
+        stats.last_policy=plan.policy();
+        stats.last_reason=plan.reason();
+        stats.last_budget=granted;
+        stats.last_target_us=std::uint64_t(plan.target_us());
+        stats.last_execution_ns=elapsed;
         remove_finished();
     }catch(const std::exception& error){
         // Cleanup may itself fail (for example, CUDA stream synchronization).

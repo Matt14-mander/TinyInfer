@@ -21,6 +21,9 @@ Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmark
 开启前缀缓存的分页 W8A8 后端会[检查前缀依赖并安全组批](../docs/benchmarks/cpu-prefix-batching/README.md)。
 可用 `MINIPREFIX_DECODE_TARGET_US=65000` 试用[动态分块和 Decode 延迟保护](../docs/benchmarks/cpu-dynamic-budget/README.md)，默认关闭。
 额外设置 `MINIPREFIX_JOINT_LATENCY=1` 可启用[等待时间感知调度和 Prefill 最小服务保障](../docs/benchmarks/cpu-joint-latency/README.md)。
+也可以在正数目标下单独设置 `MINIPREFIX_AUTO_LATENCY=1`，按负载切换策略。两个开关互斥。
+默认仍使用固定预算。[P11.8 验收](../docs/benchmarks/cpu-scheduling-acceptance/README.md)汇总四种配置，
+[调度器说明](src/scheduler/README.md)列出回退规则和 `NativeEngine.scheduling_stats()` 字段。
 前序发布可能改变匹配、需要淘汰或页空间不足时，仍先完成前序请求的本次追加和发布。
 批量投影可以缩短整批处理时间，但排在前面的请求可能更晚拿到首个 Token。
 详见 [SmolLM2 Prefill 对照与瓶颈分析](../docs/benchmarks/cpu-prefill-profile/README.md)。

@@ -112,6 +112,47 @@ void joint_latency(){
     }
     assert(calls[0]==6 && calls[2]==6 && calls[1]==2 && calls[3]==2);
 }
+void load_partitions(){
+    using P=SchedulePhase;
+    using R=ScheduleReason;
+    using M=SchedulePolicy;
+    const std::vector<P> mixed{P::Decode,P::Prefill};
+    Scheduler defaults({});
+    assert(defaults.plan(mixed).policy()==M::Fixed);
+    Scheduler s({8,128,96,40000,false,true});
+    assert(s.plan({P::Prefill}).policy()==M::Fixed);
+    assert(s.plan(mixed).policy()==M::Joint);
+    assert(s.plan(mixed,0,{},1).policy()==M::Dynamic);
+    assert(s.plan({P::Decode,P::Decode}).reason()==R::Busy);
+    assert(s.plan(std::vector<P>(6,P::Prefill)).reason()==R::Busy);
+    s.observe(1,2,60000);
+    for(int step=0;step<4;++step){
+        assert(s.plan(mixed).reason()==R::Pressure);
+        s.observe(1,2,10000);
+    }
+    for(int i=0;i<4;++i)s.observe(1,2,10000);
+    assert(s.plan(mixed).reason()==R::Light);
+    Scheduler tiny({8,1,1,40000,false,true});
+    tiny.observe(1,2,100000);
+    auto reserved=tiny.plan(mixed,3,{0,200000},1);
+    assert(reserved.reason()==R::Service && reserved.order().front().phase==P::Prefill);
+    bool rejected=false;
+    try{Scheduler invalid({8,1,1,40000,true,true});}catch(const std::invalid_argument&){rejected=true;}
+    assert(rejected);
+    // All three prompts exceed the old clipping threshold. A common
+    // queue delay should not change their allocation.
+    Scheduler joint({8,96,96,40000,true});
+    auto shares=[&](double base){
+        auto p=joint.plan({P::Prefill,P::Prefill,P::Prefill},0,
+                          {base+2000000,base+1000000,base});
+        std::vector<std::size_t> result;
+        for(int i=0;i<3;++i)result.push_back(p.take_input(P::Prefill,96));
+        return result;
+    };
+    auto counts=shares(1000000);
+    assert(counts==shares(5000000) && counts[0]>counts[1] && counts[1]>counts[2]);
+    assert(counts[0]+counts[1]+counts[2]==96);
+}
 void joint_budget_bounds(){
     using P=SchedulePhase;
     for(int d=0;d<=4;++d)for(int n=1;n<=4;++n){
@@ -119,8 +160,8 @@ void joint_budget_bounds(){
         phases.insert(phases.end(),n,P::Prefill);
         std::vector<double> waits(d+n);
         for(int j=0;j<n;++j)waits[d+j]=j*50000;
-        for(int cap=1;cap<=12;++cap)for(int turn=0;turn<8;++turn){
-            Scheduler s({8,cap,3,30000,true});
+        for(bool automatic:{false,true})for(int cap=1;cap<=12;++cap)for(int turn=0;turn<8;++turn){
+            Scheduler s({8,cap,3,30000,!automatic,automatic});
             auto plan=s.plan(phases,turn,waits);
             auto probe=plan;
             std::vector<int> seen(d+n);
@@ -168,4 +209,4 @@ void legacy_policy_equivalence(){
     }
 }
 }
-int main(){joint_budget_bounds();joint_latency();adaptive_budget();policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}
+int main(){load_partitions();joint_budget_bounds();joint_latency();adaptive_budget();policy_traces();legacy_policy_equivalence();std::cout<<"scheduler policy traces passed\n";}

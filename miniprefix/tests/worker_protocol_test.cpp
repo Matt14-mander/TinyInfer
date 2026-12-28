@@ -87,6 +87,30 @@ void transcript(){
     std::istringstream query("DECODE_STATS\nEXEC_TIMING 1\nEXEC_STATS\nEXEC_TIMING 0\nEXEC_TIMING 2\n");std::ostringstream reply;
     protocol::serve(engine,query,reply);assert(reply.str()=="OK 0 0 0\nOK\nOK 0 0 0 0 0\nOK\nERROR invalid timing flag\n");
 }
+void scheduling_stats_wire(){
+    EngineConfig cfg{8,8,8,16};
+    cfg.auto_latency=true;
+    cfg.decode_target_us=65000;
+    Engine engine(std::make_unique<Runner>(),cfg);
+    std::istringstream in("SUBMIT 1 2 -1 1 1\nSTEP\nSUBMIT 2 1 -1 1 1\nSTEP\nSCHEDULING_STATS\n");
+    std::ostringstream out;
+    protocol::serve(engine,in,out);
+    auto stats=engine.scheduling_stats();
+    assert(stats.fixed==1 && stats.dynamic==0 && stats.joint==1 && stats.used==3);
+    assert(stats.last_policy==SchedulePolicy::Joint && stats.last_reason==ScheduleReason::Light);
+    assert(stats.mixed_ns==stats.last_execution_ns && stats.last_budget==8);
+    std::istringstream result(out.str());
+    std::string line;
+    for(int i=0;i<5;++i)assert(std::getline(result,line));
+    std::istringstream fields(line);
+    std::string tag;
+    fields>>tag;
+    assert(tag=="OK");
+    std::uint64_t data[18];
+    for(auto& n:data)assert(fields>>n);
+    assert(!(fields>>tag) && data[0]==1 && data[2]==1 && data[11]==3 &&
+           data[13]==2 && data[14]==2 && data[15]==8 && data[17]==stats.mixed_ns);
+}
 void recovery_and_eof(){
     auto runner=std::make_unique<Runner>();auto* trace=runner.get();Engine engine(std::move(runner),{1,1,1,16});
     std::istringstream in("\nSUBMIT 1 2 -1 2 1\nSUBMIT 1 2 -1 2 1 1\nSUBMIT 2 1 -1 1 1\nSTEP\nCANCEL 2\nCANCEL 1\nSTEP\n"
@@ -114,4 +138,4 @@ void diagnostics_reject_failed_engine(){
     }
 }
 }
-int main(){parsing();encoding();transcript();recovery_and_eof();diagnostics_reject_failed_engine();std::cout<<"worker protocol parsing, encoding and state traces passed\n";}
+int main(){scheduling_stats_wire();parsing();encoding();transcript();recovery_and_eof();diagnostics_reject_failed_engine();std::cout<<"worker protocol parsing, encoding and state traces passed\n";}

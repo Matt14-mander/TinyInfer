@@ -52,7 +52,9 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
    再扣除预测的 Decode 成本。压力达到 0.25 后不再为等待时间放宽目标。
 3. 硬预算足够时，每条 Prefill 至少留一行。混合步的最低总配额额外增加
    `floor(3A)` 行，最多用完 Decode 留下的额度。剩余行数按每个请求
-   `1 + floor(2 × 归一化等待时间)` 的权重顺序分配。前缀命中或 chunk 上限节省的行
+   `16 + floor(32 × (等待时间 - 最短等待) / max(4T, 最长等待 - 最短等待))` 的权重顺序分配。
+   最短、最长只看本步活跃 Prefill。加上相同的排队时间不会改变相对权重。
+   绝对年龄达到 4T 后仍能区分新旧请求，最大权重比为 3。前缀命中或 chunk 上限节省的行
    顺延给后面的候选。纯 Prefill 也按权重分享硬预算，无时间限制。
 4. 剩余行数不足时在 Prefill 组内轮转。如果 Decode 已占满全部硬预算，
    有活跃 Prefill 等待至少 4T 时每四步保留一个 Token 给轮转的 Prefill。
@@ -60,3 +62,40 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
    此保障针对已准入请求，不绕过容量等待，也不保证首 Token 或生成间隔的绝对上限。
 
 见 [P11.8.3 多轮对照](../../../docs/benchmarks/cpu-joint-latency/README.md)。
+
+## P11.8.4 自动模式
+
+设置正数目标 T 和 `EngineConfig::auto_latency=true` 或 Worker 的 `MINIPREFIX_AUTO_LATENCY=1`。
+不可同时指定联合模式。每次完成准入后从上至下选择首条满足的规则。
+
+|条件|策略|原因编号|
+|---|---|---|
+|有 Prefill 且 Decode 请求数达到硬 Token 上限|联合，保留最小服务机制|5|
+|仅一个活跃请求|固定|1|
+|近期执行超时，仍在冷却期|动态|4|
+|仍有请求排队、活跃槽位占比至少 75%，或全部是 Decode|动态|3|
+|其余有 Prefill 的轻载步|联合|2|
+
+包含 Decode 的步骤若耗时超出基础目标 20% 或压力均值 P 达到 0.10，重新设置四步冷却。
+仅未再次触发阈值且含 Decode 的步骤消耗冷却计数。单请求和最小服务规则优先。
+自动模式各分区共享本 Engine 的执行成本估计，不重置请求状态、KV 或历史。
+手工指定策略的原因编号为 0。固定预算仍为无参数默认值。
+
+### 调度观测
+
+Worker 命令 `SCHEDULING_STATS` 返回 18 个整数。Python 使用 `NativeEngine.scheduling_stats()`。
+已有 `STEP_STATS` 和 `STATS` 字段不变。前 13 项为 Engine 生命周期累计值，测量时取窗口前后差。
+
+|字段|含义|
+|---|---|
+|fixed, dynamic, joint|按实际选用策略统计的执行步数|
+|busy, pressure, service|分别为原因 3、4、5 的步数，service 计选中保障规则的次数|
+|plan_ns|含超时检查、准入和计划生成的时间|
+|prefill_ns, decode_ns, mixed_ns|按实际执行的 Token 类型归类的总时间，含恢复、计算、采样和发布|
+|budget, used|计划可用行数和实际执行行数，命中的前缀不计入 used|
+|overruns|含 Decode 且执行时间超过配置基础目标的步数，无目标时为零|
+|last_policy, last_reason|最近执行的策略（固定 0、动态 1、联合 2）及上表原因|
+|last_budget, last_target_us, last_execution_ns|最近计划行数、目标微秒和实际耗时纳秒，固定策略目标记 0|
+
+无活跃请求的空轮不刷新记录。调度执行时间不包括外部请求提交、客户端轮询或 IPC，
+也不等同于单个模型算子的 kernel 时间。详见 [P11.8 综合验收](../../../docs/benchmarks/cpu-scheduling-acceptance/README.md)。

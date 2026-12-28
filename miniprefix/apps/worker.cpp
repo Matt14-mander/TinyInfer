@@ -61,6 +61,11 @@ int main(int argc,char** argv){try{
         else if(std::string_view(mode)!="0")
             throw std::invalid_argument("MINIPREFIX_JOINT_LATENCY requires 0 or 1");
     }
+    if(const auto* mode=std::getenv("MINIPREFIX_AUTO_LATENCY")){
+        if(std::string_view(mode)=="1")config.auto_latency=true;
+        else if(std::string_view(mode)!="0")
+            throw std::invalid_argument("MINIPREFIX_AUTO_LATENCY requires 0 or 1");
+    }
     Engine engine(std::move(runner),config);
     protocol::ready(std::cout,engine.runner().config().vocabulary,engine.runner().config().eos,context,backend);
     return protocol::serve(engine,std::cin,std::cout);

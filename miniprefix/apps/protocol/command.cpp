@@ -31,6 +31,7 @@ Command parse(const std::string& line){
     }
     if(op=="LIFECYCLE_STATS")return {Kind::LifecycleStats};
     if(op=="STEP")return {Kind::Step};
+    if(op=="SCHEDULING_STATS")return {Kind::SchedulingStats};
     if(op=="STEP_STATS")return {Kind::StepStats};
     if(op=="CLEAR_PREFIX")return {Kind::ClearPrefix};
     if(op=="COST_STATS")return {Kind::CostStats};

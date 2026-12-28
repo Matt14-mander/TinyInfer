@@ -9,6 +9,8 @@ CPU W8A8 的跨版本比较使用 `prefill_acceptance.py` 交替运行两个构�
 
 `python -m miniprefix.benchmarks.mixed_budget` 比较固定和动态预算，见 [P11.8.2 混合长度负载](../../docs/benchmarks/cpu-dynamic-budget/README.md)。
 加 `--joint` 比较相同基础目标下的动态和联合策略，见 [P11.8.3 延迟与公平性](../../docs/benchmarks/cpu-joint-latency/README.md)。
+加 `--policies` 在同一版本上轮换固定、动态、联合、自动四种策略。建议使用 4 的倍数作为轮数。
+见 [P11.8.4 完整验收](../../docs/benchmarks/cpu-scheduling-acceptance/README.md)。
 
 状态：baseline.py 已建立 SmolLM2-135M-Instruct FP32 原生 CPU/CUDA 首个端到端基线，
 见 docs/baseline.md 的测量协议与 docs/acceptance/baseline-smollm2-fp32.md 的冻结结果。

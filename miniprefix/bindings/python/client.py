@@ -104,6 +104,15 @@ class NativeEngine:
         if len(values)!=6:raise RuntimeError("invalid lifecycle stats")
         return dict(zip(("waiting","active","buffered_events","event_slots","tracked_ids","history_ids"),values))
 
+    def scheduling_stats(self):
+        keys = ("fixed", "dynamic", "joint", "busy", "pressure", "service",
+                "plan_ns", "prefill_ns", "decode_ns", "mixed_ns", "budget", "used", "overruns",
+                "last_policy", "last_reason", "last_budget", "last_target_us", "last_execution_ns")
+        values = self._command(["SCHEDULING_STATS"])
+        if len(values) != len(keys):
+            raise RuntimeError("invalid scheduling stats")
+        return dict(zip(keys, values))
+
     def last_step_stats(self):
         values = self._command(["STEP_STATS"])
         if len(values) != 3:

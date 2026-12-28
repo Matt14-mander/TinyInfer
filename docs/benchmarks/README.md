@@ -21,6 +21,7 @@ limitations needed to reproduce a result.
 - [P11.8.1 Ordered prefix restore and safe W8A8 batching](cpu-prefix-batching/README.md)
 - [P11.8.2 Dynamic token budgets and Decode latency](cpu-dynamic-budget/README.md)
 - [P11.8.3 Joint TTFT and Decode scheduling](cpu-joint-latency/README.md)
+- [P11.8.4 Load-aware scheduling and P11.8 acceptance](cpu-scheduling-acceptance/README.md)
 
 - [P11.6.4 W8A8 cross-request and GQA head parallel attention](cpu-batch-attention/README.md)
 
