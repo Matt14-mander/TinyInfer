@@ -42,6 +42,10 @@ public:
     // Aliasing [count, width] outputs for new rows only. Writes (including
     // in-place RoPE) must be visible to subsequent reads in this transaction.
     virtual DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) = 0;
+    // Opt in only if copied segment pointers (or contiguous prefix data)
+    // remain readable across other requests' writes until this layer ends.
+    // The descriptor array itself may still be shared scratch.
+    virtual bool stable_attention_data() const noexcept { return false; }
     // Optional direct access to [0, end) after projection/RoPE. Empty selects
     // prefix() instead. The decoder masks future rows for each query.
     virtual DecoderKvSegments segments(std::size_t, std::int64_t) const { return {}; }

@@ -36,6 +36,8 @@ public:
         return {kv.keys.narrow(0, start, count), kv.values.narrow(0, start, count)};
     }
 
+    bool stable_attention_data() const noexcept override { return true; }
+
     DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const override {
         const auto& kv = layers_.at(layer);
         return {kv.keys.narrow(0, 0, visible), kv.values.narrow(0, 0, visible)};

@@ -127,6 +127,10 @@ public:
         return slice(pool_.pages_, offset(layer,start)/layout().width, count);
     }
 
+    // Only the descriptor array is shared in segmented mode. Gather also
+    // reuses the actual K/V buffer and must consume each row synchronously.
+    bool stable_attention_data() const noexcept override { return !pool_.spans_.empty(); }
+
     DecoderKvSegments segments(std::size_t layer, std::int64_t end) const override {
         if (pool_.spans_.empty()) return {};
         if (!txn_ || layer != layer_ || end <= 0 || end != end_)

@@ -415,6 +415,93 @@ void variable_batches(const MpfxDecoder& model) {
     check(!runner->stats().kv_live_blocks && !runner->decode_batch_stats().fallbacks);
 }
 
+void parallel_attention() {
+    // Two query heads share one KV head. A 255-token prefix ends on a
+    // partial page and exposes enough work to parallelize even one row.
+    mpfx_test::fixture(path,true,1.f,true,true,128,320);
+    auto model = load_mpfx_decoder(path,320,WeightLayout::Int8Panel64,{64,false});
+    model.plan.preinterleave_w8a8();
+    auto threads = std::make_shared<ThreadPool>(4);
+    auto alloc = std::make_shared<FailOnce>();
+    std::vector<TokenId> prompt(255);
+    for (int i=0; i<255; ++i) prompt[i]=(i*11)%107;
+    for (auto mode : {PagedAttentionMode::Segmented, PagedAttentionMode::Gather}) {
+        PagedDecoderPool pages({16,96,24},model.plan.kv_layout(),128,alloc,mode);
+        auto& manager = pages.manager;
+        auto a = model.plan.create_context_with_kv(pages.create("a"),alloc);
+        auto b = model.plan.create_context_with_kv(pages.create("b"),alloc);
+        auto x = model.plan.create_context();
+        auto y = model.plan.create_context();
+        a.set_thread_pool(threads);
+        b.set_thread_pool(threads);
+        DecodeBatchWorkspace work;
+        DecodeBatchProfile trace;
+        a.prefill({1});
+        b.prefill({2});
+        auto prepare = [&](const std::vector<DecodeInput>& inputs) {
+            pages.prepared = manager.prepare_decode_batch(inputs);
+            check(pages.prepared.size()==inputs.size());
+            std::reverse(pages.prepared.begin(),pages.prepared.end());
+        };
+        prepare({{"a",3},{"b",4}});
+        work.decode({{&a,3},{&b,4}},&trace);
+        check(trace.layers.size()==2 && trace.layers[0].attention_threads==1);
+        a.reset();
+        b.reset();
+        a.prefill(prompt);
+        x.prefill(prompt);
+        y.prefill(prompt);
+        manager.cache_prefix("a");
+        manager.fork_sequence("a","b");
+        check(b.restore_prefix()==255);
+        b.enable_parallel_attention(false);
+        rejects<std::invalid_argument>([&]{ work.decode({{&a,1},{&b,2}}); });
+        b.enable_parallel_attention();
+        const bool native = mode==PagedAttentionMode::Segmented;
+        if (native) {
+            // The batch tensors are warm, only lane scratch needs to grow.
+            // Both tail copies have been staged when that allocation fails.
+            const auto before = manager.sequence("a").blocks;
+            const auto live = manager.stats().kv_live_blocks;
+            prepare({{"a",5},{"b",7}});
+            trace.outer.chunks=99;
+            alloc->countdown=0;
+            rejects<std::bad_alloc>([&]{ work.decode({{&a,5},{&b,7}},&trace); });
+            check(a.length()==255 && b.length()==255 && trace.outer.chunks==99 &&
+                  manager.sequence("a").blocks==before && manager.sequence("b").blocks==before &&
+                  manager.stats().kv_live_blocks==live && pages.cost_stats().cow_pages==2);
+        }
+        prepare({{"b",11},{"a",8}});
+        const auto* out = work.decode({{&b,11},{&a,8}},&trace);
+        auto expected_b = y.decode(11);
+        auto expected_a = x.decode(8);
+        check(!std::memcmp(out,expected_b.data(),expected_b.size_bytes()) &&
+              !std::memcmp(out+128,expected_a.data(),expected_a.size_bytes()));
+        for (const auto& layer : trace.layers)
+            check(layer.attention_threads==(native ? 4u : 1u) && layer.softmax_ns<=layer.attention_ns);
+        DecodeProfile single;
+        auto next = a.decode(17,&single);
+        const auto ref = x.decode(17);
+        check(single.attention_threads==(native ? 2u : 1u) &&
+              !std::memcmp(next.data(),ref.data(),ref.size_bytes()));
+        // Different lengths and page offsets, then reuse the larger scratch.
+        for (int step=0; step<3; ++step) {
+            if (step) alloc->countdown=0;
+            prepare({{"a",20+step},{"b",31+step}});
+            out = work.decode({{&a,20+step},{&b,31+step}},&trace);
+            alloc->countdown=-1;
+            auto ar = x.decode(20+step);
+            auto br = y.decode(31+step);
+            check(!std::memcmp(out,ar.data(),ar.size_bytes()) &&
+                  !std::memcmp(out+128,br.data(),br.size_bytes()));
+        }
+        a.reset();
+        b.reset();
+        manager.clear_prefix_cache();
+        check(!manager.stats().kv_live_blocks);
+    }
+}
+
 void segmented_attention() {
     mpfx_test::fixture(path,true,1.f,true,true,128,19);
     auto model = load_mpfx_decoder(path,19,WeightLayout::Int8Panel64,{64,false});
@@ -537,6 +624,7 @@ void run() {
 int main() try {
     run();
     segmented_attention();
+    parallel_attention();
     std::remove(path);
     return 0;
 } catch (const std::exception& e) {

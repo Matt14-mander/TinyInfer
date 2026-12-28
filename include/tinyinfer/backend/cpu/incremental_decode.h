@@ -109,6 +109,7 @@ struct DecodeProfile {
     std::uint64_t up_gate_ns = 0, activation_ns = 0, down_ns = 0;
     std::uint64_t logits_alloc_ns = 0, head_ns = 0, validate_ns = 0;
     std::size_t chunks = 0, layer_batches = 0;
+    std::size_t attention_threads = 1; // Largest team requested for any layer.
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
     // Subsets of qkv_ns and up_gate_ns, excluding activation quantization.
@@ -142,6 +143,8 @@ public:
     const DecodeTeams& decode_teams() const noexcept { return decode_teams_; }
     // W8A8 or W4A8 decode with a pool. Each group shares its largest effective team.
     void enable_joint_decode(bool enabled = true) noexcept;
+    // Disable to compare with the row-serial attention path.
+    void enable_parallel_attention(bool enabled = true) noexcept { parallel_attention_ = enabled; }
     // Select the packed GEMM baseline for paired measurements.
     void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
     void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
@@ -195,6 +198,19 @@ private:
                 DecodeProfile* profile);
     void attend_segments(DecoderKvSegments spans, const Tensor& query, Tensor& mixed,
                          std::int64_t visible, DecodeProfile* profile);
+    struct AttentionWorkspace {
+        struct Row {
+            std::vector<DecoderKvSegment> spans;
+            std::int64_t visible = 0;
+        };
+        std::vector<Row> rows;
+        Tensor scores;
+        std::vector<std::uint64_t> softmax_ns;
+    };
+    bool parallel_attention_ = true;
+    AttentionWorkspace attention_;
+    void attend_parallel(AttentionWorkspace& scratch, const Tensor& queries, Tensor& output,
+                         std::size_t team, DecodeProfile* profile);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
@@ -228,6 +244,7 @@ public:
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;
+    DecodeContext::AttentionWorkspace attention_;
     Tensor hidden_, logits_;
     // Layer-major scratch grows independently of the sequence prefill chunk limit.
     Tensor input_, projection_, residual_, up_, activated_, keys_, values_;

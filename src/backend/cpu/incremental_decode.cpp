@@ -489,6 +489,64 @@ void DecodeContext::attend(const DecoderKvRows& prefix, const Tensor& query, Ten
     }
 }
 
+namespace {
+template<class Normalize>
+void attend_head(const DecoderWeights& w, DecoderKvSegments spans, std::int64_t visible,
+                 std::int64_t query_head, const float* head, float* out, float* logits,
+                 Normalize normalize) {
+    const auto d = w.head_width;
+    const auto kv = (query_head / w.group_size) * d;
+    std::int64_t pos = 0;
+    for (std::size_t i = 0; pos < visible; ++i) {
+        const auto& span = spans.data[i];
+        const auto rows = std::min(span.rows, visible - pos);
+        for (std::int64_t r = 0; r < rows; ++r) {
+            const float* key = span.keys + r*w.kv_width + kv;
+            float dot = 0.f;
+            for (std::int64_t j = 0; j < d; ++j) {
+#if defined(__FMA__) && defined(__GNUC__)
+                // Native GCC contracts strided Dense QK into scalar FMAs.
+                // A contiguous vectorized reduction otherwise rounds the
+                // products separately before adding them in order.
+                dot = std::fma(head[j], key[j], dot);
+#else
+                dot += head[j] * key[j];
+#endif
+            }
+            logits[pos++] = dot * w.attention_scale;
+        }
+    }
+
+    // One normalization over the causal history, never one per page.
+    const float* weights = normalize();
+
+    // Carry each FP32 accumulator across pages in logical token order.
+    std::fill_n(out, d, 0.f);
+    pos = 0;
+    for (std::size_t i = 0; pos < visible; ++i) {
+        const auto& span = spans.data[i];
+        const auto rows = std::min(span.rows, visible - pos);
+        for (std::int64_t r = 0; r < rows; ++r) {
+            const float* value = span.values + r*w.kv_width + kv;
+            const float p = weights[pos++];
+            for (std::int64_t j = 0; j < d; ++j) out[j] += p * value[j];
+        }
+    }
+}
+
+// One contiguous row, with the same reduction order as softmax_out.
+void normalize_scores(float* row, std::int64_t n) {
+    float maximum = row[0];
+    for (std::int64_t i = 1; i < n; ++i) maximum = std::max(maximum, row[i]);
+    float denominator = 0.f;
+    for (std::int64_t i = 0; i < n; ++i) {
+        row[i] = std::exp(row[i] - maximum);
+        denominator += row[i];
+    }
+    for (std::int64_t i = 0; i < n; ++i) row[i] /= denominator;
+}
+} // namespace
+
 void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query, Tensor& mixed,
                                     std::int64_t visible, DecodeProfile* profile) {
     const auto& w = *weights_;
@@ -496,51 +554,53 @@ void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query
     auto scores = scores_.narrow(0, 0, visible).view({1, visible});
     auto probabilities = probabilities_.narrow(0, 0, visible).view({1, visible});
     auto* logits = scores.data_f32();
-    const auto* weights = probabilities.data_f32();
-    std::int64_t offset = 0;
-    for (std::int64_t kv = 0; kv < w.kv_width; kv += d) {
-        for (std::int64_t q = 0; q < w.group_size; ++q, offset += d) {
-            const float* head = query.data_f32() + offset;
-            std::int64_t pos = 0;
-            for (std::size_t i = 0; pos < visible; ++i) {
-                const auto& span = spans.data[i];
-                const auto rows = std::min(span.rows, visible - pos);
-                for (std::int64_t r = 0; r < rows; ++r) {
-                    const float* key = span.keys + r*w.kv_width + kv;
-                    float dot = 0.f;
-                    for (std::int64_t j = 0; j < d; ++j) {
-#if defined(__FMA__) && defined(__GNUC__)
-                        // Native GCC contracts strided Dense QK into scalar FMAs.
-                        // A contiguous vectorized reduction otherwise rounds the
-                        // products separately before adding them in order.
-                        dot = std::fma(head[j], key[j], dot);
-#else
-                        dot += head[j] * key[j];
-#endif
-                    }
-                    logits[pos++] = dot * w.attention_scale;
-                }
-            }
-
-            // One normalization over the causal history, never one per page.
+    for (std::int64_t offset = 0; offset < w.hidden_width(); offset += d) {
+        attend_head(w, spans, visible, offset / d, query.data_f32() + offset,
+                    mixed.data_f32() + offset, logits, [&] {
             StageTimer softmax(profile);
             ops::softmax_out(probabilities, scores);
             softmax.finish(&DecodeProfile::softmax_ns);
+            return probabilities.data_f32();
+        });
+    }
+}
 
-            // Carry each FP32 accumulator across pages in logical token order.
-            float* out = mixed.data_f32() + offset;
-            std::fill_n(out, d, 0.f);
-            pos = 0;
-            for (std::size_t i = 0; pos < visible; ++i) {
-                const auto& span = spans.data[i];
-                const auto rows = std::min(span.rows, visible - pos);
-                for (std::int64_t r = 0; r < rows; ++r) {
-                    const float* value = span.values + r*w.kv_width + kv;
-                    const float p = weights[pos++];
-                    for (std::int64_t j = 0; j < d; ++j) out[j] += p * value[j];
-                }
+void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& queries,
+                                    Tensor& output, std::size_t team, DecodeProfile* profile) {
+    const auto& w = *weights_;
+    const auto heads = static_cast<std::size_t>(w.hidden_width() / w.head_width);
+    const auto count = static_cast<std::size_t>(queries.shape()[0]) * heads;
+    const auto* input = queries.data_f32();
+    auto* mixed = output.data_f32();
+    auto* scores = scratch.scores.data_f32();
+    const auto stride = scratch.scores.shape()[1];
+    // A lane owns its scratch and complete query heads. Cyclic distribution
+    // spreads a long history over workers even when other rows are short.
+    auto run = [&](std::size_t first, std::size_t last) {
+        for (auto lane = first; lane < last; ++lane) {
+            auto* logits = scores + lane * stride;
+            DecodeProfile local;
+            for (auto task = lane; task < count; task += team) {
+                const auto& row = scratch.rows[task / heads];
+                const auto offset = task * w.head_width;
+                const DecoderKvSegments spans{row.spans.data(), row.spans.size()};
+                attend_head(w, spans, row.visible, task % heads, input + offset,
+                            mixed + offset, logits, [&] {
+                    StageTimer softmax(profile ? &local : nullptr);
+                    normalize_scores(logits, row.visible);
+                    softmax.finish(&DecodeProfile::softmax_ns);
+                    return logits;
+                });
             }
+            if (profile) scratch.softmax_ns[lane] = local.softmax_ns;
         }
+    };
+    if (team == 1) run(0, 1);
+    else pool_->parallel_for(team, run, team);
+    if (profile) {
+        profile->attention_threads = std::max(profile->attention_threads, team);
+        // Concurrent lane times overlap. Report the largest lane subtotal.
+        profile->softmax_ns += *std::max_element(scratch.softmax_ns.begin(), scratch.softmax_ns.begin()+team);
     }
 }
 
@@ -565,6 +625,34 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     }
     const auto& w = *weights_;
     const auto d = w.head_width;
+    auto& scratch = batch ? batch->scratch.attention_ : attention_;
+    std::size_t attention_team = 0;
+    if (mode == AppendMode::Decode && parallel_attention_ && pool_ && pool_->size() > 1 &&
+        a8 && w.llama->layout == WeightLayout::Int8Panel64 && (batch || rows == 1)) {
+        std::size_t visible = 0, longest = 0;
+        bool stable = true;
+        for (std::int64_t r = 0; r < rows; ++r) {
+            auto& ctx = batch ? *batch->items[r].context : sequence;
+            stable = stable && ctx.kv_->stable_attention_data();
+            visible += ctx.length_ + 1;
+            longest = std::max(longest, ctx.length_ + 1);
+        }
+        if (stable) {
+            const auto heads = static_cast<std::size_t>(w.hidden_width() / d);
+            // Stay on the caller for short histories. Bound scratch and wakeups.
+            attention_team = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows),
+                                       std::max<std::size_t>(1, heads*visible/256)});
+            if (scratch.rows.size() < std::size_t(rows)) scratch.rows.resize(rows);
+            if (scratch.softmax_ns.size() < attention_team) scratch.softmax_ns.resize(attention_team);
+            const auto pitch = static_cast<std::int64_t>((longest+63)/64*64);
+            if (scratch.scores.shape().empty() || scratch.scores.shape()[0] < std::int64_t(attention_team) ||
+                scratch.scores.shape()[1] < pitch) {
+                const auto lanes = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows)});
+                scratch.scores = Tensor({static_cast<std::int64_t>(lanes), pitch},
+                                        DataType::Float32, input_.allocator());
+            }
+        }
+    }
     auto input = (batch ? batch->scratch.input_ : input_).narrow(0, 0, rows);
     auto normalized = (batch ? batch->scratch.hidden_ : normalized_).narrow(0, 0, rows);
     auto projection = (batch ? batch->scratch.projection_ : projection_).narrow(0, 0, rows);
@@ -633,7 +721,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         }
         timer.finish(&DecodeProfile::qkv_ns);
         auto attend_chunk = [&](DecodeContext& ctx, std::int64_t position, std::int64_t count,
-                                Tensor& queries, Tensor& keys, Tensor& output) {
+                                Tensor& queries, Tensor& keys, Tensor& output, std::size_t row) {
             ctx.projected_rows_ += count;
             if (w.llama) {
                 // Rotate only the incoming keys. Cached rows already encode their positions.
@@ -653,6 +741,19 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                     remaining -= span.rows;
                 }
                 if (remaining) throw std::logic_error("incomplete KV segments");
+            }
+            if (attention_team) {
+                // Snapshot descriptors on the submitting thread. Workers never
+                // access the KV manager, the mutable page table or transaction.
+                auto& dst = scratch.rows[row];
+                dst.visible = position + 1;
+                if (spans.count) dst.spans.assign(spans.data, spans.data + spans.count);
+                else {
+                    const auto prefix = ctx.kv_->prefix(i, dst.visible);
+                    dst.spans.assign(1, {prefix.keys.data_f32(), prefix.values.data_f32(), dst.visible});
+                }
+                timer.finish(&DecodeProfile::attention_ns);
+                return;
             }
             // Q/K/V are projected for the entire chunk, but a query cannot see future rows.
             for (std::int64_t r = 0; r < count; ++r) {
@@ -675,10 +776,14 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                 std::copy_n(value_rows.data<float>() + r * w.kv_width, w.kv_width, dst.values.data<float>());
                 auto query = projection.narrow(0, r, 1);
                 auto mixed = normalized.narrow(0, r, 1);
-                attend_chunk(ctx, position, 1, query, dst.keys, mixed);
+                attend_chunk(ctx, position, 1, query, dst.keys, mixed, r);
             }
         } else {
-            attend_chunk(sequence, pos, rows, projection, key_rows, normalized);
+            attend_chunk(sequence, pos, rows, projection, key_rows, normalized, 0);
+        }
+        if (attention_team) {
+            attend_parallel(scratch, projection, normalized, attention_team, profile);
+            timer.finish(&DecodeProfile::attention_ns);
         }
         prepare(normalized); // Attention overwrote the normalized input.
         project(Projection::Output, normalized, layer.output, projection);
@@ -801,6 +906,7 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
             throw std::invalid_argument("invalid decode row");
         if (ctx->weights_ != executor.weights_ || ctx->pool_ != executor.pool_ ||
             ctx->w8a8_kernel() != executor.w8a8_kernel() || ctx->decode_teams_ != executor.decode_teams_ ||
+            ctx->parallel_attention_ != executor.parallel_attention_ ||
             ctx->joint_decode_ != executor.joint_decode_ || ctx->use_gemv_ != executor.use_gemv_)
             throw std::invalid_argument("incompatible decode contexts");
     }
