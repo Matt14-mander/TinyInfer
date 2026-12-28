@@ -15,6 +15,7 @@ MiniPrefix 也可通过 `--backend cpu-w8a8` 运行 G64 W8A8 推理。
 缓存默认关闭。跨请求复用需要保持同一 Worker 存活，单次生成命令退出后不会保留缓存。
 
 Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmarks/decode-batch/README.md)。
+参见 [P11.7 批量 Prefill 使用与综合验收](../docs/benchmarks/cpu-prefill-acceptance/README.md)，含多请求示例、默认策略和持续到达对照。
 两种后端也支持[变长 Prefill 与混合批次](../docs/benchmarks/cpu-ragged-prefill/README.md)。
 只计算各请求本次追加的 Token，可用 `NativeEngine.prefill_batch_stats()` 查看纯 Prefill、混合批次和回退计数。
 批量投影可以缩短整批处理时间，但排在前面的请求可能更晚拿到首个 Token。

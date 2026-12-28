@@ -23,8 +23,9 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
     std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
-    bool parallel_prefill = true, bool optimize_prefill = true,
-    tinyinfer::cpu::PrefillDispatch dispatch = tinyinfer::cpu::PrefillDispatch::Joint);
+    bool parallel_prefill = tinyinfer::cpu::default_prefill_policy.parallel_attention,
+    bool optimize_prefill = tinyinfer::cpu::default_prefill_policy.optimize_operators,
+    tinyinfer::cpu::PrefillDispatch dispatch = tinyinfer::cpu::default_prefill_policy.dispatch);
 
 // Paged KV uses a shared physical pool. Set prefix_cache_blocks to enable exact prefix reuse.
 // Optional diagnostics contain the most recent successful multi-request Decode or Prefill.
@@ -35,8 +36,9 @@ std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     std::shared_ptr<tinyinfer::Allocator> allocator = tinyinfer::default_allocator(),
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
     std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
-    bool parallel_prefill = true, bool optimize_prefill = true,
-    tinyinfer::cpu::W8A8Tile ffn_tile = tinyinfer::cpu::W8A8Tile::Auto,
-    tinyinfer::cpu::PrefillDispatch dispatch = tinyinfer::cpu::PrefillDispatch::Joint);
+    bool parallel_prefill = tinyinfer::cpu::default_prefill_policy.parallel_attention,
+    bool optimize_prefill = tinyinfer::cpu::default_prefill_policy.optimize_operators,
+    tinyinfer::cpu::W8A8Tile ffn_tile = tinyinfer::cpu::default_prefill_policy.ffn_tile,
+    tinyinfer::cpu::PrefillDispatch dispatch = tinyinfer::cpu::default_prefill_policy.dispatch);
 
 } // namespace miniprefix

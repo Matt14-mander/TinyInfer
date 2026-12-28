@@ -1,7 +1,6 @@
 #include "tinyinfer/backend/cpu/execution_plan.h"
 
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -12,6 +11,7 @@
 #include "tinyinfer/backend/cpu/operator_registry.h"
 #include "tinyinfer/runtime/execution_context.h"
 #include "ops/gemm_internal.h"
+#include "ops/layer_norm_internal.h"
 
 namespace tinyinfer {
 namespace {
@@ -19,24 +19,6 @@ namespace {
 bool matrix_op(OpType op) {
     return op == OpType::MatMul || op == OpType::Gemm ||
            op == OpType::FusedGemmActivation;
-}
-
-void width4_layer_norm(const float* input, const float* scale, float* output,
-                       std::size_t rows, float epsilon) {
-    for (std::size_t row = 0; row < rows; ++row, input += 4, output += 4) {
-        float mean = 0.0F;
-        for (int j = 0; j < 4; ++j) mean += input[j];
-        mean /= 4.0F;
-
-        float variance = 0.0F;
-        for (int j = 0; j < 4; ++j) {
-            const float centered = input[j] - mean;
-            variance += centered * centered;
-        }
-        const float inverse_stddev = 1.0F / std::sqrt(variance / 4.0F + epsilon);
-        for (int j = 0; j < 4; ++j)
-            output[j] = (input[j] - mean) * inverse_stddev * scale[j];
-    }
 }
 
 template <typename T>
@@ -288,8 +270,8 @@ void CpuExecutionContext::run_impl(double* step_us) {
             const auto& scale = input_context.value(node.inputs[1]);
             if (input.is_contiguous() && scale.is_contiguous()) {
                 auto& output = context_->prepare_output(node.outputs[0]);
-                width4_layer_norm(input.data_f32(), scale.data_f32(), output.data_f32(),
-                                  step.norm_rows, step.norm_epsilon);
+                ops::detail::width4_layer_norm(input.data_f32(), scale.data_f32(), output.data_f32(),
+                                               step.norm_rows, step.norm_epsilon);
                 ++width4_norms_;
             } else {
                 state_->registry.execute(node, *context_);

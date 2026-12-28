@@ -553,6 +553,7 @@ void parallel_prefill(const MpfxDecoder& model) {
         for (std::size_t n : {2u,40u}) {
             const auto* out = work.prefill({{&a,left.data(),n},{&b,right.data(),right.size()}},&trace);
             check(trace.layers.front().attention_threads==(n==2 ? 1u : 4u));
+            for (const auto& layer : trace.layers) check(layer.joint_groups==2);
             for (std::size_t i=0; i<n; ++i) {
                 auto row=x.append({left[i]},AppendMode::Prefill);
                 if (i+1==n) check(!std::memcmp(out,row.data(),row.size_bytes()));

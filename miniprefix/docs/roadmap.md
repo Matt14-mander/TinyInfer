@@ -1,5 +1,9 @@
 # 开发路线与验收
 
+CPU W8A8 的 [P11.7 批量 Prefill 验收](../../docs/benchmarks/cpu-prefill-acceptance/README.md)
+覆盖 Dense/Paged KV、变长追加、前缀命中、混合批次和跨版本 logits。后续调度工作的重点是
+在保证缓存发布顺序的前提下改善可组批比例，并控制长提示对 Decode 尾延迟的影响。
+
 2026-10-29：M0 已完成；M1 已有请求生命周期、独立 Scheduler、原生 runner、统一 KVManager，
 已完成保守 KV 容量预约及请求级容量错误隔离，抢占重算未完成；
 M2 已完成首个 SmolLM2-135M-Instruct CPU/CUDA 正确性闭环；M3 已有分页 KV/权重常驻

@@ -138,6 +138,16 @@ struct DecodeBatchProfile {
 // Separate preserves the earlier projection-by-projection control.
 enum class PrefillDispatch { Separate, Joint, Balanced };
 
+// Shared defaults for direct decoder calls and Dense/Paged MiniPrefix runners.
+// Parallelism still requires eligible work and a multi-thread pool.
+struct PrefillPolicy {
+    bool parallel_attention = true;
+    bool optimize_operators = true;
+    W8A8Tile ffn_tile = W8A8Tile::Auto;
+    PrefillDispatch dispatch = PrefillDispatch::Joint;
+};
+inline constexpr PrefillPolicy default_prefill_policy{};
+
 enum class AppendMode { Prefill, Decode };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
@@ -197,10 +207,7 @@ private:
         const DecodeBatchRow* items;
         DecodeTeams teams;
         const PrefillBatchChunk* chunks = nullptr;
-        bool parallel_prefill = true;
-        bool optimize_prefill = true;
-        W8A8Tile ffn_tile = W8A8Tile::Auto;
-        PrefillDispatch dispatch = PrefillDispatch::Joint;
+        PrefillPolicy policy = default_prefill_policy;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -277,9 +284,10 @@ public:
     // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
     // request in input order. Shares scratch and invalidation rules with decode.
     const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
-                         bool parallel_attention = true, bool optimize_prefill = true,
-                         W8A8Tile ffn_tile = W8A8Tile::Auto,
-                         PrefillDispatch dispatch = PrefillDispatch::Joint);
+                         bool parallel_attention = default_prefill_policy.parallel_attention,
+                         bool optimize_prefill = default_prefill_policy.optimize_operators,
+                         W8A8Tile ffn_tile = default_prefill_policy.ffn_tile,
+                         PrefillDispatch dispatch = default_prefill_policy.dispatch);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

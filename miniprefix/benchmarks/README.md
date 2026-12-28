@@ -1,5 +1,9 @@
 # 性能与前缀复用实验
 
+CPU W8A8 的跨版本比较使用 `prefill_acceptance.py` 交替运行两个构建。
+`cpu_sustained.py --track-prefill` 记录纯 Prefill、混合批次和回退次数，两个 Worker 都需要支持 PREFILL_STATS。
+见 [P11.7 复现命令与结果](../../docs/benchmarks/cpu-prefill-acceptance/README.md)。
+
 状态：baseline.py 已建立 SmolLM2-135M-Instruct FP32 原生 CPU/CUDA 首个端到端基线，
 见 docs/baseline.md 的测量协议与 docs/acceptance/baseline-smollm2-fp32.md 的冻结结果。
 prefix_benefit.py 提供真实模型八请求负载的 off/cold/warm 独立进程 ablation，覆盖

@@ -1,4 +1,5 @@
 #include "tinyinfer/ops/basic_ops.h"
+#include "layer_norm_internal.h"
 
 #include "tinyinfer/ops/kernel_runner.h"
 #include "tinyinfer/core/reduction_iterator.h"
@@ -9,6 +10,27 @@
 #include <string>
 
 namespace tinyinfer::ops {
+namespace detail {
+
+void width4_layer_norm(const float* input, const float* scale, float* output,
+                       std::size_t rows, float epsilon) {
+    for (std::size_t row = 0; row < rows; ++row, input += 4, output += 4) {
+        float mean = 0.0F;
+        for (int j = 0; j < 4; ++j) mean += input[j];
+        mean /= 4.0F;
+
+        float variance = 0.0F;
+        for (int j = 0; j < 4; ++j) {
+            const float centered = input[j] - mean;
+            variance += centered * centered;
+        }
+        const float inverse_stddev = 1.0F / std::sqrt(variance / 4.0F + epsilon);
+        for (int j = 0; j < 4; ++j)
+            output[j] = (input[j] - mean) * inverse_stddev * scale[j];
+    }
+}
+
+}  // namespace detail
 namespace {
 
 // the data type for float32
@@ -43,6 +65,11 @@ void layer_norm_impl(Tensor& output, const Tensor& input, const Tensor* weight,
         output.dtype() != DataType::Float32 || !output.is_contiguous()) {
         throw std::invalid_argument(
             "layer_norm output must be contiguous and match the input");
+    }
+    if (width == 4 && weight && !bias && input.is_contiguous() && weight->is_contiguous()) {
+        detail::width4_layer_norm(input.data_f32(), weight->data_f32(), output.data_f32(),
+                                  input.numel() / 4, epsilon);
+        return;
     }
     ReductionIterator iterator(input.layout(), {-1});
     const auto* input_data = input.data<float>();

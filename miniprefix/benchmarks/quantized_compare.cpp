@@ -124,7 +124,7 @@ void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 }
 
 void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> scheduler,
-                     const char* path) {
+                     const char* path, std::ostream* dump) {
     using Tokens = std::vector<TokenId>;
     std::ifstream file(path);
     std::vector<Tokens> texts;
@@ -185,6 +185,7 @@ void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
                 const auto& row = results->at(j);
                 if (row.size()!=ref.size() || std::memcmp(row.data(),ref.data(),ref.size()*sizeof(float)))
                     throw std::runtime_error("ragged mismatch at "+item.id+" step "+std::to_string(step));
+                if (dump) dump->write(reinterpret_cast<const char*>(row.data()),row.size()*sizeof(float));
                 std::cout << (page ? "page"+std::to_string(page) : "dense") << ',' << step << ','
                           << i << ',' << (item.decode ? "decode" : "prefill") << ',' << positions[i]
                           << ',' << item.tokens.size() << ',' << positions[i]+item.tokens.size()
@@ -207,12 +208,12 @@ void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 int main(int argc, char** argv) try {
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
-    const bool prefill = argc==4 && std::string(argv[3])=="prefill";
+    const bool prefill = (argc==4 || argc==5) && std::string(argv[3])=="prefill";
     const bool adaptive = argc == 4 && std::string(argv[3]) == "adaptive";
     const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
     if (argc != 3 && !paged && !prefix && !batch && !prefill)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|prefill]");
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|prefill [logits.bin]]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
@@ -221,7 +222,14 @@ int main(int argc, char** argv) try {
         : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
     if (prefill) {
-        compare_prefill(model,scheduler,argv[2]);
+        // Optional row-major FP32 stream for byte comparisons across revisions.
+        std::ofstream dump;
+        if (argc==5) {
+            dump.exceptions(std::ios::failbit | std::ios::badbit);
+            dump.open(argv[4],std::ios::binary);
+        }
+        compare_prefill(model,scheduler,argv[2],argc==5 ? &dump : nullptr);
+        if (argc==5) dump.close();
         return 0;
     }
     if (batch) {

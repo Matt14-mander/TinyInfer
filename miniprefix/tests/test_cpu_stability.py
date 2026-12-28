@@ -14,7 +14,7 @@ class ServingTests(unittest.TestCase):
         for mode, reused in [('off', 0), ('cold', 2), ('hot', 4)]:
             counts = dict(prefix_reused_tokens=reused, forward_tokens=8-reused, decode_fallbacks=0)
             verify(mode, requests, counts)
-            for bad in [dict(forward_tokens=0), dict(decode_fallbacks=1)]:
+            for bad in [dict(forward_tokens=0), dict(decode_fallbacks=1), dict(packed_fallbacks=1)]:
                 with self.assertRaises(RuntimeError):
                     verify(mode, requests, {**counts, **bad})
             for wrong in {'off', 'cold', 'hot', 'invalid'} - {mode}:

@@ -1388,6 +1388,9 @@ void integer_dot_kernels() {
 
 void prefill_dispatch() {
     using namespace cpu;
+    static_assert(default_prefill_policy.parallel_attention && default_prefill_policy.optimize_operators);
+    static_assert(default_prefill_policy.dispatch==PrefillDispatch::Joint &&
+                  default_prefill_policy.ffn_tile==W8A8Tile::Auto);
     Graph graph;
     auto add = [&](const std::string& name, Shape shape) {
         Tensor t(shape);

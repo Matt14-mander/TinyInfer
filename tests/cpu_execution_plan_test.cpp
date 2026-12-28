@@ -170,7 +170,7 @@ void check_layer_norm(Tensor input, Tensor scale, std::size_t arity, float epsil
     ctx.bind_input("x", std::move(input));
     if (arity >= 2) ctx.bind_input("scale", std::move(scale));
     ctx.run();
-    close(ctx.output(y), expected);
+    close(ctx.output(y), expected, 0.0F);
     require(ctx.width4_layer_norm_count() == (expect_hit ? 1U : 0U), "unexpected LayerNorm dispatch");
 }
 

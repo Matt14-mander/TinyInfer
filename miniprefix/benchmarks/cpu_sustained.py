@@ -1,5 +1,6 @@
 """Open-loop W8A8 serving. Reuse the same arrivals and output oracle across cache modes."""
 import argparse
+import csv
 from contextlib import ExitStack
 import gzip
 import json
@@ -36,8 +37,9 @@ def oracle(worker, model):
                        expected_tokens=[e['token_id'] for e in events])
 
 
-def counters(engine):
-    return dict(**engine.stats(), **engine.cost_stats(),
+def counters(engine, track_prefill=False):
+    packed = engine.prefill_batch_stats() if track_prefill else {}
+    return dict(**{"packed_"+k: v for k, v in packed.items()}, **engine.stats(), **engine.cost_stats(),
                 **{'decode_'+k: v for k, v in engine.decode_batch_stats().items()})
 
 
@@ -52,13 +54,14 @@ def verify(mode, requests, delta):
     if ((mode == 'off' and reused) or (mode == 'hot' and reused != maximum)
             or (mode == 'cold' and not 0 < reused < maximum)):
         raise RuntimeError('cache regime mismatch')
-    if delta['decode_fallbacks']:
+    if delta['decode_fallbacks'] or delta.get('packed_fallbacks', 0):
         raise RuntimeError('batch fallback')
 
 
 def run(args, reference=None):
     prompts = list(oracle(args.worker, args.model))
-    header = dict(policy=os.getenv("MINIPREFIX_CPU_POLICY", "blocking"), config=CONFIG,
+    track = getattr(args, 'track_prefill', False)
+    header = dict(track_prefill=track, policy=os.getenv("MINIPREFIX_CPU_POLICY", "blocking"), config=CONFIG,
                   prefix_capacity=48, rates=args.rates, requests=args.requests,
                   repeats=args.repeats, seed=args.seed, mask=args.mask, prompts=prompts, profile=False,
                   model_sha256=sha256(args.model))
@@ -93,9 +96,9 @@ def run(args, reference=None):
                     if mode == 'hot':
                         measure(e, [dict(r, request_id=key+f'p{i}', arrival_ms=0)
                                     for i, r in enumerate(prompts)])
-                    before = counters(e)
+                    before = counters(e, track)
                     sample = measure(e, requests)
-                    after = counters(e)
+                    after = counters(e, track)
                     delta = {k: after[k]-v for k, v in before.items()}
                     verify(mode, requests, delta)
                     e.clear_prefix_cache()
@@ -104,6 +107,10 @@ def run(args, reference=None):
                     record = dict(repeat=rep, rate=rate, mode=mode, counters=delta,
                                   metrics=metrics(sample, CONFIG['batch_size']), requests=sample['requests'],
                                   steps=[[s['start_ms'], s['end_ms']] for s in sample['steps']])
+                    if track:
+                        for k, v in delta.items():
+                            if k.startswith("packed_"):
+                                record["metrics"][k] = v
                     print(json.dumps(record, separators=(',', ':')), file=streams[worker], flush=True)
                     print(worker.name, rep, rate, mode, round(record['metrics']['interior_tok_s'], 1), flush=True)
 
@@ -141,6 +148,34 @@ def validate_pair(left, right):
             raise ValueError('missing or extra runs')
 
 
+def serving_table(paths, output):
+    """Flatten matched runs, keeping each load and measurement window explicit."""
+    rows = []
+    for base, final in paths:
+        validate_pair(base, final)
+        for version, path in (("base", base), ("final", final)):
+            with gzip.open(path, "rt", encoding="utf-8") as stream:
+                header = json.loads(next(stream))
+            if not header.get("track_prefill"):
+                raise ValueError("need --track-prefill on both revisions")
+            for cell in summarize(path):
+                row = dict(version=version, requests=header["requests"], repeats=header["repeats"],
+                           rate=cell["rate"], mode=cell["mode"])
+                for metric in ("ttft_ms", "tpot_ms", "latency_ms"):
+                    for q in ("p50", "p95", "p99"):
+                        row[metric+"_"+q] = round(cell[metric][q], 3)
+                for field in ("reuse_per_request", "packed_prefill_batches", "packed_mixed_batches",
+                              "packed_prefill_tokens", "packed_decode_tokens", "packed_fallbacks",
+                              "full_tok_s", "interior_tok_s", "backlogged_fraction"):
+                    row[field] = round(cell[field], 5)
+                row["saturated"] = int(cell["backlogged_fraction"] >= 0.9)
+                rows.append(row)
+    with output.open("w", newline="") as dst:
+        writer = csv.DictWriter(dst, fieldnames=rows[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def report(path):
     cells = summarize(path)
     summary = dict(cells=cells, saturation={m: saturation(cells,m) for m in MODES})
@@ -151,7 +186,9 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('worker','model','output'):
         p.add_argument(name, type=Path)
-    p.add_argument('--reference', type=Path, nargs=2, metavar=('P1166_WORKER', 'OUTPUT'))
+    p.add_argument('--reference', type=Path, nargs=2, metavar=('REFERENCE_WORKER', 'OUTPUT'))
+    p.add_argument('--track-prefill', action='store_true',
+                   help='require PREFILL_STATS on both workers and reject packed fallbacks')
     p.add_argument('--requests', type=int, default=64)
     p.add_argument('--repeats', type=int, default=2)
     p.add_argument('--rates', type=float, nargs='+', default=[6,24,64,128])
@@ -169,3 +206,5 @@ if __name__ == '__main__':
     if args.reference:
         validate_pair(args.output, args.reference[1])
         report(args.reference[1])
+        if args.track_prefill:
+            serving_table([(args.reference[1], args.output)], args.output.with_suffix(".paired.csv"))

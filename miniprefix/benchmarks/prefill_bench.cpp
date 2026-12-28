@@ -68,8 +68,8 @@ void accumulate(DecodeProfile& dst,const DecodeProfile& src) {
 
 Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& scheduler,
            const std::vector<Tokens>& texts,Shape shape,bool paged,bool packed,int trial,bool compare,bool operators) {
-    const bool parallel = !compare || operators || packed;
-    const bool optimize = !compare || (operators && packed);
+    const bool parallel = compare ? operators || packed : default_prefill_policy.parallel_attention;
+    const bool optimize = compare ? operators && packed : default_prefill_policy.optimize_operators;
     const bool profile=trial<0;
     const int n=shape.batch, hit=shape.length*shape.percent/100;
     auto mem=std::make_shared<Memory>();
@@ -77,9 +77,9 @@ Sample run(const MpfxDecoder& model,const std::shared_ptr<ProjectionScheduler>& 
     auto single=profile ? std::make_shared<DecodeProfile>() : nullptr;
     const int blocks=(model.plan.context_limit()+15)/16;
     // Historical operator and attention comparisons must not include joint dispatch.
-    const auto dispatch=compare ? PrefillDispatch::Separate : PrefillDispatch::Joint;
+    const auto dispatch=compare ? PrefillDispatch::Separate : default_prefill_policy.dispatch;
     auto runner=paged ? make_paged_quantized_cpu_runner(model,scheduler,
-                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel,optimize,W8A8Tile::Auto,dispatch)
+                      {16,n*blocks+(hit+15)/16,(hit+15)/16},mem,batch,single,parallel,optimize,default_prefill_policy.ffn_tile,dispatch)
                       : make_quantized_cpu_runner(model,scheduler,{SIZE_MAX,mem},batch,single,parallel,optimize,dispatch);
     runner->set_cost_timing(profile);
     Tokens seed(texts[0].begin(),texts[0].begin()+hit);
