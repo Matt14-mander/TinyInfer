@@ -1,5 +1,7 @@
 # P11.7.5 · CPU W8A8 批量 Prefill 验收
 
+本文记录 P11.7.5 的历史行为。后续版本在无依赖时允许[跨越缓存恢复边界组批](../cpu-prefix-batching/README.md)。
+
 [固定批次汇总](comparison.csv) · [持续到达汇总](serving.csv) · [运行清单](manifest.json)
 
 ## 使用

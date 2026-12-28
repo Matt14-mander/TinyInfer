@@ -113,8 +113,26 @@ void ExactPrefixCache::clear() noexcept{
     while(node){auto* next=index_->successor(node);if(node->block>=0)index_->drop_node(pool_,*node);node=next;}
     index_->publication.clear();index_->spare_available={};index_->spare_node={};
 }
+std::size_t ExactPrefixCache::cached_full_pages(const std::vector<std::int32_t>& history) const{
+    const auto width=std::size_t(pool_.config().block_tokens);
+    const auto* parent=&index_->root;
+    std::size_t pages=0;
+    while(pages<history.size()/width){
+        const auto* begin=history.data()+pages*width;
+        const auto found=parent->available.find(Index::Page(begin,begin+width));
+        if(found==parent->available.end())break;
+        parent=found->second;
+        ++pages;
+    }
+    return pages;
+}
+PagedSequence ExactPrefixCache::preview(const std::vector<std::int32_t>& prompt){
+    PagedSequence candidate;
+    lookup(candidate,prompt,false,false);
+    return candidate;
+}
 std::size_t ExactPrefixCache::probe(const std::vector<std::int32_t>& prompt){
-    PagedSequence candidate;return lookup(candidate,prompt,false,false);
+    return preview(prompt).used;
 }
 int ExactPrefixCache::acquire(PagedSequence& lease,const std::vector<std::int32_t>& prompt){
     return lookup(lease,prompt,false,true);

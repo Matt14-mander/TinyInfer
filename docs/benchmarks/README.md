@@ -18,6 +18,7 @@ limitations needed to reproduce a result.
 - [P11.7.4.2.1 AVX-VNNI FFN register tiles and Prefill measurements](cpu-prefill-tiles/README.md)
 - [P11.7.4.2.2 Joint Prefill dispatch, panel balance and 256-row analysis](cpu-prefill-dispatch/README.md)
 - [P11.7.5 W8A8 Prefill acceptance against P11.7.2, serving and logits](cpu-prefill-acceptance/README.md)
+- [P11.8.1 Ordered prefix restore and safe W8A8 batching](cpu-prefix-batching/README.md)
 
 - [P11.6.4 W8A8 cross-request and GQA head parallel attention](cpu-batch-attention/README.md)
 

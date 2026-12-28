@@ -123,6 +123,82 @@ void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
     }
 }
 
+// Exercise the exact lookahead protocol used by Engine, including a decode
+// publisher before new admissions. Check every final vocabulary row against
+// a fresh, independent Dense context, then validate subsequent KV reads.
+void compare_staged(const MpfxDecoder& model,std::shared_ptr<ProjectionScheduler> scheduler,
+                    const char* path) {
+    using Tokens=std::vector<TokenId>;
+    std::ifstream file(path);
+    std::vector<Tokens> prompts;
+    for (std::string line; prompts.size()<4 && std::getline(file,line);) {
+        std::istringstream in(line);
+        std::string kind,name;
+        if (!(in>>kind>>name) || kind!="text") continue;
+        Tokens ids(32);
+        for (auto& id:ids) if (!(in>>id)) throw std::runtime_error("short sample");
+        prompts.push_back(std::move(ids));
+    }
+    if (prompts.size()!=4) throw std::runtime_error("missing samples");
+    std::cout<<"page,hit,mixed,step,row,vocab,identical\n";
+    for (int page:{7,16}) for (int hit:{0,16,17,31}) for (bool mixed:{false,true}) {
+        auto runner=make_paged_quantized_cpu_runner(model,scheduler,{page,128,64});
+        auto ref=make_quantized_cpu_runner(model,scheduler);
+        if (hit) for (auto& prompt:prompts) {
+            runner->create("seed");
+            runner->append("seed",Tokens(prompt.begin(),prompt.begin()+hit));
+            runner->cache_prefix("seed");
+            runner->release("seed");
+        }
+        std::vector<BatchInput> inputs;
+        for (int i=0;i<4;++i) {
+            const auto id=std::to_string(i);
+            const auto& prompt=prompts[i];
+            ref->create(id);
+            if ((mixed && !i ? runner->reserve_request(id,40) : runner->reserve_request(id,40,prompt))!=KvAdmission::Ready)
+                throw std::runtime_error("unexpected admission failure");
+            if (!i) {
+                runner->create(id);
+                if (mixed) {
+                    Tokens history(prompt.begin(),prompt.end()-1);
+                    runner->append(id,history);
+                    ref->append(id,history);
+                    runner->cache_prefix(id);
+                    inputs.push_back({id,{prompt.back()},true});
+                    continue;
+                }
+                if (runner->reuse_prefix(id,prompt)!=std::size_t(hit))
+                    throw std::runtime_error("first row restore");
+            } else if (runner->try_stage_prefix(id,prompt,inputs)!=std::size_t(hit))
+                throw std::runtime_error("unexpected restore barrier");
+            inputs.push_back({id,Tokens(prompt.begin()+hit,prompt.end())});
+        }
+        for (int step=0;step<5;++step) {
+            auto rows=runner->append_batch(inputs);
+            if (!rows || rows->size()!=4) throw std::runtime_error("staged fallback");
+            for (int i=0;i<4;++i) {
+                const auto id=std::to_string(i);
+                if (!step && i) runner->finish_staged_prefix(id,prompts[i]);
+                const bool decode=inputs[i].decode;
+                auto result=ref->append_scheduled(id,decode ? inputs[i].tokens : prompts[i],
+                                                   decode ? SchedulePhase::Decode : SchedulePhase::Prefill);
+                const auto& expected=std::get<std::vector<float>>(result);
+                const auto& row=rows->at(i);
+                if (row.size()!=expected.size() || std::memcmp(row.data(),expected.data(),row.size()*sizeof(float)))
+                    throw std::runtime_error("staged logits mismatch");
+                runner->cache_prefix(id);
+                inputs[i]={id,{TokenId(std::max_element(row.begin(),row.end())-row.begin())},true};
+                std::cout<<page<<','<<hit<<','<<mixed<<','<<step<<','<<i<<','<<row.size()<<",1\n";
+            }
+        }
+        if (runner->stats().prefix_reused_tokens!=std::size_t(hit*(mixed?3:4)) ||
+            runner->prefill_batch_stats().fallbacks || runner->decode_batch_stats().fallbacks)
+            throw std::runtime_error("staged accounting");
+        runner->clear();
+        if (runner->stats().kv_live_blocks) throw std::runtime_error("leaked staged KV");
+    }
+}
+
 void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionScheduler> scheduler,
                      const char* path, std::ostream* dump) {
     using Tokens = std::vector<TokenId>;
@@ -206,14 +282,15 @@ void compare_prefill(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 } // namespace
 
 int main(int argc, char** argv) try {
+    const bool staged = argc==4 && std::string(argv[3])=="staged";
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
     const bool prefill = (argc==4 || argc==5) && std::string(argv[3])=="prefill";
     const bool adaptive = argc == 4 && std::string(argv[3]) == "adaptive";
     const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
-    if (argc != 3 && !paged && !prefix && !batch && !prefill)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|prefill [logits.bin]]");
+    if (argc != 3 && !paged && !prefix && !batch && !prefill && !staged)
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive|staged|prefill [logits.bin]]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
@@ -221,6 +298,7 @@ int main(int argc, char** argv) try {
         ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
         : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
+    if (staged) { compare_staged(model,scheduler,argv[2]); return 0; }
     if (prefill) {
         // Optional row-major FP32 stream for byte comparisons across revisions.
         std::ofstream dump;

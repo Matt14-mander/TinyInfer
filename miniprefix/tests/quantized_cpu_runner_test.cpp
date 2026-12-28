@@ -388,6 +388,48 @@ void prefix_sharing(const MpfxDecoder& model) {
     check(!engine.runner().stats().kv_live_blocks);
 }
 
+void ordered_prefill(const MpfxDecoder& model) {
+    auto scheduler=std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
+    for (int cache:{1,12}) {
+        Engine engine(make_paged_quantized_cpu_runner(model,scheduler,{4,32,cache}),{4,48,12,19});
+        auto& r=engine.runner();
+        engine.submit({"a",{1,2,3,4,5},{1}});
+        engine.submit({"b",{10,11,12,13,14},{1}});
+        engine.submit({"c",{1,2,3,4,5,6},{1}});
+        check(engine.step() && engine.idle() && !engine.failed());
+        auto events=engine.poll_events();
+        check(events.size()==3 && events[0].request_id=="a" && events[1].request_id=="b" &&
+              events[2].request_id=="c");
+        // C observes A's newly published tail, unless B has evicted it.
+        check(engine.last_step_stats().prefix_reused_tokens==(cache==1 ? 0u : 5u));
+        check(r.prefill_batch_stats().prefill_batches==(cache==1 ? 0u : 1u));
+        check(r.cost_stats().cow_pages==(cache==1 ? 0u : 1u));
+        if (cache==12) {
+            const auto before=r.prefill_batch_stats();
+            engine.submit({"d",{1,2,3,4,5,6},{2}});
+            engine.submit({"e",{10,11,12,13,14},{2}});
+            check(engine.step() && !engine.failed());
+            check(r.prefill_batch_stats().prefill_batches==before.prefill_batches+1 &&
+                  engine.last_step_stats().prefix_reused_tokens==9);
+            engine.submit({"f",{30,31,32},{1}});
+            check(engine.step() && engine.idle() && !engine.failed());
+            check(r.prefill_batch_stats().mixed_batches==before.mixed_batches+1);
+            check(!r.prefill_batch_stats().fallbacks && !r.stats().live_sequences);
+        }
+        engine.shutdown();
+        check(!r.stats().kv_live_blocks && !r.capacity_ledger().committed_blocks);
+    }
+    // A Decode row can extend a partial prefix. Its follower must wait for
+    // publication before deciding how many prompt tokens to append.
+    Engine e(make_paged_quantized_cpu_runner(model,scheduler,{4,24,8}),{2,12,8,19});
+    e.submit({"source",{1,2,3},{2}});
+    check(e.step() && !e.failed());
+    auto token=e.poll_events().at(0).token_id.value();
+    e.submit({"follow",{1,2,3,token,11},{1}});
+    check(e.step() && !e.failed() && e.idle());
+    check(e.last_step_stats().prefix_reused_tokens==4 && !e.runner().prefill_batch_stats().mixed_batches);
+}
+
 void ragged_prefill(const MpfxDecoder& model) {
     auto scheduler = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(3));
     auto alloc = std::make_shared<FailOnce>();
@@ -811,6 +853,7 @@ void segmented_attention() {
     model.plan.preinterleave_w8a8();
     decode_batches(model);
     variable_batches(model);
+    ordered_prefill(model);
     ragged_prefill(model);
     prefix_sharing(model);
     const std::vector<TokenId> ids{4,16,7,8,2,10,11,3,0,24,25,18,15,6,41,23,21,29,1};

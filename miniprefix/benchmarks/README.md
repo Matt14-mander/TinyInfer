@@ -3,6 +3,9 @@
 CPU W8A8 的跨版本比较使用 `prefill_acceptance.py` 交替运行两个构建。
 `cpu_sustained.py --track-prefill` 记录纯 Prefill、混合批次和回退次数，两个 Worker 都需要支持 PREFILL_STATS。
 见 [P11.7 复现命令与结果](../../docs/benchmarks/cpu-prefill-acceptance/README.md)。
+对相同缓存工作量的配对实验，加 `--verify-cache` 检查两版命中、淘汰、发布和 COW 计数。
+`packed_prefill_fraction` 为实际计算的提示 Token 中进入纯 Prefill 或混合批次的比例。
+见 [P11.8.1 复现命令与结果](../../docs/benchmarks/cpu-prefix-batching/README.md)。
 
 状态：baseline.py 已建立 SmolLM2-135M-Instruct FP32 原生 CPU/CUDA 首个端到端基线，
 见 docs/baseline.md 的测量协议与 docs/acceptance/baseline-smollm2-fp32.md 的冻结结果。

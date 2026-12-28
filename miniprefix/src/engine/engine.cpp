@@ -127,7 +127,13 @@ bool Engine::step(){
             auto& s=active_[work.active_index];auto& r=s.request;
             try{
                 if(restore_failure && i==failed_restore_at)std::rethrow_exception(restore_failure);
-                if(!s.resident)restore_prefix(s);
+                if(s.staged){
+                    // The preceding row has now published in scheduler order.
+                    // Use the original lookup metadata even if COW already committed.
+                    runner_->finish_staged_prefix(r.id,r.prompt_token_ids);
+                    step_stats_.prefix_reused_tokens+=s.prefilled;
+                    s.staged=false;
+                }else if(!s.resident)restore_prefix(s);
                 if(i>=group_end){
                     results.reset();
                     group_begin=i;
@@ -136,6 +142,7 @@ bool Engine::step(){
                     if(i+1<order.size() && (packed || work.phase==SchedulePhase::Decode)){
                         auto probe=plan;
                         std::vector<BatchInput> chunks;
+                        bool staged=false;
                         for(std::size_t j=i;j<order.size() && probe.has_budget();++j){
                             // A shortened group must not probe/execute across an
                             // already recorded restore failure on the next group.
@@ -143,11 +150,23 @@ bool Engine::step(){
                             const auto phase=order[j].phase;
                             auto& candidate=active_[order[j].active_index];
                             if(!packed && phase!=SchedulePhase::Decode)break;
+                            // Only extend a staged group through another proven
+                            // restore. An unchecked resident could force eviction.
+                            if(staged && candidate.resident)break;
                             if(!candidate.resident){
-                                // A prior row may publish or evict the exact prefix
-                                // this request will restore. Flush before its lookup.
-                                if(prefix_cache_enabled_ || !packed)break;
-                                try{restore_prefix(candidate);}
+                                if(!packed)break;
+                                try{
+                                    if(prefix_cache_enabled_){
+                                        auto& request=candidate.request;
+                                        const auto reused=runner_->try_stage_prefix(request.id,request.prompt_token_ids,chunks);
+                                        if(!reused)break;
+                                        candidate.resident=true;
+                                        if(*reused>=request.prompt_token_ids.size())
+                                            throw std::runtime_error("invalid staged prefix range");
+                                        candidate.prefilled=*reused;
+                                        candidate.staged=staged=true;
+                                    }else restore_prefix(candidate);
+                                }
                                 catch(...){
                                     restore_failure=std::current_exception();
                                     failed_restore_at=j;

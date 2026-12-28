@@ -107,6 +107,21 @@ public:
         pages_->manager.reuse_prefix(id, prompt);
         return ctx.restore_prefix();
     }
+    std::optional<std::size_t> try_stage_prefix(const RequestId& id,const std::vector<TokenId>& prompt,
+                                                 const std::vector<BatchInput>& prior) override {
+        if (!pages_ || !pages_->manager.can_stage_prefix(id,prompt,prior)) return std::nullopt;
+        create(id);
+        try {
+            pages_->manager.stage_prefix(id,prompt);
+            return empty_target(id).restore_prefix();
+        } catch (...) {
+            release(id);
+            throw;
+        }
+    }
+    void finish_staged_prefix(const RequestId& id,const std::vector<TokenId>& prompt) override {
+        pages_->manager.finish_staged_prefix(id,prompt);
+    }
     void fork_sequence(const RequestId& source, const RequestId& target) override {
         if (!pages_) throw std::logic_error("fork unsupported");
         auto& ctx = empty_target(target);

@@ -43,6 +43,15 @@ def counters(engine, track_prefill=False):
                 **{'decode_'+k: v for k, v in engine.decode_batch_stats().items()})
 
 
+def packed_fraction(requests, counters):
+    """Fraction of actually computed Prefill tokens in pure or mixed batches."""
+    work = sum(len(r["prompt_tokens"]) for r in requests) - counters["prefix_reused_tokens"]
+    packed = counters["packed_prefill_tokens"]
+    if work < len(requests) or not 0 <= packed <= work or not requests:
+        raise ValueError("invalid packed Prefill accounting")
+    return packed / work
+
+
 def verify(mode, requests, delta):
     if mode not in MODES:
         raise ValueError("invalid cache mode")
@@ -108,6 +117,7 @@ def run(args, reference=None):
                                   metrics=metrics(sample, CONFIG['batch_size']), requests=sample['requests'],
                                   steps=[[s['start_ms'], s['end_ms']] for s in sample['steps']])
                     if track:
+                        record["metrics"]["packed_prefill_fraction"] = packed_fraction(requests, delta)
                         for k, v in delta.items():
                             if k.startswith("packed_"):
                                 record["metrics"][k] = v
@@ -148,6 +158,22 @@ def validate_pair(left, right):
             raise ValueError('missing or extra runs')
 
 
+def validate_cache_pair(base, final):
+    """Only for fixed prompts that must give the same cache work across revisions."""
+    validate_pair(base, final)
+    keys = ("prefix_hits", "prefix_misses", "prefix_reused_tokens", "prefix_evictions",
+            "kv_cached_blocks", "lookup_calls", "publish_calls", "forward_tokens",
+            "cow_pages", "cow_bytes", "packed_fallbacks", "decode_fallbacks")
+    with gzip.open(base, "rt") as a, gzip.open(final, "rt") as b:
+        next(a)
+        next(b)
+        for x, y in zip(a, b):
+            left, right = json.loads(x)["counters"], json.loads(y)["counters"]
+            for key in keys:
+                if left[key] != right[key]:
+                    raise ValueError(f"cache work differs: {key}")
+
+
 def serving_table(paths, output):
     """Flatten matched runs, keeping each load and measurement window explicit."""
     rows = []
@@ -156,8 +182,16 @@ def serving_table(paths, output):
         for version, path in (("base", base), ("final", final)):
             with gzip.open(path, "rt", encoding="utf-8") as stream:
                 header = json.loads(next(stream))
-            if not header.get("track_prefill"):
-                raise ValueError("need --track-prefill on both revisions")
+                if not header.get("track_prefill"):
+                    raise ValueError("need --track-prefill on both revisions")
+                fractions = {}
+                # Also supports runs recorded before the derived fraction was added.
+                for line in stream:
+                    run = json.loads(line)
+                    prompts = arrivals(header["prompts"], header["requests"], run["rate"],
+                                       header["seed"]+run["repeat"])
+                    fractions.setdefault((run["rate"], run["mode"]), []).append(
+                        packed_fraction(prompts, run["counters"]))
             for cell in summarize(path):
                 row = dict(version=version, requests=header["requests"], repeats=header["repeats"],
                            rate=cell["rate"], mode=cell["mode"])
@@ -168,6 +202,8 @@ def serving_table(paths, output):
                               "packed_prefill_tokens", "packed_decode_tokens", "packed_fallbacks",
                               "full_tok_s", "interior_tok_s", "backlogged_fraction"):
                     row[field] = round(cell[field], 5)
+                coverage = fractions[cell["rate"], cell["mode"]]
+                row["packed_prefill_fraction"] = round(statistics.median(coverage), 6)
                 row["saturated"] = int(cell["backlogged_fraction"] >= 0.9)
                 rows.append(row)
     with output.open("w", newline="") as dst:
@@ -189,6 +225,8 @@ if __name__ == '__main__':
     p.add_argument('--reference', type=Path, nargs=2, metavar=('REFERENCE_WORKER', 'OUTPUT'))
     p.add_argument('--track-prefill', action='store_true',
                    help='require PREFILL_STATS on both workers and reject packed fallbacks')
+    p.add_argument('--verify-cache', action='store_true',
+                   help='also require identical prefix, eviction and COW counters on the paired workload')
     p.add_argument('--requests', type=int, default=64)
     p.add_argument('--repeats', type=int, default=2)
     p.add_argument('--rates', type=float, nargs='+', default=[6,24,64,128])
@@ -201,10 +239,15 @@ if __name__ == '__main__':
     if args.reference and (args.reference[0].resolve()==args.worker.resolve()
                            or args.reference[1].resolve()==args.output.resolve()):
         p.error('reference requires a separate legacy worker and output')
+    if args.verify_cache and not (args.reference and args.track_prefill):
+        p.error('--verify-cache requires --reference and --track-prefill')
     run(args, args.reference)
     report(args.output)
     if args.reference:
-        validate_pair(args.output, args.reference[1])
+        if args.verify_cache:
+            validate_cache_pair(args.reference[1], args.output)
+        else:
+            validate_pair(args.output, args.reference[1])
         report(args.reference[1])
         if args.track_prefill:
             serving_table([(args.reference[1], args.output)], args.output.with_suffix(".paired.csv"))

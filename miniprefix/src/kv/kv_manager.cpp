@@ -110,6 +110,65 @@ void KVManager::fork_sequence(const RequestId& source,const RequestId& target){
     for(int block:snapshot.blocks)pool_.retain(block);
     destination=std::move(snapshot);
 }
+bool KVManager::can_stage_prefix(const RequestId& id,const std::vector<TokenId>& prompt,
+                                 const std::vector<BatchInput>& prior){
+    require_idle();
+    const auto pending=admission_prefixes_.find(id);
+    if(!config().prefix_cache_blocks || prior.empty() || contains(id) ||
+       pending==admission_prefixes_.end() || prompt.empty() || prompt.size()>std::size_t(context_))return false;
+    const auto width=std::size_t(config().block_tokens);
+    const auto match=prefix_.preview(prompt);
+    // Do not replace a guaranteed lease speculatively. Restoring the same
+    // full pages and possibly a partial tail preserves the admission ledger.
+    const auto& pins=pending->second.blocks;
+    if(std::size_t(match.used)/width!=pins.size() ||
+       !std::equal(pins.begin(),pins.end(),match.blocks.begin()))return false;
+
+    // No physical reclamation may cross a delayed LRU touch. Charge each
+    // touched partial page as private and ignore releases earlier in the group.
+    auto free=pool_.free_blocks();
+    auto slots=std::size_t(config().prefix_cache_blocks)-prefix_.size();
+    const auto pages=[width](std::size_t n){return n/width+std::size_t(n%width!=0);};
+    const auto need=pages(prompt.size())-pins.size();
+    if(need>free)return false;
+    free-=need;
+    for(const auto& input:prior){
+        const auto& seq=sequence(input.id);
+        auto history=seq.tokens;
+        history.insert(history.end(),input.tokens.begin(),input.tokens.end());
+        const auto growth=pages(history.size())-seq.tokens.size()/width;
+        if(growth>free)return false;
+        free-=growth;
+        // Overestimate publications, even for unfinished chunks. Existing
+        // full edges only move in LRU. New edges must not improve OR tie
+        // a partial lookup (a tie can change its physical COW source).
+        const auto cached=prefix_.cached_full_pages(history);
+        const auto additions=pages(history.size())-cached;
+        if(additions>slots)return false;
+        slots-=additions;
+        const auto limit=std::min(history.size(),prompt.size()-1);
+        std::size_t common=0;
+        while(common<limit && history[common]==prompt[common])++common;
+        if(common>cached*width && common>=std::size_t(match.used))return false;
+    }
+    return true;
+}
+
+std::size_t KVManager::stage_prefix(const RequestId& id,const std::vector<TokenId>& prompt){
+    auto& state=idle_state(id);
+    if(state.staged || !admission_prefixes_.count(id))throw std::logic_error("invalid staged restore");
+    state.staged.emplace();
+    try{return reuse_prefix(id,prompt);}
+    catch(...){state.staged.reset();throw;}
+}
+void KVManager::finish_staged_prefix(const RequestId& id,const std::vector<TokenId>& prompt){
+    auto& staged=idle_state(id).staged;
+    if(!staged || staged->tokens.size()>=prompt.size() ||
+       !std::equal(staged->tokens.begin(),staged->tokens.end(),prompt.begin()))
+        throw std::logic_error("invalid staged prefix");
+    prefix_.record_reuse(*staged,prompt);
+    staged.reset();
+}
 std::size_t KVManager::reuse_prefix(const RequestId& id,const std::vector<TokenId>& prompt){
     if(prompt.empty()||prompt.size()>std::size_t(context_))throw std::invalid_argument("invalid prefix context");
     for(auto token:prompt)if(token<0||token>=vocabulary_)throw std::invalid_argument("invalid prefix token");
@@ -135,7 +194,10 @@ std::size_t KVManager::reuse_prefix(const RequestId& id,const std::vector<TokenI
         }else pool_.release(candidate);
         if(!sequence.used){sequence=std::move(pinned);pinned={};}
         else pool_.release(pinned);
-        prefix_.record_reuse(sequence,prompt);return sequence.used;
+        auto& staged=sequences_.at(id).staged;
+        if(staged)*staged=sequence;
+        else prefix_.record_reuse(sequence,prompt);
+        return sequence.used;
     }
     const auto count=prefix_.reuse(sequence,prompt);
     const auto reservation=reservations_.find(id);
@@ -347,7 +409,9 @@ void KVManager::Append::rollback() noexcept{
     }
 }
 void KVManager::reset_sequence(const RequestId& id){
-    auto& sequence=idle_state(id).sequence;auto pending=admission_prefixes_.find(id);
+    auto& state=idle_state(id);
+    state.staged.reset();
+    auto& sequence=state.sequence;auto pending=admission_prefixes_.find(id);
     if(pending==admission_prefixes_.end()){pool_.release(sequence);return;}
     // Preserve credited immutable pages across backend restoration failure/reset.
     if(sequence.used){

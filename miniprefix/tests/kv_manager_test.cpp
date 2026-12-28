@@ -11,6 +11,68 @@ template<class F> void rejects(F&& operation){
 void commit(KVManager& manager,const RequestId& id,std::vector<TokenId> tokens){
     auto append=manager.prepare_append(id,tokens);append.copy_shared_tail([](std::size_t,std::size_t,std::size_t){});append.commit();
 }
+void staged_lookup_order(){
+    KVManager kv({4,12,3},1,1,16,100);
+    auto publish=[&](int token){
+        kv.create("seed");commit(kv,"seed",{token,2,3});kv.cache_prefix("seed");kv.release("seed");
+    };
+    publish(1);
+    const std::vector<TokenId> prompt{1,2,3,4};
+    kv.create("a");
+    assert(kv.reserve_request("b",4,prompt)==KvAdmission::Ready);
+    const auto before=kv.stats();
+    // Same-length ties can select a different physical page. A strictly
+    // shorter competing edge cannot change the three-token hit.
+    assert(!kv.can_stage_prefix("b",prompt,{{"a",{1,2,3,9}}}));
+    assert(kv.can_stage_prefix("b",prompt,{{"a",{1,2,9}}}));
+    assert(kv.can_stage_prefix("b",prompt,{{"a",{9}}}));
+    assert(kv.stats().prefix_hits==before.prefix_hits && kv.stats().prefix_misses==before.prefix_misses);
+    kv.create("b");assert(kv.stage_prefix("b",prompt)==3);
+    const auto original=kv.sequence("b").blocks;
+    const std::vector<BatchInput> rows{{"a",{9}},{"b",{4}}};
+    {
+        auto tx=kv.prepare_batch(rows);
+        assert(tx.size()==2 && tx[1]->tail_copy());
+        rejects([&]{tx[1]->copy_shared_tail([](auto,auto,auto){throw std::runtime_error("copy");});});
+    }
+    assert(kv.sequence("a").used==0 && kv.sequence("b").blocks==original &&
+           kv.sequence("b").used==3 && kv.stats().kv_live_blocks==1);
+    auto tx=kv.prepare_batch(rows);
+    for(auto& t:tx){t->copy_shared_tail([](auto,auto,auto){});t->commit();}
+    kv.cache_prefix("a");
+    assert(kv.stats().prefix_hits==0 && kv.sequence("b").blocks!=original);
+    kv.finish_staged_prefix("b",prompt);
+    rejects([&]{kv.finish_staged_prefix("b",prompt);});
+    kv.cache_prefix("b");
+    kv.release("a");kv.release("b");
+    assert(kv.stats().prefix_hits==1 && kv.stats().prefix_reused_tokens==3);
+    // A was published before the original tail was touched, so it is oldest.
+    publish(8);
+    assert(kv.stats().prefix_evictions==1 && kv.probe_prefix({9,2})==0);
+    kv.clear();
+    assert(kv.stats().kv_live_blocks==0 && kv.capacity_ledger().committed_blocks==0);
+}
+void staged_lookup_barriers(){
+    for(int pressure:{0,1,2}){
+        KVManager kv({4,pressure==2?2:12,pressure==1?1:2},1,1,16,100);
+        kv.create("seed");commit(kv,"seed",{1,2,3});kv.cache_prefix("seed");kv.release("seed");
+        kv.create("a");
+        const std::vector<TokenId> prompt{1,2,3,4};
+        assert(kv.reserve_request("b",4,prompt)==KvAdmission::Ready);
+        assert(kv.can_stage_prefix("b",prompt,{{"a",{8}}})==(pressure==0));
+        assert(kv.stats().prefix_evictions==0 && kv.stats().kv_live_blocks==1 && !kv.contains("b"));
+        kv.release_reservation("b");kv.clear();
+    }
+    KVManager kv({4,12,6},1,1,16,100);
+    const std::vector<TokenId> p{1,2,3,4,5};
+    kv.create("s");commit(kv,"s",{1,2,3,4});kv.cache_prefix("s");kv.release("s");
+    assert(kv.reserve_request("b",5,p)==KvAdmission::Ready);
+    kv.create("a");commit(kv,"a",{1,2,3,4});
+    assert(kv.can_stage_prefix("b",p,{{"a",{5},true}})); // existing full key
+    kv.clear_prefix_cache();
+    assert(!kv.can_stage_prefix("b",p,{{"a",{5},true}})); // admission lease only
+    kv.create("b");assert(kv.reuse_prefix("b",p)==4);
+}
 void adaptive_plans(){
     KVManager m({2,10,8},1,1,32,100);
     m.create("seed");commit(m,"seed",std::vector<TokenId>(16,1));m.cache_prefix("seed");m.release("seed");
@@ -354,6 +416,6 @@ void impossible_reservation_and_cache_off(){
     }
 }
 }
-int main(){adaptive_plans();batch_reference_accounting();batch_space_preparation();shared_restore_fallback();shared_admission();shared_capacity_foundation();reservations();transactions();prefix_and_reset();exhaustion();capacity_and_lru();pinned_victim_then_free_page();
+int main(){staged_lookup_order();staged_lookup_barriers();adaptive_plans();batch_reference_accounting();batch_space_preparation();shared_restore_fallback();shared_admission();shared_capacity_foundation();reservations();transactions();prefix_and_reset();exhaustion();capacity_and_lru();pinned_victim_then_free_page();
     rollback_keeps_eviction_effects();impossible_reservation_and_cache_off();
     std::cout<<"KVManager transactions, shared leases, reset, stats and exhaustion passed\n";}

@@ -48,6 +48,14 @@ public:
     // Share committed history, including a partial tail, into an existing empty target.
     virtual void fork_sequence(const RequestId&,const RequestId&){throw std::logic_error("fork unsupported");}
     virtual std::size_t reuse_prefix(const RequestId&,const std::vector<TokenId>&){return 0;}
+    // Optional ordered lookahead. A decline has no side effects. Success
+    // creates the context and restores KV, deferring cache accounting until
+    // the original scheduler position (possibly after batched COW).
+    virtual std::optional<std::size_t> try_stage_prefix(const RequestId&,const std::vector<TokenId>&,
+                                                        const std::vector<BatchInput>&){return std::nullopt;}
+    virtual void finish_staged_prefix(const RequestId&,const std::vector<TokenId>&){
+        throw std::logic_error("no staged prefix");
+    }
     // Publish pages, including a partial tail, of committed input history only; sampled output has no KV yet.
     virtual void cache_prefix(const RequestId&){}
     virtual void clear_prefix_cache(){}

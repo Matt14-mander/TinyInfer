@@ -4,11 +4,19 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from miniprefix.benchmarks.cpu_sustained import saturation, validate_pair, verify
+from miniprefix.benchmarks.cpu_sustained import packed_fraction, saturation, validate_cache_pair, validate_pair, verify
 from miniprefix.benchmarks.decode_tail import OTHER, PROJECTIONS, paired, point, replay, summarize
 
 
 class ServingTests(unittest.TestCase):
+    def test_packed_fraction(self):
+        requests = [dict(prompt_tokens=[1, 2, 3])] * 2
+        counts = dict(prefix_reused_tokens=2, packed_prefill_tokens=3)
+        self.assertEqual(packed_fraction(requests, counts), .75)
+        for packed in (-1, 5):
+            with self.assertRaises(ValueError):
+                packed_fraction(requests, dict(counts, packed_prefill_tokens=packed))
+
     def test_accounting(self):
         requests = [dict(prompt_tokens=[1, 2, 3], max_new_tokens=2)] * 2
         for mode, reused in [('off', 0), ('cold', 2), ('hot', 4)]:
@@ -37,6 +45,29 @@ class ServingTests(unittest.TestCase):
             write(right, 3)
             with self.assertRaises(ValueError):
                 validate_pair(left, right)
+
+    def test_cache_behavior_is_paired_even_with_same_tokens(self):
+        def write(path, cow):
+            counts = dict.fromkeys(("prefix_hits", "prefix_misses", "prefix_reused_tokens",
+                                    "prefix_evictions", "kv_cached_blocks", "lookup_calls",
+                                    "publish_calls", "forward_tokens", "cow_pages", "cow_bytes",
+                                    "packed_fallbacks", "decode_fallbacks"), 0)
+            counts["cow_bytes"] = cow
+            with gzip.open(path, "wt") as out:
+                print(json.dumps(dict(worker_sha256=path.name, policy="blocking", rates=[12],
+                                      repeats=1, requests=1)), file=out)
+                for mode in ("off", "cold", "hot"):
+                    print(json.dumps(dict(rate=12, repeat=0, mode=mode, counters=counts,
+                                         requests=[dict(request_id="r", arrival_ms=2, tokens=[1])])), file=out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp)/"a.gz", Path(tmp)/"b.gz"
+            write(a, 0)
+            write(b, 0)
+            validate_cache_pair(a, b)
+            write(b, 128)
+            with self.assertRaisesRegex(ValueError, "cow_bytes"):
+                validate_cache_pair(a, b)
 
     def test_saturation_requires_backlog(self):
         cells = [dict(mode='cold', rate=r, interior_tok_s=v, backlogged_fraction=b)

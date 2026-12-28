@@ -49,7 +49,12 @@ struct BatchSpaceStats {
 // Owns sequence metadata, page references and prefix leases. Payload, device
 // tables, streams and completion stay in the backend. Single-threaded API.
 class KVManager {
-    struct State {PagedSequence sequence;bool appending=false;};
+    struct State {
+        PagedSequence sequence;
+        bool appending=false;
+        // Metadata only. Does not own references. Preserve pre-COW block IDs.
+        std::optional<PagedSequence> staged;
+    };
     int layers_,width_,context_,vocabulary_;
     KvBlockPool pool_;
     ExactPrefixCache prefix_;
@@ -122,6 +127,10 @@ public:
     void create(const RequestId& id);
     void fork_sequence(const RequestId& source,const RequestId& target);
     std::size_t reuse_prefix(const RequestId& id,const std::vector<TokenId>& prompt);
+    // Read-only proof for crossing an initially nonresident request.
+    bool can_stage_prefix(const RequestId&,const std::vector<TokenId>&,const std::vector<BatchInput>& prior);
+    std::size_t stage_prefix(const RequestId&,const std::vector<TokenId>&);
+    void finish_staged_prefix(const RequestId&,const std::vector<TokenId>&);
     void cache_prefix(const RequestId& id);
     void clear_prefix_cache();
     Append prepare_append(const RequestId& id,const std::vector<TokenId>& tokens);

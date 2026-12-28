@@ -30,6 +30,11 @@ public:
     int reuse(PagedSequence& sequence,const std::vector<std::int32_t>& prompt);
     // Probe has no reference, LRU or statistics side effects. It is not a guarantee.
     std::size_t probe(const std::vector<std::int32_t>& prompt);
+    // Non-owning lookup used only within a synchronous plan.
+    PagedSequence preview(const std::vector<std::int32_t>& prompt);
+    // Number of consecutive exact, live full edges. A longer or shorter
+    // partial match does not prove publication will only touch existing keys.
+    std::size_t cached_full_pages(const std::vector<std::int32_t>& history) const;
     // Acquire references into an empty sequence without touching LRU/statistics.
     // Caller releases with the same pool; the pool must outlive the lease.
     int acquire(PagedSequence& lease,const std::vector<std::int32_t>& prompt);

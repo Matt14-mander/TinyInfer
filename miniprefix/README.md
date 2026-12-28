@@ -18,6 +18,8 @@ Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmark
 参见 [P11.7 批量 Prefill 使用与综合验收](../docs/benchmarks/cpu-prefill-acceptance/README.md)，含多请求示例、默认策略和持续到达对照。
 两种后端也支持[变长 Prefill 与混合批次](../docs/benchmarks/cpu-ragged-prefill/README.md)。
 只计算各请求本次追加的 Token，可用 `NativeEngine.prefill_batch_stats()` 查看纯 Prefill、混合批次和回退计数。
+开启前缀缓存的分页 W8A8 后端会[检查前缀依赖并安全组批](../docs/benchmarks/cpu-prefix-batching/README.md)。
+前序发布可能改变匹配、需要淘汰或页空间不足时，仍先完成前序请求的本次追加和发布。
 批量投影可以缩短整批处理时间，但排在前面的请求可能更晚拿到首个 Token。
 详见 [SmolLM2 Prefill 对照与瓶颈分析](../docs/benchmarks/cpu-prefill-profile/README.md)。
 批量 Prefill 和混合批次默认在同一个线程池内[跨请求与 GQA 查询头并行](../docs/benchmarks/cpu-prefill-attention/README.md)。
