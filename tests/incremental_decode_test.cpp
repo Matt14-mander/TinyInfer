@@ -769,6 +769,27 @@ void thread_pool_contract(cpu::ThreadPolicy policy, unsigned spin_us = 0,
 }
 
 void spin_budget() {
+    cpu::detail::DispatchPressure pressure;
+    pressure.observe(1000000);
+    require(!pressure.high, "single outlier triggered backoff");
+    for (int i=0; i<8; ++i) pressure.observe(150);
+    require(pressure.high && pressure.lanes(4, 2048, true)==2, "missing load backoff");
+    for (int i=0; i<32; ++i) pressure.observe(1);
+    require(!pressure.high && pressure.lanes(4, 2048, false)==4 &&
+            pressure.lanes(4, 256, false)==1, "load recovery");
+    cpu::ThreadPool pool(4,cpu::ThreadPolicy::Fixed,cpu::CoreAffinity::Unbound,8,cpu::SpinPolicy::LoadAware);
+    require(pool.load_aware() && pool.attention_threads(4,512)==1, "short attention");
+    for (int i=0; i<2; ++i) {
+        pool.begin_dispatch_profile();
+        pool.parallel_for(4, [](auto, auto){});
+        auto sample = pool.end_dispatch_profile();
+        require(sample.submissions==1 && sample.migrations==0 && sample.worker_budget_us<=24,
+                "load profile reset or cap");
+#if defined(_WIN32) || defined(__linux__)
+        require(sample.cpu_samples==4, "missing participant CPUs");
+#endif
+        pool.parallel_for(3, [](auto, auto){});
+    }
     cpu::detail::SpinHistory history;
     require(!history.budget(0, 4, 0) && !history.budget(40, 1, 0), "zero or serial spin");
     const auto hot = history.budget(40, 4, 0);
@@ -1462,6 +1483,8 @@ int main() {
     spin_budget();
     spin_transitions(cpu::SpinPolicy::Fixed);
     spin_transitions(cpu::SpinPolicy::Adaptive);
+    thread_pool_contract(cpu::ThreadPolicy::Fixed, 8, cpu::SpinPolicy::LoadAware);
+    spin_transitions(cpu::SpinPolicy::LoadAware);
     hybrid_teams();
     projection_scheduler();
     adaptive_teams();

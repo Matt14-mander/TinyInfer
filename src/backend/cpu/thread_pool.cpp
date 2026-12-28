@@ -20,6 +20,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
 #endif
 
 namespace tinyinfer::cpu {
@@ -97,7 +99,10 @@ struct ThreadPool::Impl {
         bool parked = false; // Protected by state, including the transition to wait.
     };
     const unsigned spin_us;
-    const bool adaptive;
+    const bool adaptive, load_aware;
+    detail::DispatchPressure pressure;
+    std::atomic<bool> congested{false};
+    unsigned current_cap = 0;
     std::vector<Signal> signals;
     std::atomic<std::size_t> remaining{0};
     std::atomic<bool> stopping{false};
@@ -108,10 +113,12 @@ struct ThreadPool::Impl {
     Impl(std::size_t threads, ThreadPolicy mode, CoreAffinity affinity, unsigned spin, SpinPolicy wait)
         : policy(mode), cpus(core_cpus(affinity)), wake(mode != ThreadPolicy::Fixed && threads
                                 ? 1 + (threads - 1) / group_size : 0),
-          spin_us(spin), adaptive(wait == SpinPolicy::Adaptive), signals(spin ? threads : 0) {
+          spin_us(spin), adaptive(wait != SpinPolicy::Fixed),
+          load_aware(wait == SpinPolicy::LoadAware), signals(spin ? threads : 0) {
         if (!threads) throw std::invalid_argument("thread count must be positive");
         if (affinity != CoreAffinity::Unbound && cpus.size() < threads)
             throw std::invalid_argument("insufficient allowed cores for requested affinity");
+        if (load_aware) stamps.resize(threads);
         workers.reserve(threads - 1);
         try {
             for (std::size_t id = 1; id < threads; ++id) {
@@ -150,7 +157,13 @@ struct ThreadPool::Impl {
         return std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
     }
 
-    struct alignas(64) Stamp { Clock::time_point time; unsigned budget = 0; };
+    struct alignas(64) Stamp {
+        Clock::time_point time;
+        unsigned budget = 0;
+        int cpu = -1;
+        std::size_t samples = 0, moves = 0;
+    };
+    bool profiling = false;
     std::vector<Stamp> stamps;
     DispatchProfile profile{};
     std::size_t trace_limit = 0;
@@ -160,17 +173,36 @@ struct ThreadPool::Impl {
         if (stamps.empty() || team <= 1) return;
         auto last = stamps[1].time;
         for (std::size_t id = 2; id < team; ++id) last = std::max(last, stamps[id].time);
+        const std::uint64_t ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(last - stamps[0].time).count();
+        if (load_aware) {
+            pressure.observe(ns / 1000);
+            congested.store(pressure.high, std::memory_order_relaxed);
+        }
+        if (!profiling) return;
         for (std::size_t id = 1; id < team; ++id) profile.worker_budget_us += stamps[id].budget;
         profile.worker_tasks += team - 1;
         ++profile.submissions;
-        const std::uint64_t ns =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(last - stamps[0].time).count();
         profile.last_worker_ns += ns;
         if (trace.size() < trace_limit) trace.push_back({team, ns});
     }
 
     void execute(std::size_t id) {
         if (id && !stamps.empty()) stamps[id].time = Clock::now();
+        if (profiling) {
+            int cpu = -1;
+#ifdef _WIN32
+            cpu = static_cast<int>(GetCurrentProcessorNumber());
+#elif defined(__linux__)
+            cpu = sched_getcpu();
+#endif
+            if (cpu >= 0) {
+                auto& sample = stamps[id];
+                if (sample.cpu >= 0 && sample.cpu != cpu) ++sample.moves;
+                sample.cpu = cpu;
+                ++sample.samples;
+            }
+        }
         const auto base = count / team, extra = count % team;
         const auto begin = id * base + std::min(id, extra);
         const auto end = begin + base + (id < extra);
@@ -225,7 +257,7 @@ struct ThreadPool::Impl {
                 // Exclude wake-up latency: sleeping must not bias future
                 // predictions towards even shorter spin budgets.
                 if (finished != Clock::time_point{}) history.observe(elapsed_us(finished, published), spin_us);
-                budget = history.budget(spin_us, team, gap_us, previous_team == team);
+                budget = history.budget(current_cap, team, gap_us, previous_team == team);
             }
             if (!stamps.empty()) stamps[id].budget = budget;
             execute(id);
@@ -293,20 +325,35 @@ ThreadPool::CallerBinding::~CallerBinding() {
 #endif
 }
 
+bool ThreadPool::load_aware() const noexcept { return impl_->load_aware; }
+
+std::size_t ThreadPool::attention_threads(std::size_t limit, std::size_t work) const noexcept {
+    if (!load_aware()) return limit;
+    return detail::DispatchPressure::lanes(limit, work, impl_->congested.load(std::memory_order_relaxed));
+}
+
 void ThreadPool::begin_dispatch_profile(std::size_t trace_limit) {
     if (in_team) throw std::logic_error("cannot change profiling during a task");
     std::lock_guard<std::mutex> lock(impl_->submit);
     impl_->trace.reserve(trace_limit);
     impl_->trace.clear();
     impl_->trace_limit = trace_limit;
-    impl_->stamps.resize(size());
+    impl_->stamps.assign(size(), {});
+    impl_->profiling = true;
     impl_->profile = {};
 }
 
 ThreadPool::DispatchProfile ThreadPool::end_dispatch_profile(std::vector<DispatchSample>* trace) {
     if (in_team) throw std::logic_error("cannot change profiling during a task");
     std::lock_guard<std::mutex> lock(impl_->submit);
-    impl_->stamps.clear();
+    if (impl_->profiling) {
+        for (const auto& stamp : impl_->stamps) {
+            impl_->profile.cpu_samples += stamp.samples;
+            impl_->profile.migrations += stamp.moves;
+        }
+    }
+    impl_->profiling = false;
+    if (!load_aware()) impl_->stamps.clear();
     if (trace) *trace = std::move(impl_->trace);
     impl_->trace_limit = 0;
     return impl_->profile;
@@ -326,6 +373,7 @@ void ThreadPool::parallel_for(std::size_t count, const Task& task, std::size_t m
     p.team = std::min(count, max_threads ? std::min(size(), max_threads) : size());
     if (p.spin_us) {
         if (p.adaptive) {
+            p.current_cap = p.load_aware && p.pressure.high ? 0 : p.spin_us;
             p.published = Impl::Clock::now();
             p.gap_us = p.previous_join == Impl::Clock::time_point{} ? 0 :
                 Impl::elapsed_us(p.previous_join, p.published);
@@ -350,7 +398,7 @@ void ThreadPool::parallel_for(std::size_t count, const Task& task, std::size_t m
         p.execute(0);
         auto complete = [&] { return !p.remaining.load(std::memory_order_acquire); };
         const auto budget = p.adaptive ?
-            p.caller_history.budget(p.spin_us, p.team, p.gap_us, p.previous_team == p.team) : p.spin_us;
+            p.caller_history.budget(p.current_cap, p.team, p.gap_us, p.previous_team == p.team) : p.spin_us;
         const auto start = p.adaptive ? Impl::Clock::now() : Impl::Clock::time_point{};
         if (!p.spin_until(complete, budget)) {
             lock.lock();

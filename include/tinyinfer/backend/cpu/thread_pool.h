@@ -10,7 +10,7 @@ namespace tinyinfer::cpu {
 
 enum class ThreadPolicy { Fixed, Adaptive, Hybrid };
 // Waiting is independent of the projection size policy.
-enum class SpinPolicy { Fixed, Adaptive };
+enum class SpinPolicy { Fixed, Adaptive, LoadAware };
 enum class CoreAffinity { Unbound, Performance, Efficiency, PerformanceFirst };
 
 // One allowed logical CPU per physical core, without SMT siblings.
@@ -35,10 +35,15 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
     std::size_t size() const noexcept;
     ThreadPolicy policy() const noexcept;
+    // LoadAware pools track worker entry cost, including when tracing is off.
+    bool load_aware() const noexcept;
+    std::size_t attention_threads(std::size_t limit, std::size_t head_tokens) const noexcept;
     // Optional pool-wide diagnostics. Call between submissions, outside tasks.
     // Last worker entry overlaps useful work and is not additive wall time.
     struct DispatchProfile {
         std::size_t submissions = 0;
+        // Changes between successive task-entry samples on each participant.
+        std::size_t cpu_samples = 0, migrations = 0;
         std::uint64_t last_worker_ns = 0;
         // Sum of assigned budgets, not elapsed spin time. Excludes the caller.
         std::uint64_t worker_budget_us = 0, worker_tasks = 0;

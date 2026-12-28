@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import gzip
 import json
 import math
+import os
 from pathlib import Path
 import random
 import statistics
@@ -55,47 +56,56 @@ def verify(mode, requests, delta):
         raise RuntimeError('batch fallback')
 
 
-def run(args):
+def run(args, reference=None):
     prompts = list(oracle(args.worker, args.model))
-    header = dict(config=CONFIG, prefix_capacity=48, rates=args.rates, requests=args.requests,
+    header = dict(policy=os.getenv("MINIPREFIX_CPU_POLICY", "blocking"), config=CONFIG,
+                  prefix_capacity=48, rates=args.rates, requests=args.requests,
                   repeats=args.repeats, seed=args.seed, mask=args.mask, prompts=prompts, profile=False,
-                  model_sha256=sha256(args.model), worker_sha256=sha256(args.worker))
+                  model_sha256=sha256(args.model))
     with ExitStack() as stack:
-        stream = stack.enter_context(gzip.open(args.output, 'wt', encoding='utf-8'))
-        print(json.dumps(header), file=stream)
+        streams = {}
         engines = {}
-        for enabled in (False, True):
-            e = stack.enter_context(NativeEngine(args.worker, args.model, 'cpu-w8a8-paged',
-                                    prefix_cache_blocks=48 if enabled else 0, **CONFIG))
-            pin(e.process, args.mask)
-            engines[enabled] = e
-            measure(e, [dict(r, request_id=f'w{i}', arrival_ms=0) for i, r in enumerate(prompts*2)])
-            e.clear_prefix_cache()
+        for worker, output in [(args.worker, args.output)] + ([reference] if reference else []):
+            stream = stack.enter_context(gzip.open(output, 'wt', encoding='utf-8'))
+            streams[worker] = stream
+            meta = dict(header, worker_sha256=sha256(worker))
+            if worker != args.worker:
+                meta['policy'] = 'blocking'
+            print(json.dumps(meta), file=stream)
+            for enabled in (False, True):
+                e = stack.enter_context(NativeEngine(worker, args.model, 'cpu-w8a8-paged',
+                                        prefix_cache_blocks=48 if enabled else 0, **CONFIG))
+                pin(e.process, args.mask)
+                engines[worker, enabled] = e
+                measure(e, [dict(r, request_id=f'w{i}', arrival_ms=0) for i, r in enumerate(prompts*2)])
+                e.clear_prefix_cache()
         for rep in range(args.repeats):
             cells = [(rate, mode) for rate in args.rates for mode in MODES]
             random.Random(args.seed+rep).shuffle(cells)
             for cell, (rate, mode) in enumerate(cells):
-                e = engines[mode != 'off']
-                key = f'{rep}-{cell}-'
-                requests = arrivals(prompts, args.requests, rate, args.seed+rep)
-                for r in requests:
-                    r['request_id'] = key + r['request_id']
-                if mode == 'hot':
-                    measure(e, [dict(r, request_id=key+f'p{i}', arrival_ms=0)
-                                for i, r in enumerate(prompts)])
-                before = counters(e)
-                sample = measure(e, requests)
-                after = counters(e)
-                delta = {k: after[k]-v for k, v in before.items()}
-                verify(mode, requests, delta)
-                e.clear_prefix_cache()
-                if after['live_sequences'] or e.stats()['kv_live_blocks']:
-                    raise RuntimeError('live resources after drain and cache clear')
-                record = dict(repeat=rep, rate=rate, mode=mode, counters=delta,
-                              metrics=metrics(sample, CONFIG['batch_size']), requests=sample['requests'],
-                              steps=[[s['start_ms'], s['end_ms']] for s in sample['steps']])
-                print(json.dumps(record, separators=(',', ':')), file=stream, flush=True)
-                print(rep, rate, mode, round(record['metrics']['interior_tok_s'], 1), flush=True)
+                # Alternate order for the same rate and mode across repeats.
+                for worker in (reversed(streams) if rep % 2 else streams):
+                    e = engines[worker, mode != 'off']
+                    key = f'{rep}-{cell}-'
+                    requests = arrivals(prompts, args.requests, rate, args.seed+rep)
+                    for r in requests:
+                        r['request_id'] = key + r['request_id']
+                    if mode == 'hot':
+                        measure(e, [dict(r, request_id=key+f'p{i}', arrival_ms=0)
+                                    for i, r in enumerate(prompts)])
+                    before = counters(e)
+                    sample = measure(e, requests)
+                    after = counters(e)
+                    delta = {k: after[k]-v for k, v in before.items()}
+                    verify(mode, requests, delta)
+                    e.clear_prefix_cache()
+                    if after['live_sequences'] or e.stats()['kv_live_blocks']:
+                        raise RuntimeError('live resources after drain and cache clear')
+                    record = dict(repeat=rep, rate=rate, mode=mode, counters=delta,
+                                  metrics=metrics(sample, CONFIG['batch_size']), requests=sample['requests'],
+                                  steps=[[s['start_ms'], s['end_ms']] for s in sample['steps']])
+                    print(json.dumps(record, separators=(',', ':')), file=streams[worker], flush=True)
+                    print(worker.name, rep, rate, mode, round(record['metrics']['interior_tok_s'], 1), flush=True)
 
 
 def saturation(cells, mode):
@@ -108,6 +118,29 @@ def saturation(cells, mode):
                 tok_s=statistics.median(c['interior_tok_s'] for c in loaded[-2:]))
 
 
+def validate_pair(left, right):
+    with gzip.open(left, 'rt', encoding='utf-8') as a, gzip.open(right, 'rt', encoding='utf-8') as b:
+        headers = [json.loads(next(f)) for f in (a, b)]
+        for h in headers:
+            h.pop('worker_sha256')
+            h.pop('policy')
+        if headers[0] != headers[1]:
+            raise ValueError('different serving workloads')
+        h = headers[0]
+        expected = {(i, r, mode) for i in range(h['repeats']) for r in h['rates'] for mode in MODES}
+        for line in a:
+            x, y = json.loads(line), json.loads(next(b, 'null'))
+            if not y or any(x[k] != y[k] for k in ('rate', 'mode', 'repeat')):
+                raise ValueError('unpaired serving runs')
+            expected.remove((x['repeat'], x['rate'], x['mode']))
+            def signature(run):
+                return [(q['request_id'], q['arrival_ms'], q['tokens']) for q in run['requests']]
+            if len(x['requests']) != h['requests'] or signature(x) != signature(y):
+                raise ValueError('different arrivals or outputs')
+        if expected or next(b, None) is not None:
+            raise ValueError('missing or extra runs')
+
+
 def report(path):
     cells = summarize(path)
     summary = dict(cells=cells, saturation={m: saturation(cells,m) for m in MODES})
@@ -118,6 +151,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('worker','model','output'):
         p.add_argument(name, type=Path)
+    p.add_argument('--reference', type=Path, nargs=2, metavar=('P1166_WORKER', 'OUTPUT'))
     p.add_argument('--requests', type=int, default=64)
     p.add_argument('--repeats', type=int, default=2)
     p.add_argument('--rates', type=float, nargs='+', default=[6,24,64,128])
@@ -127,5 +161,11 @@ if __name__ == '__main__':
     if (args.requests < 16 or args.repeats < 1 or len(set(args.rates)) != len(args.rates)
             or any(not math.isfinite(r) or r <= 0 for r in args.rates)):
         p.error('require at least 16 requests, positive repeats and distinct positive rates')
-    run(args)
+    if args.reference and (args.reference[0].resolve()==args.worker.resolve()
+                           or args.reference[1].resolve()==args.output.resolve()):
+        p.error('reference requires a separate legacy worker and output')
+    run(args, args.reference)
     report(args.output)
+    if args.reference:
+        validate_pair(args.output, args.reference[1])
+        report(args.reference[1])

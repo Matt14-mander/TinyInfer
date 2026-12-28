@@ -1,11 +1,24 @@
 """Paired W8A8 workers with separate TTFT and pure Decode step timings."""
 import argparse
 import csv
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from time import perf_counter_ns
 
 from miniprefix.benchmarks.dense_recheck import NativeEngine, ROOT, pin
+
+
+def process_ms(process):
+    if os.name == "nt":
+        import ctypes as ct
+        times = [ct.c_uint64() for _ in range(4)]
+        if not ct.windll.kernel32.GetProcessTimes(ct.c_void_p(int(process._handle)),
+                                                  *(ct.byref(t) for t in times)):
+            raise ct.WinError()
+        return (times[2].value + times[3].value) / 10000
+    fields = Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11])+int(fields[12])) * 1000 / os.sysconf("SC_CLK_TCK")
 
 
 def burst(engine, prompts, trial, steps):
@@ -19,6 +32,8 @@ def burst(engine, prompts, trial, steps):
     ttft = []
     tokens = []
     for step in range(steps + 1):
+        if step == 1:
+            start_cpu = process_ms(engine.process)
         start = perf_counter_ns()
         events = engine.step()
         duration = perf_counter_ns() - start
@@ -34,6 +49,7 @@ def burst(engine, prompts, trial, steps):
                        ("length" if step == steps else None) for e in events)):
             raise RuntimeError((step, stats, events))
         tokens.extend(e["token_id"] for e in events)
+    cpu_ms = process_ms(engine.process) - start_cpu
     after = engine.decode_batch_stats()
     batches = steps if size > 1 else 0
     if (engine.pending or after["fallbacks"] != before["fallbacks"]
@@ -41,7 +57,7 @@ def burst(engine, prompts, trial, steps):
             or after["rows"] - before["rows"] != batches * size
             or engine.stats()["kv_live_blocks"]):
         raise RuntimeError((before, after))
-    return tokens, durations, ttft
+    return tokens, durations, ttft, cpu_ms
 
 
 def run(args):
@@ -78,7 +94,7 @@ def run(args):
                 expected = None
                 steps = args.steps if trial >= 0 else 2
                 for name in (reversed(workers) if trial % 2 else workers):
-                    tokens, durations, ttft = burst(workers[name], prompts, trial, steps)
+                    tokens, durations, ttft, cpu_ms = burst(workers[name], prompts, trial, steps)
                     ns = sum(durations)
                     if expected is not None and tokens != expected:
                         raise RuntimeError("different generated tokens")
@@ -86,7 +102,7 @@ def run(args):
                     if trial >= 0:
                         # Logical weight demand and ideal single sweep, not IMC counters.
                         yield dict(mask=hex(args.mask), trial=trial, batch=size, worker=name,
-                                   steps=steps, decode_ns=ns, tokens_s=size*steps*1e9/ns,
+                                   steps=steps, decode_ns=ns, cpu_ms=cpu_ms, tokens_s=size*steps*1e9/ns,
                                    tpot_ms=ns/steps/1e6, weight_bytes=args.weight_bytes,
                                    effective_GB_s=args.weight_bytes*size*steps/ns,
                                    sweep_GB_s=args.weight_bytes*steps/ns, prompt=args.prompt,

@@ -9,6 +9,7 @@
 #include "tinyinfer/ops/swiglu.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <limits>
@@ -619,11 +620,19 @@ void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& q
     const auto stride = scratch.scores.shape()[1];
     // A lane owns its scratch and complete query heads. Cyclic distribution
     // spreads a long history over workers even when other rows are short.
+    // On long batches, late workers need not strand an entire static lane.
+    // Claim whole heads so the reduction order inside each head is unchanged.
+    const bool balance = pool_->load_aware() && count >= team*4 &&
+        std::any_of(scratch.rows.begin(), scratch.rows.begin()+queries.shape()[0],
+                    [](const auto& row) { return row.visible >= 256; });
+    std::atomic<std::size_t> next{0};
     auto run = [&](std::size_t first, std::size_t last) {
         for (auto lane = first; lane < last; ++lane) {
             auto* logits = scores + lane * stride;
             DecodeProfile local;
-            for (auto task = lane; task < count; task += team) {
+            auto claim = [&] { return next.fetch_add(1, std::memory_order_relaxed); };
+            for (auto task = balance ? claim() : lane; task < count;
+                 task = balance ? claim() : task + team) {
                 const auto& row = scratch.rows[task / heads];
                 const auto offset = task * w.head_width;
                 const DecoderKvSegments spans{row.spans.data(), row.spans.size()};
@@ -684,6 +693,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             // Stay on the caller for short histories. Bound scratch and wakeups.
             attention_team = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows),
                                        std::max<std::size_t>(1, heads*visible/256)});
+            attention_team = pool_->attention_threads(attention_team, heads*visible);
             if (attention_team > 1) {
                 if (scratch.rows.size() < std::size_t(rows)) scratch.rows.resize(rows);
                 if (scratch.softmax_ns.size() < attention_team) scratch.softmax_ns.resize(attention_team);

@@ -6,6 +6,21 @@
 
 namespace tinyinfer::cpu::detail {
 
+// Exponentially smooth last-worker entry latency. Bound the influence of
+// preemption and use hysteresis to avoid switching on isolated slow entries.
+struct DispatchPressure {
+    unsigned mean_us = 0;
+    bool high = false;
+    void observe(std::uint64_t us) noexcept {
+        mean_us = (7 * mean_us + std::min<std::uint64_t>(us, 200) + 4) / 8;
+        if (mean_us >= 60) high = true;
+        if (mean_us <= 30) high = false;
+    }
+    static std::size_t lanes(std::size_t limit, std::size_t work, bool slow) noexcept {
+        return std::min(limit, std::max<std::size_t>(1, work / (slow ? 1024 : 512)));
+    }
+};
+
 // Owned by one worker (or the serialized submitter). Times are microseconds.
 // Clip late samples so that a single preemption cannot suppress the next burst.
 class SpinHistory {

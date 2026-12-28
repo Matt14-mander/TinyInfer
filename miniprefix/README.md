@@ -21,6 +21,8 @@ RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `Nativ
 W8A8 Decode 可在同一线程池内并行计算多个请求和 GQA 查询头。详见[并行 Attention 与上下文长度基准](../docs/benchmarks/cpu-batch-attention/README.md)。
 连续 FP32 激活使用 SwiGLU、RMSNorm 快速路径，Decode 按位置复用 RoPE。参见[算子耗时与长短提示对照](../docs/benchmarks/cpu-decoder-ops/README.md)。
 长提示 B=8 的逐步诊断、三种前缀缓存状态下的持续到达测试及复现方法见[CPU Decode 稳定性验收](../docs/benchmarks/cpu-decode-stability/README.md)。
+W8A8 Worker 启动前可设 `MINIPREFIX_CPU_POLICY=adaptive` 启用自适应等待与 Attention 线程调度。
+默认 `blocking`。适用范围和两版对照见[CPU 负载感知调度](../docs/benchmarks/cpu-load-aware/README.md)。
 
 ## 当前开发阶段
 

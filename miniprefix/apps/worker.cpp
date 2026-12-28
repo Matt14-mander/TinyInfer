@@ -3,6 +3,7 @@
 #include "protocol/session.h"
 #include "protocol/response.h"
 #include <iostream>
+#include <cstdlib>
 #include <charconv>
 #include <string_view>
 using namespace miniprefix;
@@ -27,7 +28,13 @@ int main(int argc,char** argv){try{
         using namespace tinyinfer::cpu;
         auto model=load_mpfx_decoder(argv[1],context,WeightLayout::Int8Panel64,{64,false});
         model.plan.preinterleave_w8a8();
-        auto pool=std::make_shared<ThreadPool>(4);
+        const auto* setting = std::getenv("MINIPREFIX_CPU_POLICY");
+        const std::string_view policy = setting ? setting : "blocking";
+        if (policy!="blocking" && policy!="adaptive")
+            throw std::invalid_argument("MINIPREFIX_CPU_POLICY requires blocking or adaptive");
+        auto pool = policy=="adaptive"
+            ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
+            : std::make_shared<ThreadPool>(4);
         auto scheduler=std::make_shared<ProjectionScheduler>(pool);
         if(backend=="cpu-w8a8-paged")runner=make_paged_quantized_cpu_runner(std::move(model),scheduler,kv);
         else runner=make_quantized_cpu_runner(std::move(model),scheduler,dense);

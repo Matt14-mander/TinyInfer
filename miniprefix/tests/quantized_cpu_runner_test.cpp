@@ -512,6 +512,41 @@ void parallel_attention() {
         manager.clear_prefix_cache();
         check(!manager.stats().kv_live_blocks);
     }
+
+    // Eight rows x two query heads exercise whole-head work sharing. Start
+    // from the same partial tail and then cross a page boundary independently.
+    auto pool = std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,
+                                             SpinPolicy::LoadAware);
+    auto trace = std::make_shared<DecodeBatchProfile>();
+    auto runner = make_paged_quantized_cpu_runner(model,std::make_shared<ProjectionScheduler>(pool),
+                                                  {16,192,24},alloc,trace);
+    runner->create("seed");
+    runner->append("seed",prompt);
+    runner->cache_prefix("seed");
+    runner->release("seed");
+    std::vector<DecodeInput> items;
+    std::vector<std::unique_ptr<DecodeContext>> refs;
+    for (int i=0; i<8; ++i) {
+        const auto id = std::to_string(i);
+        runner->create(id);
+        auto full = prompt;
+        full.push_back(i);
+        check(runner->reuse_prefix(id,full)==255);
+        refs.emplace_back(new DecodeContext(model.plan.create_context()));
+        refs.back()->prefill(prompt);
+        items.push_back({id,i});
+    }
+    for (int step=0; step<3; ++step) {
+        auto logits = runner->append_decode_batch(items);
+        check(logits && logits->size()==8 && trace->layers.front().attention_threads==4);
+        for (int i=0; i<8; ++i) {
+            auto ref = refs[i]->decode(items[i].token++);
+            check(!std::memcmp(logits->at(i).data(),ref.data(),ref.size_bytes()));
+        }
+    }
+    check(runner->cost_stats().cow_pages>0);
+    runner->clear();
+    check(!runner->stats().kv_live_blocks);
 }
 
 void segmented_attention() {

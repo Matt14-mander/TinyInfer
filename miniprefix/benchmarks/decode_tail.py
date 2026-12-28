@@ -23,7 +23,17 @@ def point(row):
     gap = elapsed - sum(stages.values())
     if gap < -0.01 or bool(int(row['valid_cores'])) != bool(row['mhz']):
         raise ValueError('invalid timing or counter coverage')
-    return dict(elapsed=elapsed, projection=sum(stages[k] for k in PROJECTIONS),
+    optional = {}
+    if 'context_switches' in row:
+        for field in ('context_switches', 'limit_pct', 'limit_flags', 'cpu_samples', 'migrations',
+                      'budget_us', 'worker_tasks', 'attention_team'):
+            optional[field] = float(row[field]) if row[field] else None
+        samples = optional['cpu_samples']
+        if optional['migrations'] > samples or optional['budget_us'] > int(row['spin_us'])*optional['worker_tasks']:
+            raise ValueError('invalid dispatch counters')
+        if not samples:
+            optional['migrations'] = None
+    return dict(**optional, elapsed=elapsed, projection=sum(stages[k] for k in PROJECTIONS),
                 other=sum(stages[k] for k in OTHER), gap=gap,
                 wake_sum=int(row['wake_sum_ns'])/1e6, wake_max=int(row['wake_max_ns'])/1e6,
                 mhz=float(row['mhz']) if row['mhz'] else None, cpu=float(row['cpu_ms']), **stages)
@@ -34,6 +44,12 @@ def summarize(rows):
     wall = distribution([p['elapsed'] for p in points])
     result = dict(n=len(rows), elapsed_ms=wall, valid_mhz=sum(p['mhz'] is not None for p in points),
                   wake_max_ms=distribution([p['wake_max'] for p in points]))
+    if 'context_switches' in points[0]:
+        result['counters'] = {}
+        for k in ('context_switches', 'migrations', 'limit_pct', 'limit_flags', 'budget_us'):
+            values = [p[k] for p in points if p[k] is not None]
+            result['counters'][k] = dict(n=len(values), mean=stats.mean(values) if values else None,
+                                         min=min(values, default=None), max=max(values, default=None))
     for label, tail in [('body', False), ('tail', True)]:
         group = [p for p in points if (p['elapsed'] >= wall['p95']) == tail]
         values = {k: [p[k] for p in group if p[k] is not None] for k in points[0]}
@@ -77,11 +93,12 @@ def paired(rows):
             raise ValueError('out of order or duplicate step')
         group.append(row)
     trials = {t for t, _ in groups}
-    if not trials or set(groups) != {(t,s) for t in range(max(trials)+1) for s in (0,40)} or any(
+    caps = (0,8) if any(s==8 for _,s in groups) else (0,40)
+    if not trials or set(groups) != {(t,s) for t in range(max(trials)+1) for s in caps} or any(
             len(group) != 40 for group in groups.values()):
         raise ValueError('incomplete paired trace')
     results = {}
-    for spin in (0, 40):
+    for spin in caps:
         runs = [groups[t, spin] for t in sorted(trials)]
         summary = summarize([r for group in runs for r in group])
         summary['within_trial'] = within_trial([[point(r) for r in group] for group in runs])
@@ -90,7 +107,7 @@ def paired(rows):
 
 
 def replay(rows):
-    groups = {}
+    groups, cpu = {}, {}
     for row in rows:
         if int(row['batch']) != 8 or int(row['prompt']) != 256:
             continue
@@ -99,9 +116,15 @@ def replay(rows):
         if len(steps) != 40 or row['trial'] in group:
             raise ValueError('invalid replay')
         group[row['trial']] = steps
+        if 'cpu_ms' in row:
+            cpu.setdefault(row['worker'], []).append(float(row['cpu_ms']) / len(steps))
     if len(groups) != 2 or len({frozenset(g) for g in groups.values()}) != 1:
         raise ValueError('incomplete worker pairs')
+    if cpu and any(len(cpu.get(k, []))!=len(v) for k,v in groups.items()):
+        raise ValueError('partial process times')
     return {name: dict(pooled=distribution(sum(group.values(), [])),
+                       median_cpu_ms=stats.median(cpu[name]) if cpu else None,
+                       median_tpot_ms=stats.median(stats.mean(v) for v in group.values()),
                        trials={t: distribution(v) for t,v in group.items()})
             for name, group in groups.items()}
 

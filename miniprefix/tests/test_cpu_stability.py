@@ -1,6 +1,10 @@
+import gzip
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from miniprefix.benchmarks.cpu_sustained import saturation, verify
+from miniprefix.benchmarks.cpu_sustained import saturation, validate_pair, verify
 from miniprefix.benchmarks.decode_tail import OTHER, PROJECTIONS, paired, point, replay, summarize
 
 
@@ -16,6 +20,23 @@ class ServingTests(unittest.TestCase):
             for wrong in {'off', 'cold', 'hot', 'invalid'} - {mode}:
                 with self.assertRaises((ValueError, RuntimeError)):
                     verify(wrong, requests, counts)
+
+    def test_identical_serving_inputs(self):
+        def write(path, arrival):
+            header = dict(worker_sha256=path.name, policy=path.name, rates=[64], repeats=1, requests=1)
+            with gzip.open(path, 'wt') as stream:
+                print(json.dumps(header), file=stream)
+                for mode in ('off', 'cold', 'hot'):
+                    print(json.dumps(dict(repeat=0, rate=64, mode=mode, requests=[
+                        dict(request_id='r', arrival_ms=arrival, tokens=[42])])), file=stream)
+        with tempfile.TemporaryDirectory() as tmp:
+            left, right = Path(tmp)/'a.gz', Path(tmp)/'b.gz'
+            write(left, 2)
+            write(right, 2)
+            validate_pair(left, right)
+            write(right, 3)
+            with self.assertRaises(ValueError):
+                validate_pair(left, right)
 
     def test_saturation_requires_backlog(self):
         cells = [dict(mode='cold', rate=r, interior_tok_s=v, backlogged_fraction=b)
@@ -43,6 +64,28 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(summary['tail']['n'], 3)
         self.assertEqual(summary['elapsed_ms']['p99'], 53)
         self.assertAlmostEqual(summary['pearson_elapsed']['mhz'], -1)
+
+    def test_load_aware_counters(self):
+        base = dict(self.row, context_switches='100', cpu_samples='10', migrations='1',
+                    limit_pct='100', limit_flags='0', worker_tasks='3', attention_team='4')
+        rows = [dict(base, trial=0, spin_us=s, budget_us=str(2*s), step=i)
+                for s in (0,8) for i in range(40)]
+        summary = paired(rows)[8]['counters']
+        self.assertEqual(summary['migrations']['mean'], 1)
+        self.assertEqual(summary['limit_flags']['n'], 40)
+        self.assertIsNone(point(dict(rows[0], context_switches=''))['context_switches'])
+        self.assertIsNone(point(dict(rows[0], cpu_samples='0', migrations='0'))['migrations'])
+        for bad in [dict(budget_us='25'), dict(migrations='11')]:
+            with self.assertRaises(ValueError):
+                point({**rows[-1], **bad})
+
+    def test_paired_process_times(self):
+        a = dict(batch=8, prompt=256, trial=0, worker='a', step_ns='1000000 '*40, cpu_ms='80')
+        b = dict(a, worker='b')
+        self.assertEqual(replay([a,b])['b']['median_cpu_ms'], 2)
+        del b['cpu_ms']
+        with self.assertRaises(ValueError):
+            replay([a,b])
 
     def test_complete_pairs_required(self):
         rows = [dict(self.row, trial=0, spin_us=s, step=i) for s in (0,40) for i in range(40)]

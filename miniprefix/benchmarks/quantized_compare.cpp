@@ -127,18 +127,58 @@ void compare_batches(const MpfxDecoder& model, std::shared_ptr<ProjectionSchedul
 int main(int argc, char** argv) try {
     const bool paged = argc == 4 && std::string(argv[3]) == "paged";
     const bool prefix = argc == 4 && std::string(argv[3]) == "prefix";
-    const bool sweep = argc == 4 && std::string(argv[3]) == "sweep";
+    const bool adaptive = argc == 4 && std::string(argv[3]) == "adaptive";
+    const bool sweep = adaptive || (argc == 4 && std::string(argv[3]) == "sweep");
     const bool batch = sweep || (argc == 4 && std::string(argv[3]) == "batch");
     if (argc != 3 && !paged && !prefix && !batch)
-        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep]");
+        throw std::invalid_argument("usage: miniprefix_quantized_compare model.mpf samples.txt [paged|prefix|batch|sweep|adaptive]");
     constexpr int length = 96;
     auto model = load_mpfx_decoder(argv[1],length,WeightLayout::Int8Panel64,{64,false});
     model.plan.preinterleave_w8a8();
-    auto pool = std::make_shared<ThreadPool>(4);
+    auto pool = adaptive
+        ? std::make_shared<ThreadPool>(4,ThreadPolicy::Fixed,CoreAffinity::Unbound,8,SpinPolicy::LoadAware)
+        : std::make_shared<ThreadPool>(4);
     auto scheduler = std::make_shared<ProjectionScheduler>(pool);
     if (batch) {
         std::cerr << "packed_weight_bytes=" << model.plan.packed_weight_bytes() << '\n';
         compare_batches(model,scheduler,argv[2],sweep);
+        if (adaptive) {
+            model = load_mpfx_decoder(argv[1],296,WeightLayout::Int8Panel64,{64,false});
+            model.plan.preinterleave_w8a8();
+            auto baseline = std::make_shared<ProjectionScheduler>(std::make_shared<ThreadPool>(4));
+            auto serial = make_quantized_cpu_runner(model,baseline);
+            auto runner = make_paged_quantized_cpu_runner(model,scheduler,{16,160,0});
+            std::ifstream input(argv[2]);
+            std::vector<TokenId> corpus;
+            for (std::string line; std::getline(input,line);) {
+                std::istringstream in(line);
+                std::string kind,name;
+                if (in>>kind>>name && kind=="text")
+                    for (TokenId id; in>>id;) corpus.push_back(id);
+            }
+            if (corpus.size()<304) throw std::runtime_error("short corpus");
+            for (int i=0; i<8; ++i) {
+                auto id = std::to_string(i);
+                std::vector<TokenId> prompt(corpus.begin()+i,corpus.begin()+i+256);
+                for (auto* r : {serial.get(),runner.get()}) {
+                    r->create(id);
+                    r->append(id,prompt);
+                }
+            }
+            for (int step=0; step<40; ++step) {
+                std::vector<DecodeInput> items;
+                for (int i=0; i<8; ++i) items.push_back({std::to_string(i),corpus[256+i+step]});
+                const auto outputs = runner->append_decode_batch(items);
+                if (!outputs || outputs->size()!=8) throw std::runtime_error("missing long batch");
+                for (int i=0; i<8; ++i) {
+                    auto ref = serial->append(items[i].id,{items[i].token});
+                    const auto& row = outputs->at(i);
+                    if (row.size()!=ref.size() || std::memcmp(row.data(),ref.data(),ref.size()*sizeof(float)))
+                        throw std::runtime_error("long adaptive mismatch");
+                    std::cout << "long," << step << ",8," << i << ',' << 256+step << ',' << row.size() << ",1\n";
+                }
+            }
+        }
         return 0;
     }
     auto runner = prefix ? make_paged_quantized_cpu_runner(model,scheduler,{7,64,16})
