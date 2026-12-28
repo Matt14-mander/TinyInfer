@@ -659,11 +659,11 @@ void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& q
 }
 
 void DecodeContext::project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights,
-                                  Tensor& output, std::size_t team, DecodeProfile* profile) {
+                                  Tensor& output, std::size_t team, DecodeProfile* profile, W8A8Tile tile) {
     const auto index = static_cast<std::size_t>(projection);
     using Clock = std::chrono::steady_clock;
     const auto start = profile ? Clock::now() : Clock::time_point{};
-    activations.project(weights, output, pool_.get(), team);
+    activations.project(weights, output, pool_.get(), team, tile);
     if (profile)
         profile->projection_ns[index] +=
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
@@ -806,7 +806,8 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
     };
     const bool joint = joint_decode_ && mode == AppendMode::Decode && a8 && pool_ && pool_->size() > 1;
     auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (!a8 && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
+        if (bulk) project_w8a8(*a8, kind, weights, out, team(kind), profile, batch->ffn_tile);
+        else if (!a8 && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(kind, x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
@@ -1158,7 +1159,7 @@ void DecodeBatchWorkspace::ensure(DecodeContext& executor, std::size_t tokens,
 
 const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>& chunks,
                                            DecodeBatchProfile* trace, bool parallel_attention,
-                                           bool optimize_prefill) {
+                                           bool optimize_prefill, W8A8Tile ffn_tile) {
     if (chunks.empty() || !chunks.front().context) throw std::invalid_argument("empty prefill batch");
     auto& executor = *chunks.front().context;
     const auto& plan = *executor.weights_;
@@ -1206,7 +1207,7 @@ const float* DecodeBatchWorkspace::prefill(const std::vector<PrefillBatchChunk>&
             ctx.kv_->begin_append(ctx.length_,chunk.tokens,chunk.count);
             ++staged;
         }
-        DecodeContext::Batch batch{*this,nullptr,{},chunks.data(),parallel_attention,optimize_prefill};
+        DecodeContext::Batch batch{*this,nullptr,{},chunks.data(),parallel_attention,optimize_prefill,ffn_tile};
         executor.forward_chunk(executor,tokens_.data(),initial ? 0 : executor.length_,total,
                                AppendMode::Prefill,outer,&batch,trace ? &measured : nullptr);
         StageTimer norm(outer);

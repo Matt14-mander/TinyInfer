@@ -194,6 +194,7 @@ private:
         const PrefillBatchChunk* chunks = nullptr;
         bool parallel_prefill = true;
         bool optimize_prefill = true;
+        W8A8Tile ffn_tile = W8A8Tile::Auto;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
     void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
@@ -239,7 +240,7 @@ private:
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
     void project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights, Tensor& output,
-                      std::size_t team, DecodeProfile* profile);
+                      std::size_t team, DecodeProfile* profile, W8A8Tile tile = W8A8Tile::Baseline);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
@@ -269,7 +270,8 @@ public:
     // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
     // request in input order. Shares scratch and invalidation rules with decode.
     const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
-                         bool parallel_attention = true, bool optimize_prefill = true);
+                         bool parallel_attention = true, bool optimize_prefill = true,
+                         W8A8Tile ffn_tile = W8A8Tile::Auto);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

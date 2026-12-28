@@ -34,6 +34,7 @@ std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     std::shared_ptr<tinyinfer::Allocator> allocator = tinyinfer::default_allocator(),
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
     std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
-    bool parallel_prefill = true, bool optimize_prefill = true);
+    bool parallel_prefill = true, bool optimize_prefill = true,
+    tinyinfer::cpu::W8A8Tile ffn_tile = tinyinfer::cpu::W8A8Tile::Auto);
 
 } // namespace miniprefix

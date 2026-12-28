@@ -882,10 +882,13 @@ void W8A8Workspace::quantize(const Tensor& input, ThreadPool* batch_pool) {
 }
 
 void W8A8Workspace::project(const PackedMatMulRhs& rhs, Tensor& output, ThreadPool* pool,
-                            std::size_t team) const {
+                            std::size_t team, W8A8Tile tile) const {
     validate_projection(rhs, output);
+    // The weight-only pass did not consistently amortize on a single lane.
+    if (tile==W8A8Tile::Auto)
+        tile=prefill_ffn_tile(rows_,width_,rhs.columns(),group_,pool && pool->size()>1 && team!=1);
     split_columns(pool, rows_, rhs, 64, [&](std::size_t first, std::size_t last) {
-        project_range(rhs, output, first, last);
+        project_range(rhs, output, first, last, tile);
     }, team);
 }
 
@@ -932,8 +935,21 @@ void W8A8Workspace::validate_projection(const PackedMatMulRhs& rhs, const Tensor
 }
 
 void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
-                                   std::size_t first, std::size_t last) const {
+                                   std::size_t first, std::size_t last, W8A8Tile tile) const {
     const auto n = rhs.columns();
+#if defined(TINYINFER_HAS_AVX_VNNI)
+    using TileKernel = decltype(&w8a8::reuse_bias<4>);
+    TileKernel bulk = nullptr;
+    if (kernel_==W8A8Kernel::AvxVnni && rhs.preinterleaved() && rhs.layout()==WeightLayout::Int8Panel64) {
+        if (tile==W8A8Tile::Mixed && group_==64 && rows_>=64)
+            tile=width_>n ? W8A8Tile::Rows5 : W8A8Tile::Rows4;
+        if (tile==W8A8Tile::Rows4 && rows_>=4) bulk=w8a8::reuse_bias<4>;
+        if (tile==W8A8Tile::Rows5 && rows_>=5) bulk=w8a8::reuse_bias<5>;
+        if (tile==W8A8Tile::Rows6 && rows_>=6) bulk=w8a8::reuse_bias<6>;
+    }
+#else
+    (void)tile;
+#endif
     const auto groups = 1 + (width_ - 1) / group_;
     auto* y = output.data<float>();
     if (rhs.layout() == WeightLayout::Int4K4) {
@@ -989,6 +1005,13 @@ void W8A8Workspace::project_range(const PackedMatMulRhs& rhs, Tensor& output,
                     else w8a8::gemv64<false>(input, weights, y+j, *sx, sw, depth, g == 0);
                     continue;
                 }
+#if defined(TINYINFER_HAS_AVX_VNNI)
+                if (bulk && packed && pitch==64) {
+                    for (std::size_t col : {0u,32u})
+                        bulk(input,weights+col*depth,y+j+col,sx,sw+col,rows_,width_,n,groups,depth,g==0);
+                    continue;
+                }
+#endif
                 const auto kernel = packed ?
                     (vnni ? w8a8::panel32<true,true> : w8a8::panel32<false,true>) :
                     (vnni ? w8a8::panel32<true> : w8a8::panel32<false>);

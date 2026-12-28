@@ -1222,6 +1222,43 @@ void int8_weights(int group) {
     require(y.at(64) == 0, "INT8 zero depth");
 }
 
+void prefill_vnni_tiles() {
+    using namespace cpu;
+    static_assert(prefill_ffn_tile(128,576,1536,64,true)==W8A8Tile::Rows4);
+    static_assert(prefill_ffn_tile(128,1536,576,64,true)==W8A8Tile::Rows5);
+    static_assert(prefill_ffn_tile(128,576,1536,64,false)==W8A8Tile::Baseline);
+    static_assert(prefill_ffn_tile(256,576,1536,64,true)==W8A8Tile::Baseline);
+    static_assert(prefill_ffn_tile(256,1536,576,64,true)==W8A8Tile::Baseline);
+    static_assert(prefill_ffn_tile(16,576,1536,64,true)==W8A8Tile::Baseline);
+    static_assert(prefill_ffn_tile(128,576,1536,128,true)==W8A8Tile::Baseline);
+    ThreadPool pool(4);
+    for (int group : {32,64,128}) {
+        // G64 has a 4-byte final group. Cover both expansion and contraction,
+        // including a partial last column panel and nonmultiples of R.
+        for (int n : {96,192}) {
+            constexpr int k=132;
+            Tensor x({67,k}), w({k,n});
+            for (std::size_t i=0; i<x.numel(); ++i)
+                x.at(i)=i<k ? 0.f : i<2*k ? -127.f : i<3*k ? 127.f : float(int(i*17%255)-127)/7.f;
+            for (std::size_t i=0; i<w.numel(); ++i)
+                w.at(i)=i%n<2 ? (i%2 ? -127.f : 127.f) : float(int(i*13%255)-127)/11.f;
+            PackedMatMulRhs weights(w,false,WeightLayout::Int8Panel64,group);
+            weights.preinterleave_w8a8();
+            W8A8Workspace ws(67,k,group);
+            for (int rows : {1,3,4,5,6,7,9,11,15,16,63,64,67}) {
+                ws.quantize(x.narrow(0,0,rows));
+                Tensor ref({rows,n}), out({rows,n});
+                ws.project(weights,ref,nullptr,1,W8A8Tile::Baseline);
+                for (auto tile : {W8A8Tile::Rows4,W8A8Tile::Rows5,W8A8Tile::Rows6,W8A8Tile::Auto}) {
+                    std::fill_n(out.data_f32(),out.numel(),std::numeric_limits<float>::quiet_NaN());
+                    ws.project(weights,out,&pool,4,tile);
+                    require(!std::memcmp(out.data(),ref.data(),ref.size_bytes()),"W8A8 FFN register tile mismatch");
+                }
+            }
+        }
+    }
+}
+
 void prefill_projection_teams() {
     using namespace cpu;
     ThreadPool pool(8);
@@ -1566,6 +1603,7 @@ void dynamic_int8(int group) {
 }
 
 int main() {
+    prefill_vnni_tiles();
     prefill_projection_teams();
     batch_quantization();
     integer_dot_kernels();

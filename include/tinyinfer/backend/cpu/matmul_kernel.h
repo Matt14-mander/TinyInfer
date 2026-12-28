@@ -79,6 +79,18 @@ private:
     std::vector<float> scales_;
 };
 
+// The original 4x32 path remains available on every platform. Other
+// tiles only specialize preinterleaved INT8 on AVX-VNNI.
+enum class W8A8Tile { Auto, Baseline, Rows4, Rows5, Rows6, Mixed };
+// Mixed is the unguarded experiment used to measure the 256-row regression.
+constexpr W8A8Tile prefill_ffn_tile(std::size_t rows, std::size_t k, std::size_t n,
+                                    std::size_t group, bool parallel) noexcept {
+    if (!parallel || group!=64 || rows<64) return W8A8Tile::Baseline;
+    // Both measured thread counts regressed on this SmolLM2 FFN shape.
+    if (rows==256 && ((k==576 && n==1536) || (k==1536 && n==576)))
+        return W8A8Tile::Baseline;
+    return k>n ? W8A8Tile::Rows5 : W8A8Tile::Rows4;
+}
 enum class W8A8Kernel { Auto, Scalar, Avx2, AvxVnni };
 bool w8a8_kernel_available(W8A8Kernel kernel) noexcept;
 W8A8Kernel default_w8a8_kernel() noexcept;
@@ -96,7 +108,7 @@ public:
     void quantize(const Tensor& input, ThreadPool* batch_pool = nullptr);
     // Zero uses the pool policy. Explicit teams are bounded by pool and tile count.
     void project(const PackedMatMulRhs& weights, Tensor& output, ThreadPool* pool = nullptr,
-                 std::size_t team = 0) const;
+                 std::size_t team = 0, W8A8Tile tile = W8A8Tile::Baseline) const;
     std::size_t size_bytes() const { return values_.size_bytes() + scales_.size_bytes(); }
 private:
     friend class ProjectionScheduler;
@@ -106,7 +118,7 @@ private:
     void project_joint(std::initializer_list<Target> targets, ThreadPool& pool) const;
     void validate_projection(const PackedMatMulRhs& weights, const Tensor& output) const;
     void project_range(const PackedMatMulRhs& weights, Tensor& output,
-                       std::size_t first, std::size_t last) const;
+                       std::size_t first, std::size_t last, W8A8Tile tile = W8A8Tile::Baseline) const;
     W8A8Kernel kernel_;
     std::size_t group_, rows_ = 0, width_ = 0;
     Tensor values_, scales_;
