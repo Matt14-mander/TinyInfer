@@ -8,7 +8,13 @@
 using namespace tinyinfer::cpu;
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("usage: miniprefix_decode_profile model.mpf samples.txt");
+    if (argc != 3 && argc != 4)
+        throw std::invalid_argument("usage: miniprefix_decode_profile model.mpf samples.txt [logits.bin]");
+    std::ofstream dump;
+    if (argc == 4) {
+        dump.exceptions(std::ios::failbit | std::ios::badbit);
+        dump.open(argv[3],std::ios::binary);
+    }
     std::ifstream file(argv[2]);
     std::vector<std::int32_t> tokens;
     for (std::string line; std::getline(file,line) && tokens.size()<64;) {
@@ -46,7 +52,9 @@ int main(int argc, char** argv) try {
             for (int step=0; step<10; ++step) {
                 for (int i=0; i<n; ++i) rows[i].token = tokens[16+i+step];
                 DecodeBatchProfile trace;
-                workspace.decode(rows,&trace);
+                const auto* logits = workspace.decode(rows,&trace);
+                if (dump.is_open())
+                    dump.write(reinterpret_cast<const char*>(logits),n*model.plan.vocabulary_size()*sizeof(float));
                 if (step<2) continue;
                 auto emit = [&](int layer, const DecodeProfile& p) {
                     std::cout << n << ',' << joint << ',' << step << ',' << layer;

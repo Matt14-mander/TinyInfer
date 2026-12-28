@@ -446,6 +446,11 @@ void parallel_attention() {
         prepare({{"a",3},{"b",4}});
         work.decode({{&a,3},{&b,4}},&trace);
         check(trace.layers.size()==2 && trace.layers[0].attention_threads==1);
+        prepare({{"b",6},{"a",5}});
+        alloc->countdown=0;
+        work.decode({{&b,6},{&a,5}},&trace);
+        check(alloc->countdown==0 && trace.layers[0].attention_threads==1);
+        alloc->countdown=-1;
         a.reset();
         b.reset();
         a.prefill(prompt);
@@ -459,7 +464,7 @@ void parallel_attention() {
         b.enable_parallel_attention();
         const bool native = mode==PagedAttentionMode::Segmented;
         if (native) {
-            // The batch tensors are warm, only lane scratch needs to grow.
+            // The batch tensors are warm, lane scratch has not yet been allocated.
             // Both tail copies have been staged when that allocation fails.
             const auto before = manager.sequence("a").blocks;
             const auto live = manager.stats().kv_live_blocks;

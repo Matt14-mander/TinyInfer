@@ -1,6 +1,7 @@
 #include "tinyinfer/tinyinfer.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <iostream>
 #include <stdexcept>
@@ -66,6 +67,59 @@ void activations() {
     }
     require(a.at(0) < 0, "negative SiLU tail lost");
     require(!ops::swiglu(Tensor({0}), Tensor({0})).numel(), "empty activation");
+}
+
+void contiguous_decoder_ops() {
+    for (int width : {1, 3, 4, 7, 8, 9, 31, 64, 127, 576, 1536}) {
+        Tensor x({3,width}), up(x.shape()), scale({width});
+        Tensor residual(x.shape()), out(x.shape());
+        for (int j=0; j<width; ++j) scale.at(j) = (j%17-8)/9.f;
+        for (int i=0; i<3*width; ++i) {
+            x.at(i) = (i%101-50)/3.f;
+            up.at(i) = (i%19-9)/11.f;
+        }
+        auto expected = ops::silu(x);
+        for (int i=0; i<3*width; ++i) expected.at(i) *= up.at(i);
+        auto gate = x;
+        ops::swiglu_out(gate,gate,up);
+        require(!std::memcmp(gate.data(),expected.data(),gate.size_bytes()), "SIMD gate alias");
+        auto value = up;
+        ops::swiglu_out(value,x,value);
+        require(!std::memcmp(value.data(),expected.data(),value.size_bytes()), "SIMD up alias");
+
+        const auto sum = ops::add(x,up);
+        // Strided scale forces the unfused reference, including odd tails.
+        Tensor storage({width*2});
+        auto strided = storage.slice(0,0,2*width,2);
+        for (int j=0; j<width; ++j) storage.at(2*j) = scale.at(j);
+        const auto norm = ops::rms_norm(sum,strided);
+        ops::add_rms_norm_out(residual,out,x,up,scale);
+        require(!std::memcmp(residual.data(),sum.data(),sum.size_bytes()), "residual rounding");
+        require(!std::memcmp(out.data(),norm.data(),norm.size_bytes()), "fused normalization");
+        auto copy = sum;
+        ops::rms_norm_out(copy,copy,scale);
+        require(!std::memcmp(copy.data(),norm.data(),norm.size_bytes()), "in-place SIMD normalization");
+        auto left = x, right = up;
+        ops::add_rms_norm_out(left,right,left,right,scale);
+        require(!std::memcmp(left.data(),sum.data(),sum.size_bytes()) &&
+                !std::memcmp(right.data(),norm.data(),norm.size_bytes()), "in-place fusion");
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    auto gate = Tensor::from_vector({8},{-inf,inf,-0.f,0.f,-104.f,-100.f,100.f,1.f});
+    auto up = Tensor::from_vector({8},{1,1,1,1,1,1,1,1});
+    auto actual = ops::swiglu(gate,up);
+    auto ref = ops::silu(gate);
+    require(!std::memcmp(actual.data(),ref.data(),ref.size_bytes()), "SwiGLU special values");
+    auto copy = gate;
+    rejects([&]{ ops::add_rms_norm_out(copy,copy,gate,up,up); });
+    rejects([&]{ ops::add_rms_norm_out(copy,actual,gate,up,up,0.f); });
+    Tensor storage({9});
+    auto a = storage.narrow(0,0,8), b = storage.narrow(0,1,8);
+    rejects([&]{ ops::add_rms_norm_out(a,b,gate,up,up); });
+    rejects([&]{ ops::add_rms_norm_out(copy,actual,gate,up,copy); });
+    require(!std::memcmp(copy.data(),gate.data(),gate.size_bytes()), "invalid fusion wrote output");
+    Tensor empty({0,8}), other({0,8});
+    ops::add_rms_norm_out(empty,other,empty,empty,up);
 }
 
 void workspace() {
@@ -186,6 +240,7 @@ int main() try {
     invalid_rotary_inputs();
     normalization();
     activations();
+    contiguous_decoder_ops();
     workspace();
     invalid_inputs();
     return 0;

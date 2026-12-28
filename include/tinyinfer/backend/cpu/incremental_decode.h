@@ -206,6 +206,8 @@ private:
         std::vector<Row> rows;
         Tensor scores;
         std::vector<std::uint64_t> softmax_ns;
+        // One split-half cos/sin row per active Decode position, shared by Q/K across layers.
+        std::vector<float> rotary;
     };
     bool parallel_attention_ = true;
     AttentionWorkspace attention_;

@@ -14,6 +14,10 @@
 #include <limits>
 #include <unordered_set>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 namespace tinyinfer::cpu {
 namespace {
 // Consecutive boundaries avoid two clock reads per stage. No clock reads when disabled.
@@ -534,6 +538,45 @@ void attend_head(const DecoderWeights& w, DecoderKvSegments spans, std::int64_t 
     }
 }
 
+// Rotate one contiguous Decode row. Frequencies are shared by all heads
+// and layers, but each request keeps its own absolute position.
+void rotate_heads(Tensor& row, const float* cs, std::size_t dim) {
+    const auto half = dim / 2;
+    auto* data = row.data_f32();
+    for (std::size_t h = 0; h < row.numel(); h += dim) {
+        float* lo = data+h;
+        float* hi = lo+half;
+        std::size_t j = 0;
+#if defined(__AVX2__)
+        for (; j+8 <= half; j+=8) {
+            const auto a = _mm256_loadu_ps(lo+j);
+            const auto b = _mm256_loadu_ps(hi+j);
+            const auto c = _mm256_loadu_ps(cs+j);
+            const auto s = _mm256_loadu_ps(cs+half+j);
+#if defined(__FMA__) && defined(__GNUC__)
+            // Native GCC evaluates the sine product first in rope_out.
+            // Intrinsics alone can otherwise contract the opposite product.
+            _mm256_storeu_ps(lo+j, _mm256_fmsub_ps(a,c,_mm256_mul_ps(b,s)));
+            _mm256_storeu_ps(hi+j, _mm256_fmadd_ps(b,c,_mm256_mul_ps(a,s)));
+#else
+            _mm256_storeu_ps(lo+j, _mm256_sub_ps(_mm256_mul_ps(a,c), _mm256_mul_ps(b,s)));
+            _mm256_storeu_ps(hi+j, _mm256_add_ps(_mm256_mul_ps(b,c), _mm256_mul_ps(a,s)));
+#endif
+        }
+#endif
+        for (; j < half; ++j) {
+            const float a = lo[j], b = hi[j], c = cs[j], s = cs[half+j];
+#if defined(__FMA__) && defined(__GNUC__)
+            lo[j] = std::fma(a,c,-(b*s));
+            hi[j] = std::fma(b,c,a*s);
+#else
+            lo[j] = a*c - b*s;
+            hi[j] = b*c + a*s;
+#endif
+        }
+    }
+}
+
 // One contiguous row, with the same reduction order as softmax_out.
 void normalize_scores(float* row, std::int64_t n) {
     float maximum = row[0];
@@ -595,8 +638,7 @@ void DecodeContext::attend_parallel(AttentionWorkspace& scratch, const Tensor& q
             if (profile) scratch.softmax_ns[lane] = local.softmax_ns;
         }
     };
-    if (team == 1) run(0, 1);
-    else pool_->parallel_for(team, run, team);
+    pool_->parallel_for(team, run, team);
     if (profile) {
         profile->attention_threads = std::max(profile->attention_threads, team);
         // Concurrent lane times overlap. Report the largest lane subtotal.
@@ -642,14 +684,16 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             // Stay on the caller for short histories. Bound scratch and wakeups.
             attention_team = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows),
                                        std::max<std::size_t>(1, heads*visible/256)});
-            if (scratch.rows.size() < std::size_t(rows)) scratch.rows.resize(rows);
-            if (scratch.softmax_ns.size() < attention_team) scratch.softmax_ns.resize(attention_team);
-            const auto pitch = static_cast<std::int64_t>((longest+63)/64*64);
-            if (scratch.scores.shape().empty() || scratch.scores.shape()[0] < std::int64_t(attention_team) ||
-                scratch.scores.shape()[1] < pitch) {
-                const auto lanes = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows)});
-                scratch.scores = Tensor({static_cast<std::int64_t>(lanes), pitch},
-                                        DataType::Float32, input_.allocator());
+            if (attention_team > 1) {
+                if (scratch.rows.size() < std::size_t(rows)) scratch.rows.resize(rows);
+                if (scratch.softmax_ns.size() < attention_team) scratch.softmax_ns.resize(attention_team);
+                const auto pitch = static_cast<std::int64_t>((longest+63)/64*64);
+                if (scratch.scores.shape().empty() || scratch.scores.shape()[0] < std::int64_t(attention_team) ||
+                    scratch.scores.shape()[1] < pitch) {
+                    const auto lanes = std::min({pool_->size(), std::size_t{8}, heads*std::size_t(rows)});
+                    scratch.scores = Tensor({static_cast<std::int64_t>(lanes), pitch},
+                                            DataType::Float32, input_.allocator());
+                }
             }
         }
     }
@@ -725,8 +769,27 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
             ctx.projected_rows_ += count;
             if (w.llama) {
                 // Rotate only the incoming keys. Cached rows already encode their positions.
-                ops::rope_out(queries, queries, w.hidden_width() / d, position, w.llama->rope_theta);
-                ops::rope_out(keys, keys, w.kv_width / d, position, w.llama->rope_theta);
+                if (mode == AppendMode::Decode && count == 1) {
+                    if (!keys.is_contiguous() || keys.numel() != std::size_t(w.kv_width))
+                        throw std::logic_error("invalid decode key row");
+                    // Rebuild on every forward, including retries and reordered batches.
+                    if (i == 0 && row == 0) scratch.rotary.resize(std::size_t(rows)*d);
+                    auto* cs = scratch.rotary.data() + row*d;
+                    if (i == 0) {
+                        const auto half = d / 2;
+                        for (std::int64_t j = 0; j < half; ++j) {
+                            const float divisor = std::pow(w.llama->rope_theta, float(j) / float(half));
+                            const float angle = float(position) / divisor;
+                            cs[j] = std::cos(angle);
+                            cs[half+j] = std::sin(angle);
+                        }
+                    }
+                    rotate_heads(queries, cs, d);
+                    rotate_heads(keys, cs, d);
+                } else {
+                    ops::rope_out(queries, queries, w.hidden_width() / d, position, w.llama->rope_theta);
+                    ops::rope_out(keys, keys, w.kv_width / d, position, w.llama->rope_theta);
+                }
                 timer.finish(&DecodeProfile::rope_ns);
             }
 
@@ -742,7 +805,33 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                 }
                 if (remaining) throw std::logic_error("incomplete KV segments");
             }
-            if (attention_team) {
+            if (attention_team == 1) {
+                // With no dispatch, borrowed descriptors are valid until the
+                // next row. Reuse sequence scratch and skip the snapshot.
+                const auto visible = position + 1;
+                auto segments = spans;
+                DecoderKvSegment dense{};
+                if (!segments.count) {
+                    const auto prefix = ctx.kv_->prefix(i, visible);
+                    dense = {prefix.keys.data_f32(), prefix.values.data_f32(), visible};
+                    segments = {&dense, 1};
+                }
+                auto* logits = scores_.data_f32();
+                auto* out = output.data_f32();
+                const auto* input_row = queries.data_f32();
+                for (std::int64_t offset = 0; offset < w.hidden_width(); offset += d) {
+                    attend_head(w, segments, visible, offset/d, input_row+offset, out+offset,
+                                logits, [&] {
+                        StageTimer softmax(profile);
+                        normalize_scores(logits, visible);
+                        softmax.finish(&DecodeProfile::softmax_ns);
+                        return logits;
+                    });
+                }
+                timer.finish(&DecodeProfile::attention_ns);
+                return;
+            }
+            if (attention_team > 1) {
                 // Snapshot descriptors on the submitting thread. Workers never
                 // access the KV manager, the mutable page table or transaction.
                 auto& dst = scratch.rows[row];
@@ -781,16 +870,23 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         } else {
             attend_chunk(sequence, pos, rows, projection, key_rows, normalized, 0);
         }
-        if (attention_team) {
+        if (attention_team > 1) {
             attend_parallel(scratch, projection, normalized, attention_team, profile);
             timer.finish(&DecodeProfile::attention_ns);
         }
         prepare(normalized); // Attention overwrote the normalized input.
         project(Projection::Output, normalized, layer.output, projection);
         timer.finish(&DecodeProfile::output_ns);
-        ops::add_out(residual, input, projection);
-        timer.finish(&DecodeProfile::residual_ns);
-        w.normalize(normalized, residual, layer.ffn_norm);
+        if (w.llama && layer.ffn_norm.is_contiguous()) {
+            // Attribute the fused stage to norm_ns. Compare norm + residual
+            // across versions to include the same operations.
+            ops::add_rms_norm_out(residual, normalized, input, projection,
+                                  layer.ffn_norm, w.llama->rms_epsilon);
+        } else {
+            ops::add_out(residual, input, projection);
+            timer.finish(&DecodeProfile::residual_ns);
+            w.normalize(normalized, residual, layer.ffn_norm);
+        }
         timer.finish(&DecodeProfile::norm_ns);
         prepare(normalized); // Shared by Up and Gate.
         if (joint && layer.gate) {

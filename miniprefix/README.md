@@ -19,6 +19,7 @@ Engine 按现有调度顺序自动组批。两行及以上的 W8A8 Decode 使用
 RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `NativeEngine.decode_batch_stats()` 查看批次统计。
 批量投影按工作量调整线程数，保留手动设置。参见[逐层耗时、微内核与批量调度基准](../docs/benchmarks/cpu-decode-profile/README.md)。
 W8A8 Decode 可在同一线程池内并行计算多个请求和 GQA 查询头。详见[并行 Attention 与上下文长度基准](../docs/benchmarks/cpu-batch-attention/README.md)。
+连续 FP32 激活使用 SwiGLU、RMSNorm 快速路径，Decode 按位置复用 RoPE。参见[算子耗时与长短提示对照](../docs/benchmarks/cpu-decoder-ops/README.md)。
 
 ## 当前开发阶段
 

@@ -7,6 +7,8 @@ limitations needed to reproduce a result.
 
 ## Baselines
 
+- [P11.6.5 CPU SwiGLU, RMSNorm, residual fusion and Decode RoPE](cpu-decoder-ops/README.md)
+
 - [P11.6.4 W8A8 cross-request and GQA head parallel attention](cpu-batch-attention/README.md)
 
 - [P11.6.3 W8A8 batch profiling, AVX-VNNI and thread selection](cpu-decode-profile/README.md)
