@@ -249,7 +249,9 @@ void decode_batches(const MpfxDecoder& model) {
     batch_pressure(model,schedule);
     for (bool paged : {false,true}) {
         auto alloc = std::make_shared<FailOnce>();
-        auto runner = paged ? make_paged_quantized_cpu_runner(model,schedule,{4,24,12},alloc)
+        auto trace = std::make_shared<DecodeBatchProfile>();
+        trace->outer.chunks = 99;
+        auto runner = paged ? make_paged_quantized_cpu_runner(model,schedule,{4,24,12},alloc,trace)
                             : make_quantized_cpu_runner(model,schedule,{SIZE_MAX,alloc});
         auto& r = *runner;
         auto a = model.plan.create_context();
@@ -273,8 +275,13 @@ void decode_batches(const MpfxDecoder& model) {
         rejects<std::bad_alloc>([&]{ r.append_decode_batch({{"a",5},{"b",6}}); });
         check(r.stats().kv_live_blocks==before.kv_live_blocks &&
               r.stats().forward_tokens==before.forward_tokens && !r.decode_batch_stats().batches);
+        check(trace->outer.chunks==99 && trace->layers.empty());
         const auto first = r.append_decode_batch({{"b",7},{"a",8}});
         check(first && first->size()==2);
+        if (paged) {
+            check(trace->outer.chunks==1 && trace->layers.size()==model.plan.kv_layout().layers);
+            check(trace->layers.front().activation_quantizations==4);
+        }
         const auto b1=b.decode(7);
         equal(first->at(0),b1);
         equal(first->at(1),a.decode(8));

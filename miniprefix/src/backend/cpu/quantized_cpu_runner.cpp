@@ -23,6 +23,7 @@ class QuantizedCpuRunner final : public ModelRunner {
     RunnerStats stats_;
     DecodeBatchStats batches_;
     std::optional<cpu::DecodeBatchWorkspace> workspace_;
+    std::shared_ptr<cpu::DecodeBatchProfile> profile_;
 
     std::vector<float> forward(const RequestId& id, const std::vector<TokenId>& tokens,
                                std::optional<cpu::AppendMode> mode) {
@@ -40,9 +41,10 @@ class QuantizedCpuRunner final : public ModelRunner {
 
 public:
     QuantizedCpuRunner(cpu::MpfxDecoder model, std::shared_ptr<const cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
-                       std::optional<KvCacheConfig> pages = std::nullopt)
+                       std::optional<KvCacheConfig> pages = std::nullopt,
+                       std::shared_ptr<cpu::DecodeBatchProfile> profile = {})
         : model_(std::move(model)), scheduler_(std::move(scheduler)), dense_(std::move(dense)),
-          bytes_per_context_(model_.plan.dense_kv_bytes()) {
+          bytes_per_context_(model_.plan.dense_kv_bytes()), profile_(std::move(profile)) {
         config().validate();
         if (!dense_.allocator) throw std::invalid_argument("missing context allocator");
         if (!scheduler_ || !model_.plan.preinterleaved())
@@ -216,7 +218,7 @@ public:
         const float* logits;
         try {
             if (!workspace_) workspace_.emplace();
-            logits = workspace_->decode(rows);
+            logits = workspace_->decode(rows, profile_.get());
         } catch (...) {
             // The workspace rolled back claimed rows. Release any later rows
             // still held by the manager's batch preparation.
@@ -269,8 +271,9 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
 std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
     std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,
-    std::shared_ptr<tinyinfer::Allocator> allocator) {
+    std::shared_ptr<tinyinfer::Allocator> allocator,
+    std::shared_ptr<cpu::DecodeBatchProfile> profile) {
     return std::make_unique<QuantizedCpuRunner>(std::move(model), std::move(scheduler),
-                                                DenseKvConfig{SIZE_MAX, std::move(allocator)}, pages);
+                                                DenseKvConfig{SIZE_MAX, std::move(allocator)}, pages, std::move(profile));
 }
 } // namespace miniprefix
