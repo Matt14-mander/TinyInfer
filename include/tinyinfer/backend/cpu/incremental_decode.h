@@ -118,6 +118,14 @@ struct DecodeProfile {
     std::array<std::uint64_t, static_cast<std::size_t>(Projection::Count)> projection_ns{};
 };
 
+// Exclusive layer slots, plus embedding, final norm and head outside the stack.
+// Joint projections report group wall time. Disable joint dispatch for isolated timings.
+struct DecodeBatchProfile {
+    DecodeProfile outer;
+    std::vector<DecodeProfile> layers;
+    DecodeTeams teams{};
+};
+
 enum class AppendMode { Prefill, Decode };
 
 // One synchronous sequence. Returned logits are independent [vocabulary] tensors.
@@ -170,14 +178,17 @@ private:
                   std::int64_t chunk_size, std::unique_ptr<DecoderKvStorage> storage);
     Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
                        DecodeProfile* profile);
-    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
-                        W8A8Workspace* batched = nullptr);
     struct Batch {
         DecodeBatchWorkspace& scratch;
         const DecodeBatchRow* items;
+        DecodeTeams teams;
     };
+    DecodeTeams batch_teams(std::size_t rows) const noexcept;
+    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
+                        Batch* batch = nullptr);
     void forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
-                       AppendMode mode, DecodeProfile* profile, Batch* batch = nullptr);
+                       AppendMode mode, DecodeProfile* profile, Batch* batch = nullptr,
+                       DecodeBatchProfile* trace = nullptr);
     std::shared_ptr<const DecoderWeights> weights_;
     std::unique_ptr<DecoderKvStorage> kv_;
     void attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed, std::int64_t visible,
@@ -194,7 +205,7 @@ private:
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
     void project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights, Tensor& output,
-                      AppendMode mode, DecodeProfile* profile);
+                      std::size_t team, DecodeProfile* profile);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
     bool use_prefill_gemm_ = true;
@@ -212,7 +223,8 @@ struct DecodeBatchRow {
 class DecodeBatchWorkspace {
 public:
     // Borrowed row-major [rows.size(), vocabulary] data, valid until next call.
-    const float* decode(const std::vector<DecodeBatchRow>& rows);
+    // Optional trace is replaced only after successful commit.
+    const float* decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace = nullptr);
     std::size_t capacity() const noexcept { return capacity_; }
 private:
     friend class DecodeContext;

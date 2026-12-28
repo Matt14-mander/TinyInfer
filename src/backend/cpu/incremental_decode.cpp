@@ -25,6 +25,7 @@ public:
     explicit StageTimer(DecodeProfile* profile) : profile_(profile) {
         if (profile_) last_ = Clock::now();
     }
+    void redirect(DecodeProfile* profile) noexcept { profile_ = profile; }
     void finish(std::uint64_t DecodeProfile::* field) {
         if (!profile_) return;
         const auto now = Clock::now();
@@ -389,6 +390,19 @@ void DecodeContext::set_projection_scheduler(std::shared_ptr<const ProjectionSch
     resolve_teams();
 }
 
+DecodeTeams DecodeContext::batch_teams(std::size_t rows) const noexcept {
+    if (!scheduler_ || rows <= 1) return decode_teams_;
+    const auto& layer = weights_->layers.front();
+    const PackedMatMulRhs* matrices[] = {&layer.query, &layer.key, &layer.value, &layer.output,
+                                       &layer.up, &*layer.gate, &layer.down, &weights_->head};
+    DecodeTeams macs{}, tiles{};
+    for (std::size_t i = 0; i < macs.size(); ++i) {
+        macs[i] = matrices[i]->columns() * matrices[i]->inner();
+        tiles[i] = (matrices[i]->columns()+63)/64;
+    }
+    return decisions_.resolve_batch(manual_, joint_decode_, rows, pool_->size(), macs, tiles);
+}
+
 void DecodeContext::set_decode_teams(DecodeTeams teams) noexcept {
     manual_ = teams;
     resolve_teams();
@@ -531,9 +545,8 @@ void DecodeContext::attend_segments(DecoderKvSegments spans, const Tensor& query
 }
 
 void DecodeContext::project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights,
-                                  Tensor& output, AppendMode mode, DecodeProfile* profile) {
+                                  Tensor& output, std::size_t team, DecodeProfile* profile) {
     const auto index = static_cast<std::size_t>(projection);
-    const auto team = mode == AppendMode::Decode ? decode_teams_[index] : 0;
     using Clock = std::chrono::steady_clock;
     const auto start = profile ? Clock::now() : Clock::time_point{};
     activations.project(weights, output, pool_.get(), team);
@@ -543,7 +556,7 @@ void DecodeContext::project_w8a8(W8A8Workspace& activations, Projection projecti
 }
 
 void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t pos, std::int64_t rows,
-                                  AppendMode mode, DecodeProfile* profile, Batch* batch) {
+                                  AppendMode mode, DecodeProfile* profile, Batch* batch, DecodeBatchProfile* trace) {
     auto& a8 = batch ? batch->scratch.activations_ : w8a8_;
     StageTimer timer(profile);
     if (profile) {
@@ -574,20 +587,27 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         quantization.finish(&DecodeProfile::quantize_ns);
         if (profile) ++profile->activation_quantizations;
     };
+    auto team = [&](Projection kind) {
+        const auto& teams = batch ? batch->teams : decode_teams_;
+        return mode == AppendMode::Decode ? teams[static_cast<std::size_t>(kind)] : 0;
+    };
     auto project = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
-        if (a8) project_w8a8(*a8, kind, weights, out, mode, profile);
+        if (a8) project_w8a8(*a8, kind, weights, out, team(kind), profile);
         else if (rows == 1 && use_gemv_ && weights.layout() != WeightLayout::RowMajor)
             gemv_packed_simd(x, weights, out, pool_.get());
         else if (rows > 1 && use_prefill_gemm_) prefill_packed_simd(x, weights, out, use_short_prefill_, pool_.get());
         else matmul_packed_simd(x, weights, out, {}, pool_.get());
     };
     const bool joint = joint_decode_ && mode == AppendMode::Decode && a8 && pool_ && pool_->size() > 1;
-    auto team = [&](Projection kind) { return decode_teams_[static_cast<std::size_t>(kind)]; };
     auto project_ffn = [&](Projection kind, const Tensor& x, const PackedMatMulRhs& weights, Tensor& out) {
         if (!a8 && use_gemv_ && rows == 1) gemv_packed_simd(x, weights, out, pool_.get());
         else project(kind, x, weights, out);
     };
     for (std::size_t i = 0; i < w.layers.size(); ++i) {
+        if (trace) {
+            profile = &trace->layers[i];
+            timer.redirect(profile);
+        }
         // Dense weights are covered by the first successful chunk of this context.
         const bool sample = pos == 0 && w.segments && w.segments->group(i+1);
         using Clock = std::chrono::steady_clock;
@@ -642,6 +662,7 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
                 if (spans.count) attend_segments(spans, query, mixed, visible, profile);
                 else attend(ctx.kv_->prefix(i, visible), query, mixed, visible, profile);
             }
+            timer.finish(&DecodeProfile::attention_ns);
         };
         if (batch) {
             // Scatter only this layer's new K/V. Each row has its own RoPE
@@ -659,7 +680,6 @@ void DecodeContext::forward_chunk(DecodeContext& sequence, const std::int32_t* t
         } else {
             attend_chunk(sequence, pos, rows, projection, key_rows, normalized);
         }
-        timer.finish(&DecodeProfile::attention_ns);
         prepare(normalized); // Attention overwrote the normalized input.
         project(Projection::Output, normalized, layer.output, projection);
         timer.finish(&DecodeProfile::output_ns);
@@ -744,8 +764,8 @@ Tensor DecodeContext::append_impl(const std::int32_t* tokens, std::size_t count,
 }
 
 void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
-                                   W8A8Workspace* batched) {
-    auto* a8 = batched ? batched : (w8a8_ ? &*w8a8_ : nullptr);
+                                   Batch* batch) {
+    auto* a8 = batch ? &*batch->scratch.activations_ : (w8a8_ ? &*w8a8_ : nullptr);
     StageTimer timer(active);
     if (a8 && (weights_->head.layout() == WeightLayout::Int8Panel64 ||
                   weights_->head.layout() == WeightLayout::Int4K4)) {
@@ -753,16 +773,22 @@ void DecodeContext::project_logits(const Tensor& last, Tensor& row, AppendMode m
         a8->quantize(last);
         quantization.finish(&DecodeProfile::quantize_ns);
         if (active) ++active->activation_quantizations;
-        project_w8a8(*a8, Projection::Head, weights_->head, row, mode, active);
+        const auto& teams = batch ? batch->teams : decode_teams_;
+        const auto team = mode == AppendMode::Decode ? teams[static_cast<std::size_t>(Projection::Head)] : 0;
+        project_w8a8(*a8, Projection::Head, weights_->head, row, team, active);
     } else if (use_gemv_) gemv_packed_simd(last, weights_->head, row, pool_.get());
     else matmul_packed_simd(last, weights_->head, row, {}, pool_.get());
     timer.finish(&DecodeProfile::head_ns);
-    for (std::size_t i = 0; i < row.numel(); ++i)
-        if (!std::isfinite(row.at(i))) throw std::runtime_error("nonfinite decoder logits");
+    // The projection writes a contiguous [batch, vocabulary] slice. Avoid
+    // repeating Tensor indexing and dtype checks for every vocabulary entry.
+    const auto* logits = row.data_f32();
+    const auto count = row.numel();
+    for (std::size_t i = 0; i < count; ++i)
+        if (!std::isfinite(logits[i])) throw std::runtime_error("nonfinite decoder logits");
     timer.finish(&DecodeProfile::validate_ns);
 }
 
-const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& rows) {
+const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace) {
     if (rows.empty() || !rows.front().context) throw std::invalid_argument("empty decode batch");
     auto& executor = *rows.front().context;
     const auto& plan = *executor.weights_;
@@ -806,6 +832,19 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
         next.plan_ = executor.weights_;
         *this = std::move(next);
     }
+    const auto teams = gemm ? executor.batch_teams(rows.size()) : executor.decode_teams_;
+    if (gemm) {
+        for (const auto& row : rows)
+            if (row.context->batch_teams(rows.size()) != teams)
+                throw std::invalid_argument("incompatible batch thread settings");
+    }
+    DecodeBatchProfile measured;
+    if (trace) {
+        measured.layers.resize(plan.layers.size());
+        measured.teams = teams;
+    }
+    auto* outer = trace ? &measured.outer : nullptr;
+    auto* active = trace ? &measured : nullptr;
     const float* result = logits_.data_f32();
     ThreadPool::CallerBinding caller(executor.pool_.get());
     std::size_t staged = 0;
@@ -819,21 +858,27 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
                 throw std::logic_error("invalid decode write limit");
             if (gemm) continue;
             executor.forward_chunk(ctx, &item.token, static_cast<std::int64_t>(ctx.length_),
-                                   1, AppendMode::Decode, nullptr);
+                                   1, AppendMode::Decode, outer, nullptr, active);
+            StageTimer norm(outer);
             auto last = hidden_.narrow(0,static_cast<std::int64_t>(staged-1),1);
             plan.normalize(last,executor.input_.narrow(0,0,1),plan.norm);
+            norm.finish(&DecodeProfile::norm_ns);
         }
         if (gemm) {
-            DecodeContext::Batch batch{*this, rows.data()};
+            DecodeContext::Batch batch{*this, rows.data(), teams};
             executor.forward_chunk(executor, nullptr, static_cast<std::int64_t>(executor.length_),
-                                   n, AppendMode::Decode, nullptr, &batch);
+                                   n, AppendMode::Decode, outer, &batch, active);
+            StageTimer norm(outer);
             auto last = hidden_.narrow(0, 0, n);
             auto output = logits_.narrow(0, 0, n);
             plan.normalize(last, input_.narrow(0, 0, n), plan.norm);
-            executor.project_logits(last, output, AppendMode::Decode, nullptr, &*activations_);
-        } else for (std::int64_t i = 0; i < n; ++i) {
-            auto output = logits_.narrow(0,i,1);
-            executor.project_logits(hidden_.narrow(0,i,1),output,AppendMode::Decode,nullptr);
+            norm.finish(&DecodeProfile::norm_ns);
+            executor.project_logits(last, output, AppendMode::Decode, outer, &batch);
+        } else {
+            for (std::int64_t i = 0; i < n; ++i) {
+                auto output = logits_.narrow(0,i,1);
+                executor.project_logits(hidden_.narrow(0,i,1),output,AppendMode::Decode,outer);
+            }
         }
     } catch (...) {
         while (staged) rows[--staged].context->kv_->rollback();
@@ -843,6 +888,7 @@ const float* DecodeBatchWorkspace::decode(const std::vector<DecodeBatchRow>& row
         row.context->kv_->commit();
         ++row.context->length_;
     }
+    if (trace) *trace = std::move(measured);
     return result;
 }
 

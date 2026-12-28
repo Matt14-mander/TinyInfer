@@ -185,6 +185,53 @@ inline void rows32(const std::int8_t* x, float* y, const float* sx, const float*
     }
 }
 
+#if defined(TINYINFER_HAS_AVX_VNNI)
+// 4 rows x 16 columns. Share each pair of weight vectors and one bias dot
+// across four rows. XOR maps signed bytes to x+128. Subtract 128*sum(w)
+// in integer space once per group, before applying the original FP32 scales.
+inline void gemm4x32(const std::int8_t* x, const std::int8_t* w, float* y,
+                     const float* sx, const float* sw, std::size_t width, std::size_t n,
+                     std::size_t groups, std::size_t depth, bool first) {
+    const auto bias = _mm256_set1_epi8(-128);
+    for (int col = 0; col < 32; col += 16) {
+        __m256i a0{}, a1{}, b0{}, b1{}, c0{}, c1{}, d0{}, d1{}, z0{}, z1{};
+        for (std::size_t k = 0; k < depth; k += 4) {
+            auto* p = reinterpret_cast<const __m256i*>(w + k*32 + col*4);
+            const auto lo = _mm256_loadu_si256(p);
+            const auto hi = _mm256_loadu_si256(p+1);
+            z0 = _mm256_dpbusd_avx_epi32(z0,bias,lo);
+            z1 = _mm256_dpbusd_avx_epi32(z1,bias,hi);
+            auto update = [&](std::size_t row, __m256i& l, __m256i& h) {
+                std::int32_t bits;
+                std::memcpy(&bits,x + row*width + k,sizeof(bits));
+                const auto v = _mm256_xor_si256(_mm256_set1_epi32(bits),bias);
+                l = _mm256_dpbusd_avx_epi32(l,v,lo);
+                h = _mm256_dpbusd_avx_epi32(h,v,hi);
+            };
+            update(0,a0,a1);
+            update(1,b0,b1);
+            update(2,c0,c1);
+            update(3,d0,d1);
+        }
+        auto finish = [&](std::size_t row, __m256i l, __m256i h) {
+            const auto scale = _mm256_set1_ps(sx[row*groups]);
+            auto write = [&](int offset, __m256i sum) {
+                auto* dst = y + row*n + col + offset;
+                const auto prev = first ? _mm256_setzero_ps() : _mm256_loadu_ps(dst);
+                const auto factor = _mm256_mul_ps(scale,_mm256_loadu_ps(sw + col + offset));
+                _mm256_storeu_ps(dst,_mm256_add_ps(prev,_mm256_mul_ps(_mm256_cvtepi32_ps(sum),factor)));
+            };
+            write(0,_mm256_sub_epi32(l,z0));
+            write(8,_mm256_sub_epi32(h,z1));
+        };
+        finish(0,a0,a1);
+        finish(1,b0,b1);
+        finish(2,c0,c1);
+        finish(3,d0,d1);
+    }
+}
+#endif
+
 // A single-row GEMV streams directly from Panel64. For a prompt the caller
 // interleaves each group once and reuses it across all input rows.
 template<bool Vnni, bool Prepacked = false>
@@ -192,6 +239,18 @@ void panel32(const std::int8_t* x, const std::int8_t* w, float* y, const float* 
              std::size_t rows, std::size_t width, std::size_t n, std::size_t pitch,
              std::size_t groups, std::size_t depth, bool first) {
     if constexpr (Prepacked) {
+#if defined(TINYINFER_HAS_AVX_VNNI)
+        if constexpr (Vnni) {
+            while (rows >= 4) {
+                gemm4x32(x,w,y,sx,sw,width,n,groups,depth,first);
+                if (rows == 4) return;
+                x += 4*width;
+                y += 4*n;
+                sx += 4*groups;
+                rows -= 4;
+            }
+        }
+#endif
         rows32<Vnni, true>(x, y, sx, sw, rows, width, n, groups, depth, first,
                            [w](std::size_t k) { return load_block(w + k*32); });
         return;

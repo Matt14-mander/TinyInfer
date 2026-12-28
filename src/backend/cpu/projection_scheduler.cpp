@@ -319,6 +319,42 @@ void ProjectionScheduler::Decisions::prefer_common_team(const Calibration& costs
     std::fill(joint.begin(), joint.begin()+static_cast<std::size_t>(Projection::Head), n);
 }
 
+DecodeTeams ProjectionScheduler::Decisions::resolve_batch(
+        const DecodeTeams& manual, bool combine, std::size_t rows, std::size_t workers,
+        const DecodeTeams& macs, const DecodeTeams& tiles) const noexcept {
+    // Small batches already benefit from the register tile. Additional
+    // wakeups cost more than the remaining per-layer parallel work.
+    if (rows <= 4 || workers <= 1) return resolve(manual, combine);
+    auto adjusted = *this;
+    auto& teams = combine ? adjusted.joint : adjusted.separate;
+    // Keep the calibrated GEMV team as a floor. Charge roughly one million
+    // integer MACs per additional worker. Bound the boost on large pools.
+    constexpr std::size_t grain = 1024 * 1024;
+    const auto per_row = 1 + (grain - 1) / rows;
+    for (std::size_t i = 0; i < teams.size();) {
+        auto end = i + 1;
+        if (combine && i == static_cast<std::size_t>(Projection::Query)) end += 2;
+        if (combine && i == static_cast<std::size_t>(Projection::Up)) ++end;
+        std::size_t work = 0, cap = 0, total = 0;
+        for (auto j = i; j < end; ++j) {
+            work += macs[j];
+            cap = std::max(cap, tiles[j]);
+            total += tiles[j];
+        }
+        // Do not add dispatches to small groups. In particular B=4 QKV
+        // and Down do not amortize waking the pool on SmolLM2.
+        const auto threshold = 1 + (4 * grain - 1) / rows;
+        auto team = work < threshold ? 1 : std::min({workers, cap, std::size_t{8}, work / per_row});
+        // Drop workers that do not reduce the busiest worker's tile count.
+        if (team > 1) {
+            const auto peak = 1 + (total - 1) / team;
+            team = 1 + (total - 1) / peak;
+        }
+        for (; i < end; ++i) teams[i] = std::max(teams[i], team);
+    }
+    return adjusted.resolve(manual, combine);
+}
+
 DecodeTeams ProjectionScheduler::Decisions::resolve(const DecodeTeams& manual, bool combine) const noexcept {
     auto result = manual;
     const auto& cached = combine ? joint : separate;

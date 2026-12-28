@@ -44,6 +44,10 @@ public:
         void prefer_common_team(const Calibration& costs, const DecodeTeams& bytes,
                                 const DecodeTeams& tiles) noexcept;
         DecodeTeams resolve(const DecodeTeams& manual, bool combine) const noexcept;
+        // W8A8 only. macs is K*N per input row, tiles is ceil(N/64).
+        DecodeTeams resolve_batch(const DecodeTeams& manual, bool combine, std::size_t rows,
+                                  std::size_t workers, const DecodeTeams& macs,
+                                  const DecodeTeams& tiles) const noexcept;
     };
 
     // Stable opts into multi-shape calibration with a soft deadline.

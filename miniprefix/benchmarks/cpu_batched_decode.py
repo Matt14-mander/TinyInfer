@@ -1,4 +1,4 @@
-"""Paired P11.6.1/P11.6.2 W8A8 worker decode, excluding prefill and diagnostics."""
+"""Paired W8A8 worker decode, excluding prefill and diagnostics."""
 import argparse
 import csv
 from contextlib import ExitStack
@@ -46,7 +46,7 @@ def run(args):
              if line.startswith("text ")]
     with ExitStack() as stack:
         workers = {}
-        for name, path in (("serial", args.reference), ("gemm", args.worker)):
+        for name, path in ((args.reference_name, args.reference), (args.worker_name, args.worker)):
             engine = stack.enter_context(NativeEngine(path, args.model, "cpu-w8a8-paged",
                                                        context=96, batch_size=16,
                                                        token_budget=256, chunk_size=16))
@@ -76,11 +76,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("reference", "worker", "model", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--reference-name", default="serial")
+    parser.add_argument("--worker-name", default="gemm")
     parser.add_argument("--mask", type=lambda s: int(s, 0), default=0x55)
     parser.add_argument("--weight-bytes", type=int, required=True)
     parser.add_argument("--trials", type=int, default=4)
     parser.add_argument("--steps", type=int, default=12)
     args = parser.parse_args()
+    if args.reference_name == args.worker_name:
+        parser.error("worker labels must be distinct")
     if args.weight_bytes <= 0 or args.trials < 1 or not 1 <= args.steps <= 79:
         parser.error("positive bytes and trials, 1..79 decode steps required")
     rows = list(run(args))

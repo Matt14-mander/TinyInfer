@@ -204,12 +204,22 @@ void batch_protocol(const cpu::DecoderPlan& plan, const Tokens& ids, bool gemm =
     require(x->rollbacks==1 && !y->rollbacks, "failed begin rollback");
     y->fail_begin = false;
     y->fail_read = true;
-    rejects<std::bad_alloc>([&]{batch.decode({{&a,0},{&b,0}});});
+    cpu::DecodeBatchProfile trace;
+    trace.outer.chunks = 42;
+    rejects<std::bad_alloc>([&]{batch.decode({{&a,0},{&b,0}}, &trace);});
+    require(trace.layers.empty() && trace.outer.chunks==42, "failed batch published timing");
     require(x->rollbacks==2 && y->rollbacks==1 && a.length()==1 && b.length()==1 &&
             x->committed==1 && y->committed==1, "batch failure leaked history");
     y->fail_read = false;
     order.clear();
-    const auto* result = batch.decode({{&b,ids[0]},{&a,ids[1]}});
+    const auto* result = batch.decode({{&b,ids[0]},{&a,ids[1]}}, &trace);
+    require(trace.layers.size()==plan.kv_layout().layers && trace.outer.chunks==(gemm ? 1u : 2u),
+            "batch timing shape");
+    if (gemm) {
+        require(trace.outer.activation_quantizations==1, "missing head quantization");
+        for (const auto& layer : trace.layers)
+            require(layer.activation_quantizations==4, "incorrect per-layer profile");
+    }
     if (gemm) {
         require(order.size() == 2 * plan.kv_layout().layers, "missing batched layers");
         for (std::size_t i = 0; i < order.size(); ++i)
@@ -895,6 +905,22 @@ void projection_scheduler() {
             decisions.resolve(manual, true) == cpu::DecodeTeams{1,1,1,1,1,2,3,7} &&
             decisions.resolve(manual, false) == cpu::DecodeTeams{1,1,1,1,2,2,3,7},
             "manual and joint resolution");
+    Scheduler::Decisions base;
+    base.joint.fill(1);
+    base.separate.fill(1);
+    const auto small_batch = base.resolve_batch({}, true, 2, 4, sizes, tiles);
+    const auto medium = base.resolve_batch({},true,4,4,sizes,tiles);
+    require(medium==base.joint, "premature batch dispatch");
+    const auto large = base.resolve_batch({}, true, 16, 4, sizes, tiles);
+    require(base.resolve_batch({}, true, 1, 4, sizes, tiles)==base.joint &&
+            small_batch==base.joint &&
+            large[0]==4 && large[1]==4 && large[4]==4 && large[6]==3,
+            "batch work or tile cap");
+    const auto forced = base.resolve_batch(manual,true,16,4,sizes,tiles);
+    require(forced[0]==1 && forced[2]==1 && forced[4]==1 && forced[5]==2 && forced[7]==7,
+            "batch overrode manual joint teams");
+    const auto separate = base.resolve_batch({},false,16,2,sizes,tiles);
+    require(separate[0]==2 && separate[1]==1 && separate[7]==2, "batch worker limit");
 }
 
 void adaptive_teams() {
@@ -1184,7 +1210,7 @@ void integer_dot_kernels() {
                     k4.preinterleave_w8a8();
                     require(data == k4.int8_data() && scales == k4.scales() &&
                             k4.size_bytes() == packed.size_bytes(), "K4 replaced weight storage");
-                    for (int m : {1, 5}) {
+                    for (int m : {1, 2, 3, 4, 5}) {
                         auto rows = x.narrow(0, 0, m);
                         Tensor ref({m,n}), y({m,n});
                         scalar.quantize(rows);
