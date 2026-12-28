@@ -1222,6 +1222,40 @@ void int8_weights(int group) {
     require(y.at(64) == 0, "INT8 zero depth");
 }
 
+void prefill_projection_teams() {
+    using namespace cpu;
+    ThreadPool pool(8);
+    // Production K/V stays serial, but the explicit sweep can use three tiles.
+    require(projection_threads(pool,128,576*192*sizeof(float),3)==1, "K/V baseline policy");
+    require(projection_threads(pool,128,576*576*sizeof(float),9)==8, "Q baseline policy");
+    Tensor x({17,128});
+    for (std::size_t i=0;i<x.numel();++i) x.at(i)=float(int(i%31)-15)/11.f;
+    W8A8Workspace ws(17,128,64);
+    for (int n : {192,576,1536}) {
+        Tensor w({128,n});
+        for (std::size_t i=0;i<w.numel();++i) w.at(i)=float(int(i%17)-8)/9.f;
+        PackedMatMulRhs rhs(w,false,WeightLayout::Int8Panel64,64);
+        rhs.preinterleave_w8a8();
+        for (int m : {1,2,4,17}) {
+            ws.quantize(x.narrow(0,0,m));
+            Tensor expected({m,n}), actual({m,n});
+            ws.project(rhs,expected);
+            for (int team : {1,2,4,8}) {
+                std::fill_n(actual.data_f32(),actual.numel(),std::numeric_limits<float>::quiet_NaN());
+                pool.begin_dispatch_profile(1);
+                ws.project(rhs,actual,&pool,team);
+                std::vector<ThreadPool::DispatchSample> trace;
+                pool.end_dispatch_profile(&trace);
+                const auto active=std::size_t(std::min(team,n/64));
+                require(active==1 ? trace.empty() : trace.size()==1 && trace.front().team==active,
+                        "forced projection team must respect tile count");
+                require(!std::memcmp(actual.data(),expected.data(),expected.size_bytes()),
+                        "split projection changed logits");
+            }
+        }
+    }
+}
+
 void batch_quantization() {
     using namespace cpu;
     ThreadPool pool(4);
@@ -1532,6 +1566,7 @@ void dynamic_int8(int group) {
 }
 
 int main() {
+    prefill_projection_teams();
     batch_quantization();
     integer_dot_kernels();
     int4_decoder();

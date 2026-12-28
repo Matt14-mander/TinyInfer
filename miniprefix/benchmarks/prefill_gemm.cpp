@@ -1,0 +1,230 @@
+// W8A8 G64 GEMM probes. Keep the inference path and its timers unchanged.
+#include "miniprefix/quantized_cpu_runner.h"
+#include <algorithm>
+#include <optional>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
+using namespace tinyinfer;
+using namespace tinyinfer::cpu;
+using namespace miniprefix;
+namespace {
+using Clock = std::chrono::steady_clock;
+using Rows = std::vector<std::vector<float>>;
+using Pool = std::shared_ptr<ThreadPool>;
+constexpr int teams[]{1,2,4,8};
+
+struct Stage {
+    const char* name;
+    int k;
+    std::vector<int> widths;
+    std::vector<Projection> projections;
+};
+
+std::vector<Stage> stages(const mpfx::ModelConfig& c) {
+    const int h=c.hidden, v=c.kv_width(), f=c.intermediate;
+    using P=Projection;
+    return {{"qkv",h,{h,v,v},{P::Query,P::Key,P::Value}},
+            {"o",h,{h},{P::Output}}, {"gate_up",h,{f,f},{P::Up,P::Gate}},
+            {"down",f,{h},{P::Down}}, {"head",h,{c.vocabulary},{P::Head}}};
+}
+
+template<class F> long long elapsed(F fn) {
+    const auto t=Clock::now();
+    fn();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-t).count();
+}
+
+void record(const char* mode, const Stage& stage, int rows, int batch, int layers,
+            ThreadPool& pool, int trial, long long ns, long long total=0, int tokens=0) {
+    std::ostringstream widths, active;
+    for (int n:stage.widths) {
+        const auto tiles=(n+63)/64;
+        // Production uses the fixed pool heuristic, the isolated sweep
+        // explicitly requests the full team for every component.
+        const auto team = batch ? projection_threads(pool,rows,std::size_t(stage.k)*n*4,tiles)
+                                : std::min(pool.size(),std::size_t(tiles));
+        if (widths.tellp()>0) { widths << '+'; active << '+'; }
+        widths << n;
+        active << team;
+    }
+    std::cout << mode << ',' << stage.name << ',' << rows << ',' << batch << ',' << layers
+              << ',' << stage.k << ',' << widths.str() << ',' << pool.size() << ',' << active.str()
+              << ',' << trial << ',' << ns << ',' << total << ',' << tokens << ",1\n";
+}
+
+#if defined(_M_X64) || defined(__x86_64__)
+// Evict only this benchmark's packed weights and scales outside the timer.
+// Include the final cache line even for unaligned storage.
+void evict(const void* ptr, std::size_t bytes) {
+    auto* p=static_cast<const unsigned char*>(ptr);
+    for (std::size_t i=0;i<bytes;i+=64) _mm_clflush(p+i);
+    _mm_clflush(p+bytes-1);
+}
+
+void micro(const char* path, int repeats, const std::vector<Pool>& pools) {
+    auto model=mpfx::ModelWeights::load(path);
+    const auto& c=model->config;
+    const char* names[]{"self_attn.q_proj","self_attn.k_proj","self_attn.v_proj",
+                        "self_attn.o_proj","mlp.up_proj","mlp.gate_proj","mlp.down_proj"};
+    for (const auto& stage:stages(c)) {
+        std::vector<PackedMatMulRhs> weights;
+        const bool head=stage.projections.front()==Projection::Head;
+        for (auto p:stage.projections) {
+            const auto key=head ? std::string(c.tied ? "model.embed_tokens.weight" : "lm_head.weight")
+                : std::string("model.layers.0.")+names[static_cast<std::size_t>(p)]+".weight";
+            weights.emplace_back(model->get(key),head && c.tied,WeightLayout::Int8Panel64,64);
+            auto& w=weights.back();
+            if (w.inner()!=std::size_t(stage.k) || w.columns()!=std::size_t(stage.widths[weights.size()-1]))
+                throw std::runtime_error("unexpected MPFX shape");
+            w.preinterleave_w8a8();
+        }
+        for (int m:{1,2,4,8,16,32,64,128,256,512,1024}) {
+            if (head && m>32) break;
+            Tensor x({m,stage.k});
+            for (std::size_t i=0;i<x.numel();++i) x.data_f32()[i]=float(int((i*37)%263)-131)/53.f;
+            W8A8Workspace ws(m,stage.k,64);
+            ws.quantize(x);
+            std::vector<Tensor> out, ref;
+            for (auto n:stage.widths) {
+                out.emplace_back(Shape{m,n});
+                ref.emplace_back(Shape{m,n});
+                ws.project(weights[ref.size()-1],ref.back());
+            }
+            for (int trial=0;trial<repeats;++trial) {
+                for (std::size_t j=0;j<pools.size();++j) {
+                    auto& pool=*pools[(j+trial)%pools.size()];
+                    auto run=[&] {
+                        for (std::size_t i=0;i<weights.size();++i)
+                            ws.project(weights[i],out[i],&pool,pool.size());
+                    };
+                    for (int arm=0;arm<2;++arm) {
+                        const bool cold=(arm+trial)%2;
+                        if (cold) {
+                            for (const auto& w:weights) {
+                                evict(w.int8_data(),w.inner()*w.columns());
+                                evict(w.scales(),((w.inner()+63)/64)*w.columns()*sizeof(float));
+                            }
+                            _mm_mfence();
+                        } else run();
+                        auto ns=elapsed(run);
+                        for (std::size_t i=0;i<out.size();++i)
+                            if (std::memcmp(out[i].data(),ref[i].data(),ref[i].size_bytes()))
+                                throw std::runtime_error("projection mismatch");
+                        record(cold?"flushed":"reuse",stage,m,0,1,pool,trial,ns);
+                    }
+                }
+            }
+            std::cout.flush();
+        }
+    }
+}
+#endif
+
+void check(const Rows& actual,const Rows& reference) {
+    if (actual.size()!=reference.size()) throw std::runtime_error("batch size mismatch");
+    for (std::size_t i=0;i<actual.size();++i)
+        if (actual[i].size()!=reference[i].size() ||
+            std::memcmp(actual[i].data(),reference[i].data(),actual[i].size()*sizeof(float)))
+            throw std::runtime_error("logits mismatch");
+}
+
+void integrated(const char* path,const char* samples,int repeats,const std::vector<Pool>& pools) {
+    std::ifstream file(samples);
+    std::vector<TokenId> ids;
+    for (std::string line;std::getline(file,line);) {
+        std::istringstream in(line);
+        std::string kind,name;
+        if (in>>kind>>name && kind=="text")
+            for (TokenId id;in>>id;) ids.push_back(id);
+    }
+    if (ids.size()<128) throw std::runtime_error("missing text samples");
+    auto model=load_mpfx_decoder(path,129,WeightLayout::Int8Panel64,{64,false});
+    model.plan.preinterleave_w8a8();
+    std::vector<std::shared_ptr<ProjectionScheduler>> schedulers;
+    for (auto& p:pools) schedulers.push_back(std::make_shared<ProjectionScheduler>(p));
+    const auto groups=stages(model.config);
+    for (auto [batch,length]:std::vector<std::pair<int,int>>{{2,1},{4,4},{8,8},{8,16},{16,16},{8,64},{8,128}}) {
+        std::vector<BatchInput> inputs;
+        std::vector<DecodeInput> next;
+        Rows first,second;
+        for (int j=0;j<batch;++j) {
+            const auto id=std::to_string(j);
+            std::vector<TokenId> prompt;
+            for (int k=0;k<length;++k) prompt.push_back(ids[(j*97+k)%ids.size()]);
+            inputs.push_back({id,prompt});
+            auto context=model.plan.create_context();
+            auto row=context.prefill(prompt);
+            first.emplace_back(row.data_f32(),row.data_f32()+row.numel());
+            const auto& r=first.back();
+            next.push_back({id,int(std::max_element(r.begin(),r.end())-r.begin())});
+            auto follow=context.decode(next.back().token);
+            second.emplace_back(follow.data_f32(),follow.data_f32()+follow.numel());
+        }
+        for (int t=0;t<repeats;++t) for (std::size_t j=0;j<pools.size();++j) {
+            const auto index=(j+t)%pools.size();
+            auto trace=std::make_shared<DecodeBatchProfile>();
+            auto runner=make_paged_quantized_cpu_runner(model,schedulers[index],{16,batch*9,0},
+                                                         default_allocator(),trace);
+            for (auto& input:inputs) runner->create(input.id);
+            std::optional<Rows> result;
+            auto total=elapsed([&]{result=runner->append_batch(inputs);});
+            if (!result || trace->layers.size()!=std::size_t(model.config.layers))
+                throw std::runtime_error("missing packed Prefill");
+            check(*result,first);
+            // Decode replaces the shared profile, so retain Prefill counters first.
+            auto snapshot=std::move(*trace);
+            auto decoded=runner->append_decode_batch(next);
+            if (!decoded) throw std::runtime_error("missing packed Decode");
+            check(*decoded,second);
+            for (const auto& stage:groups) {
+                bool head=stage.projections.front()==Projection::Head;
+                long long ns=0;
+                auto collect=[&](const DecodeProfile& profile) {
+                    for (auto p:stage.projections) {
+                        auto value=profile.projection_ns[static_cast<std::size_t>(p)];
+                        if (!value) throw std::runtime_error("missing projection timing");
+                        ns+=value;
+                    }
+                };
+                if (head) collect(snapshot.outer);
+                else for (auto& layer:snapshot.layers) collect(layer);
+                record("paged",stage,head ? batch : batch*length,batch,head ? 1 : model.config.layers,
+                       *pools[index],t,ns,total,batch*length);
+            }
+            runner->clear();
+            if (runner->stats().kv_live_blocks) throw std::runtime_error("leaked KV");
+            std::cout.flush();
+        }
+    }
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    if (argc!=4) throw std::invalid_argument("usage: miniprefix_prefill_gemm model.mpf micro|samples.txt repeats");
+    int repeats=std::stoi(argv[3]);
+    if (repeats<1) throw std::invalid_argument("positive repeats required");
+    auto kernel=default_w8a8_kernel();
+    std::cerr << "W8A8 G64 kernel: " << (kernel==W8A8Kernel::AvxVnni ? "AVX-VNNI" :
+                 kernel==W8A8Kernel::Avx2 ? "AVX2" : "scalar") << '\n';
+    std::vector<Pool> pools;
+    for (int n:teams) pools.push_back(std::make_shared<ThreadPool>(n));
+    std::cout << "mode,stage,rows,batch,layers,k,widths,threads,active,trial,ns,prefill_ns,tokens,identical\n";
+    if (std::string(argv[2])=="micro") {
+#if defined(_M_X64) || defined(__x86_64__)
+        micro(argv[1],repeats,pools);
+#else
+        throw std::runtime_error("weight flush probe requires x86-64");
+#endif
+    } else integrated(argv[1],argv[2],repeats,pools);
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

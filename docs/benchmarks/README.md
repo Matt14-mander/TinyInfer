@@ -14,6 +14,7 @@ limitations needed to reproduce a result.
 - [P11.7.2 W8A8 Prefill latency, throughput, memory and stage costs](cpu-prefill-profile/README.md)
 - [P11.7.3.1 Parallel Prefill Attention across requests and GQA heads](cpu-prefill-attention/README.md)
 - [P11.7.3.2 Batched Prefill RoPE, SwiGLU, residual normalization and activation quantization](cpu-prefill-operators/README.md)
+- [P11.7.4.1 W8A8 Prefill GEMM intensity, locality and thread scaling](cpu-prefill-gemm/README.md)
 
 - [P11.6.4 W8A8 cross-request and GQA head parallel attention](cpu-batch-attention/README.md)
 
