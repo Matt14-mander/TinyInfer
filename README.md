@@ -1,328 +1,146 @@
 # TinyInfer
 
-TinyInfer is a lightweight AI inference runtime built for learning and experimentation. Its long-term scope spans tensors, computation graphs, execution, kernel optimization, quantization, and hardware backends.
+TinyInfer 是一个用 C++17 实现的单机 **LLM 推理与 Serving 引擎**。**MiniPrefix** 负责多请求调度、分页 KV 管理与前缀复用，CPU 和 CUDA 后端执行模型计算。当前用 **SmolLM2-135M-Instruct** 验证从文本输入到逐 token 生成的完整路径。
 
-TinyInfer has completed its measured static FP32 CPU optimization and initial Metal/CUDA backend milestones. The current development focus is **MiniPrefix**, a native CPU/CUDA LLM generation engine running SmolLM2-135M-Instruct in FP32, with paged KV, exact prefix reuse, and transactional copy-on-write.
+[系统架构](#系统架构) · [核心特性](#核心特性) · [关键量化指标](#关键量化指标) · [快速开始](#快速开始) · [源码与文档](#源码与文档)
 
-## Current development stage
+## 系统架构
 
-The core runtime and MiniPrefix have separate roadmaps.
-See the [CPU quantized inference guide](docs/cpu-quantized-inference.md) for loading,
-deployment, and reproducible measurements.
+```mermaid
+flowchart TB
+    client["文本 CLI / Python NativeEngine"] <-->|本地 IPC| worker["C++ Worker"]
+    worker <-->|请求与 token 事件| engine["MiniPrefix Engine<br/>等待队列 · 活跃请求 · 生命周期"]
+    engine <-->|负载与调度计划| scheduler["Scheduler<br/>准入 · Decode 优先 · 分块预算"]
+    engine <-->|输入行与生成结果| runner["ModelRunner"]
+    runner --> cpu["CPU<br/>FP32 参考 · W8A8 批量推理"]
+    runner --> gpu["CUDA<br/>FP32 批量推理 · GPU Greedy"]
+    runner -->|分页后端| kv["KVManager<br/>页池 · 序列页表 · 追加事务"]
+    kv --> cache["ExactPrefixCache<br/>页级 Trie · LRU · 历史快照"]
+```
 
-| Track | Current status |
+每次 `Engine::step()` 开始时，引擎从等待队列补入请求。调度器决定执行顺序和 token 预算，ModelRunner 恢复可复用的 KV，再计算剩余输入。预填充（Prefill）完成或解码（Decode）成功后，引擎返回生成事件。如果启用了前缀缓存，引擎会在返回前发布已处理的历史。刚采样的 token 要到下一次前向计算后才有可复用的 KV。
+
+例如，每页容纳 16 个 token 时，一条 41 个 token 的提示若命中前 38 个，就能复用两个完整页和第三页的前 6 个位置。引擎在追加前复制共享尾页的有效部分，**只需为剩余 3 个 token 执行 Prefill**。
+
+| `--backend` | 计算路径 | KV 存储 | 跨请求组批 | 前缀缓存 |
+| --- | --- | --- | --- | --- |
+| `cpu`（默认） | FP32 参考实现 | 分页 | 不支持 | 可选 |
+| `cpu-w8a8` | W8A8，分组大小 64 | 每请求独立连续分配 | 支持 | 不支持 |
+| `cpu-w8a8-paged` | W8A8，分组大小 64 | 分页，分段 Attention | 支持 | 可选 |
+| `cuda` | FP32，权重和 KV 常驻 GPU | 设备分页 | 支持 | 可选 |
+
+表中的前缀缓存默认关闭。Serving 通过本地 Worker 和 Python IPC 提供，支持 Greedy 生成、EOS 与长度终止、取消和超时。当前限单机 CPU 或单 GPU，尚未提供 HTTP 服务、自动会话存储或抢占重算。
+
+## 核心特性
+
+- **连续批处理（Continuous Batching）**在每轮开始时补入新请求。调度器优先安排 Decode，再用剩余预算分块处理长提示（Chunked Prefill）。默认预算固定，也可根据执行耗时和请求等待时间动态分配。[调度策略与统计](miniprefix/src/scheduler/README.md)
+- **分页 KV 管理器**按提示长度和最大生成长度预约容量。多个请求共享的完整页只计一次，部分尾页则为每个请求预留写时复制（COW）空间。追加失败时回滚页表并释放新页。[容量准入](miniprefix/docs/capacity_admission.md) · [COW 事务](miniprefix/docs/partial_page_cow.md)
+- **精确前缀缓存（Prefix Cache）**沿完整历史匹配最长公共前缀，命中可停在页内。已复用的 token 不占本轮计算预算。即使提示完全相同，也会保留最后一个 token 重算 logits。[匹配与淘汰](miniprefix/docs/partial_prefix_cache.md)
+- **CPU W8A8 算子**将多个请求的投影合并为逐层批量 GEMM，支持 AVX-VNNI 微内核。Attention 按请求和 GQA 查询头并行，每个请求保留独立的位置与历史。[批量 Decode](docs/benchmarks/cpu-batched-decode/README.md) · [分段 Attention](docs/benchmarks/segmented-attention/README.md)
+- **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。生成时 GPU 直接选取 token，每个输出行只回传一个 ID。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
+
+## 关键量化指标
+
+下表摘自仓库中不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。
+
+### CPU 量化对吞吐与内存的影响
+
+[CPU Decoder 基准](docs/benchmarks/cpu-acceptance/README.md)使用 4 线程、15 篇文本，每篇预填充 32 个 token 后追加 64 步。吞吐只计预热后的模型计算。W8A8 使用 INT8 投影权重和激活，模型载荷包含打包投影、FP32 embedding 和归一化权重，FP32 KV 另计。
+
+| 指标 | FP32 | W8A8 | 变化 |
+| --- | ---: | ---: | ---: |
+| Prefill 吞吐（tok/s） | 238.61 | 336.10 | 1.41× |
+| Decode 吞吐（tok/s） | 26.64 | 66.83 | **2.51×** |
+| 模型载荷（MiB） | 621.13 | 244.40 | **减少 60.7%** |
+| 在线打包至首次推理的进程峰值工作集（MiB） | 1,140.36 | 762.19 | 减少 33.2% |
+
+量化也会改变输出。在同一组 1,801 个预测位置上，W8A8 与 FP32 的 Top-1 一致率为 93.67%，困惑度从 15.770 升至 15.968。[原始汇总](docs/benchmarks/cpu-acceptance/summary.csv)
+
+### Prefix Cache 命中与首 token 延迟
+
+[CUDA FP32 单请求复测](miniprefix/docs/acceptance/partial-prefix-benefit-cuda-confirm.md)每页 16 个 token，每次输出 8 个 token。下表分别统计热缓存命中的请求数和每条提示复用的 token 数。首 token 延迟（TTFT）包含本地 IPC，排除加载、分词和热缓存准备时间。
+
+| 负载 | 热缓存请求命中率 | 复用 / 输入 token | 关闭缓存 TTFT 中位数 | 热缓存 TTFT 中位数 | 配对加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 相同提示 | 6/6（100%） | 30/31（96.8%） | 18.98 ms | 8.47 ms | 2.372× |
+| 多轮续接 | 6/6（100%） | 38/41（92.7%） | 27.42 ms | 9.41 ms | **2.984×** |
+| 页内分叉 | 6/6（100%） | 17/31（54.8%） | 19.16 ms | 11.64 ms | 1.443× |
+| 无共享前缀 | 0/6（0%） | 0/31（0%） | 18.22 ms | 17.41 ms | 0.995× |
+
+加速比先按轮计算「关闭缓存 TTFT ÷ 热缓存 TTFT」，再取中位数。前三组构造的请求全部命中，但页内分叉只跳过约一半输入的计算。无共享前缀时未观察到加速。[逐请求数据](miniprefix/docs/acceptance/partial-prefix-benefit-cuda-confirm.json)
+
+### Chunked Prefill 的预算对 Decode 尾延迟的影响
+
+[CPU W8A8 分页调度实验](docs/benchmarks/cpu-scheduling-acceptance/README.md)比较**固定预算与动态预算**，两组都启用分块。并发上限 8，合并 48 和 128 请求/秒两档，每组 192 个请求。每条请求生成 12 个 token，平均每个输出 token 的耗时（TPOT）取首末 token 时间差除以 11，再跨请求统计 P95。
+
+| 缓存条件 | 固定预算 TPOT P95 | 动态预算 TPOT P95 | 降幅 | TTFT P95（固定 → 动态） |
+| --- | ---: | ---: | ---: | ---: |
+| 关闭 | 129.8 ms | 70.5 ms | **45.7%** | 4,559 → 5,454 ms |
+| 共享 17 个前缀 token | 172.3 ms | 67.4 ms | **60.9%** | 6,370 → 4,634 ms |
+
+动态预算在两组中都降低了 Decode 尾延迟，但关闭缓存时首 token 等待更长。引擎默认使用固定预算。实验设置 `MINIPREFIX_DECODE_TARGET_US=65000`，调度器据此将含 Decode 的单步执行时间尽量控制在 65 ms 内。[高负载原始汇总](docs/benchmarks/cpu-scheduling-acceptance/high.csv)
+
+### CUDA 合并写时复制（Merged CUDA COW）
+
+在多轮热缓存负载下，8 次尾页 COW 共复制 3.955 MiB。CUDA 后端将每层的有效数据作为一行，跨 30 层对 K、V 各提交一次 `cudaMemcpy2DAsync`。合并前后复制字节数相同。[实现](miniprefix/docs/merged_cuda_cow.md) · [同机对照](miniprefix/docs/acceptance/merged-cow-review.md)
+
+| 指标 | 逐层复制 | 跨层合并 | 变化 |
+| --- | ---: | ---: | ---: |
+| 8 页复制 API 调用次数 | 480 | 16 | 每页 60 → 2 次 |
+| CUDA event 复制区间中位数 | 6.925 ms | 0.454 ms | **减少 93.4%** |
+
+复制区间来自 3 轮独立 profiling，包含提交间隙。另 6 轮无插桩测量中，该负载的单请求输出吞吐配对比中位数为 **1.49×**，其他负载收益有波动。
+
+## 快速开始
+
+以下命令在仓库根目录执行，需要 C++17 编译器、CMake 3.20+ 和 Ninja。Windows 请使用已初始化的 MSVC 开发者终端。示例显式开启 MiniPrefix 和本机指令集优化，构建和原生测试无需模型权重。
+
+```sh
+cmake -S . -B build-serve -G Ninja -DCMAKE_BUILD_TYPE=Release -DTINYINFER_BUILD_MINIPREFIX=ON -DTINYINFER_BUILD_TESTS=ON -DTINYINFER_ENABLE_NATIVE_ARCH=ON
+cmake --build build-serve --parallel 4
+ctest --test-dir build-serve --output-on-failure
+```
+
+按[模型准备指南](miniprefix/docs/real_model.md#准备与运行)安装 Python 依赖并导出 SmolLM2-135M-Instruct。下例使用本地 `model.mpf` 和 tokenizer。Windows 在 Worker 路径末尾加 `.exe`。
+
+```sh
+python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cpu-w8a8-paged --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json
+```
+
+输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON`，重新构建后将 Worker 换成 `miniprefix_cuda_worker`，后端换成 `--backend cuda`。
+
+<details>
+<summary>在同一个 Worker 中验证跨请求前缀复用</summary>
+
+缓存默认关闭。单次 CLI 退出后缓存随 Worker 释放。多轮请求需要使用新的请求 ID 并提交完整历史。下面用两条仅末尾不同的 token 序列演示页内命中。
+
+```python
+from miniprefix.bindings.python.client import NativeEngine
+
+worker = "build-serve/miniprefix/miniprefix_worker"  # Windows 加 .exe
+model = "build-miniprefix-models/smollm2-135m-instruct/model.mpf"
+shared = list(range(100, 138))
+with NativeEngine(worker, model, backend="cpu-w8a8-paged", context=128,
+                  block_tokens=16, prefix_cache_blocks=32) as engine:
+    for request_id, suffix in [("a", [1, 2, 3]), ("b", [4, 5, 6])]:
+        engine.submit(request_id, shared + suffix, max_new_tokens=1)
+        for event in engine.events():
+            print(event["request_id"], event["token_id"], event["finish_reason"])
+    stats = engine.stats()
+    print(stats["prefix_hits"], stats["prefix_reused_tokens"])  # 1 38
+```
+
+</details>
+
+## 源码与文档
+
+| 主题 | 入口 |
 | --- | --- |
-| Core Phases 0–3 | Complete within the learning prototype, v0.1 Tensor, v0.2 Graph MVP, and v0.3 restricted ONNX scopes |
-| Core Phase 4 | Complete for the measured static FP32 CPU optimization slice |
-| Core Phase 5 | Complete for initial static FP32 Metal/CUDA support and frozen-target performance gates |
-| Core Phase 6 | A static single-block causal Transformer runs through the CPU Graph runtime. Prepared CPU [specializes equal-shape contiguous FP32 Add](docs/benchmarks/cpu-transformer-first-lowering.md) and [width-4 scale-only LayerNorm](docs/benchmarks/cpu-transformer-layernorm.md) |
-| CPU Decoder P10–P11.1 | [Five-precision SmolLM2 acceptance](docs/benchmarks/cpu-acceptance/README.md) and [transactional multi-token append](docs/benchmarks/cpu-append/README.md) are complete. MiniPrefix now offers an opt-in [W8A8 CPU runner](docs/benchmarks/quantized-runner/README.md) with dense KV. |
-| MiniPrefix M0–M2 | Architecture, native engine/reference path, and real-model correctness established; preemption/recompute remains deferred |
-| MiniPrefix M3–M4 | GPU forward, resident paged KV, partial-page COW, local generation, and scoped FP32 baselines implemented |
-| MiniPrefix M5 | In progress: exact partial-page prefix reuse, multi-turn history snapshots, cost measurement, and COW/publication optimizations implemented |
+| 请求与调度 | [Python 客户端](miniprefix/bindings/python/client.py) · [Engine](miniprefix/src/engine/engine.cpp) · [Scheduler](miniprefix/src/scheduler/scheduler.cpp) |
+| KV 与缓存 | [KVManager](miniprefix/src/kv/kv_manager.cpp) · [ExactPrefixCache](miniprefix/src/kv/prefix_cache.cpp) |
+| 模型与算子 | [CPU Runner](miniprefix/src/backend/cpu/) · [增量 Decoder](src/backend/cpu/incremental_decode.cpp) · [CPU 量化指南](docs/cpu-quantized-inference.md) · [CUDA Runner 与内核](miniprefix/src/backend/cuda/) |
+| 正确性与压测 | [多轮 Transformers 对照](miniprefix/tools/verify_generation_history.py) · [原生引擎压测](miniprefix/docs/long_running_stress.md) · [持续到达实验](miniprefix/docs/acceptance/sustained-arrivals.md) |
 
-MiniPrefix batches CUDA decode, variable-length prefill chunks and mixed steps
-across requests. The CPU runner provides the sequential reference.
-See the [MiniPrefix overview](miniprefix/README.md) and
-[detailed roadmap](miniprefix/docs/roadmap.md) for capabilities and acceptance boundaries.
+### 底层基础设施与历史演进
 
-The current graph execution path is:
-
-```text
-Graph -> validation -> topological order -> Executor
-      -> ExecutionContext -> CpuBackend -> CPU OperatorRegistry
-      -> eager CPU kernel -> output Tensor
-```
-
-Graph values and operator nodes can be assembled with Tensor metadata, constants,
-typed attributes, producers, and registered outputs. Graph validation checks their
-integrity before a stable topological order is produced. `Executor` consumes this
-order and dispatches nodes through the CPU registry using `ExecutionContext`.
-
-Operator outputs are inferred automatically during graph construction. The
-current schemas cover [FP32 NCHW Conv with opset-17 ONNX import](docs/plans/phase6-conv2d.md), Add, Subtract, Multiply, MatMul, Gemm, the internal
-FusedGemmActivation operator, ReLU, GELU,
-Softmax, and LayerNorm, including broadcasting, dtype, rank, axis, and attribute
-validation.
-
-## Roadmap
-
-| Milestone | Scope |
-| --- | --- |
-| v0.1 Tensor Engine | Complete: Tensor, eager operators, CPU execution, MLP inference |
-| v0.2 Graph Runtime | Complete (MVP): graph model, validation, execution context, CPU dispatch, Graph MLP |
-| v0.3 Model Runtime | Complete: protobuf parser, real Gemm MLP fixture, restricted ONNX import, diagnostics, compatibility profile, and Mac/ROG CPU baselines |
-| v0.4 Optimization Engine | Complete for the measured static FP32 CPU slice: graph simplification, lifetime planning, buffer reuse, CPU SIMD MatMul, Gemm + ReLU fusion, and prepared CPU execution; threading and quantization remain deferred |
-| v0.5 Hardware Backends | Complete for the initial static FP32 scope: Mac Metal and ROG CUDA correctness and frozen-target performance gates passed |
-| MiniPrefix M0–M5 | Real-model CPU/CUDA generation, paged KV, partial-page prefix reuse/COW, measured cache costs and cross-request CUDA batching |
-
-See the [documentation index](docs/README.md) for an overview. The current
-system design lives under `docs/architecture`, learning-oriented walkthroughs
-under `docs/tutorials`, and design rationale under `docs/decisions`.
-
-The [Phase 5.0 Mac acceptance](docs/acceptance/phase5.0.md) records 43/43 tests
-in both Release configurations and 2/2 targeted sanitizer tests. Device discovery,
-queue creation and runtime shader compilation are verified, not GPU arithmetic.
-Subsequent [Phase 5.1](docs/acceptance/phase5.1.md) and
-[Phase 5.2](docs/acceptance/phase5.2.md) add actual Metal operators and prepared
-model execution with Mac device validation. [Phase 5.3 closeout](docs/acceptance/phase5.3-closeout.md)
-passes the original Metal performance gates on 2026-10-20; [Phase 5.4 Mac preparation](docs/acceptance/phase5.4-mac-preparation.md)
-is delivered; ROG native runtime, operators and Prepared CUDA models are now
-verified. Both backends now pass their frozen-target performance gates within
-the documented initial static FP32 scope; tiny models can still favor CPU.
-
-## Repository layout
-
-```text
-include/tinyinfer/   Public C++ API
-src/core/            Tensor, dtype, and memory foundations
-src/graph/           Nodes, graphs, validation, and optimization passes
-src/model/           Model abstraction and format importers
-src/ops/             Operator definitions and dispatch
-src/runtime/         Execution and scheduling
-src/backend/         CPU, Metal, and CUDA backends
-src/compiler/        Future IR and fusion passes
-examples/            Small end-to-end programs
-miniprefix/          CPU/CUDA LLM engine, paged KV, prefix cache, and baselines
-tests/               Unit and smoke tests
-benchmarks/          Performance harnesses
-cmake/               CMake helpers
-docs/                Architecture and roadmap notes
-```
-
-## Build
-
-Requirements: a C++17 compiler and CMake 3.20 or newer.
-
-```bash
-cmake -S . -B build -DTINYINFER_BUILD_TESTS=ON
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-Run the scaffold example:
-
-```bash
-./build/examples/tinyinfer_quickstart
-```
-
-Run the Phase 0 MLP:
-
-```bash
-./build/examples/tinyinfer_phase0_mlp
-```
-
-Run the same MLP through the Graph Runtime:
-
-```bash
-./build/examples/tinyinfer_phase0_graph_mlp
-```
-
-Run the single-block causal Transformer through Prepared CPU from the repository root:
-
-```bash
-./build/examples/tinyinfer_graph_transformer tests/fixtures/graph_transformer.onnx 0 2 4
-```
-
-The fixture accepts three token IDs in the range 0–4. The example encodes them
-as one-hot rows. The graph applies token and position embeddings, single-head
-scaled dot-product attention with a causal mask, a ReLU feed-forward network,
-pre-layer normalization, residual connections, and a final vocabulary projection.
-It emits per-position logits for full-sequence inference with deterministic
-toy weights. The CTest fixture compares attention, block output, and logits
-from both CPU Executor and Prepared CPU against ONNX ReferenceEvaluator.
-The [CPU incremental decoder](docs/architecture/incremental_decode.md) uses the same
-named FP32 weights and keeps independent K/V state for each sequence. Tests
-cover two single-head models (hidden widths 4 and 6, capacities 3 and 5)
-against full Graph logits for every prefill/decode split.
-To regenerate the fixture and reference values, run
-`python tools/generate_graph_transformer.py` with NumPy and ONNX 1.16 installed.
-
-Build and run the optional MatMul benchmark:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DTINYINFER_BUILD_BENCHMARKS=ON \
-  -DTINYINFER_ENABLE_NATIVE_ARCH=ON
-cmake --build build --target tinyinfer_matmul_benchmark
-./build/benchmarks/tinyinfer_matmul_benchmark
-```
-
-### Build MiniPrefix
-
-MiniPrefix is optional and defaults to OFF. A CPU build needs the same C++17/CMake
-toolchain; downloading model weights and installing Python tokenizer/reference
-packages are explicit, separate steps.
-
-```bash
-cmake -S . -B build-miniprefix -DCMAKE_BUILD_TYPE=Release \
-  -DTINYINFER_BUILD_MINIPREFIX=ON -DTINYINFER_BUILD_TESTS=ON
-cmake --build build-miniprefix
-ctest --test-dir build-miniprefix --output-on-failure
-```
-
-Enable `-DTINYINFER_ENABLE_CUDA=ON` in a CUDA-capable build environment to also
-build `miniprefix_cuda_worker`. Model preparation and text generation commands
-are in the [real-model guide](miniprefix/docs/real_model.md).
-
-## MiniPrefix capabilities
-
-- **Real-model inference:** native CPU and full CUDA forward for SmolLM2-135M-Instruct FP32, checked against an independent Transformers reference; local worker, Python IPC client, and text CLI.
-- **Request scheduling:** an independent Scheduler, decode priority, chunked prefill, token budgets, Greedy generation, EOS/length termination, cancellation, and failure handling.
-- **KV ownership and admission:** a shared physical page pool, per-sequence block tables, transactional append/rollback, and conservative worst-case page reservations with request-level capacity errors. See [capacity admission](miniprefix/docs/capacity_admission.md).
-- **Exact prefix reuse:** full and partial-page history snapshots, page-trie lookup and LRU, token-exact longest-prefix matching, and CPU/CUDA copy-on-write for shared tails. See [current cache semantics](miniprefix/docs/partial_prefix_cache.md). Cache is disabled by default; at least one prompt token is recomputed for logits, and the latest sampled token is not cached until it has been processed by the model.
-- **Cost-driven optimization:** independent lookup/publication/COW counters and optional timing, [CUDA COW copies merged across layers](miniprefix/docs/merged_cuda_cow.md), and [publication-path and metadata reuse](miniprefix/docs/prefix_publication.md).
-- **Validation and measurement:** lifecycle and differential tests, [native stress measurement](miniprefix/docs/long_running_stress.md), [off/cold/hot cache experiments](miniprefix/docs/partial_prefix_costs.md), and independent real-model numerical checks. Performance reports identify their workload, hardware, and timing boundaries; metadata or copy-stage improvements are not universal end-to-end speedups.
-
-The CUDA runner packs scheduled token rows across requests for matrix operations.
-Page tables and causal attention bounds are specific to each request.
-Multi-turn reuse requires the caller to submit the complete token history with a
-new request ID; automatic conversation storage, HTTP serving, quantization,
-CUDA Graphs, and multi-GPU execution are not implemented in this path.
-
-## Implemented modules
-
-- **Tensor core:** multidimensional indexing, checked dtypes, deep copy and move semantics, reshape, transpose, contiguous conversion, views, narrow, and stepped slice.
-- **Layout and memory:** `TensorLayout`, `Allocator`, `ArenaAllocator`, reference-counted `Buffer`, and byte-range `Storage`.
-- **Elementwise execution:** broadcasting, dimension coalescing, contiguous fast paths, `TensorIterator`, and reusable unary/binary Kernel Runners.
-- **Elementwise operators:** Add, Sub, Mul, ReLU, and GELU.
-- **Reduction and normalization:** `ReductionIterator`, ReduceSum, ReduceMax, arbitrary-axis Softmax, and LayerNorm with optional affine weight and bias.
-- **CPU MatMul:** reference, direct stride-aware, cache-blocked, reusable RHS packing, and AVX2/SSE2/ARM NEON micro-kernel paths with scalar fallback.
-- **Graph runtime:** Value-based graphs, schema inference, validation, stable topological sorting, `ExecutionContext`, CPU Operator Registry, and end-to-end numerical execution.
-- **Graph optimization:** composable passes, checked Model interface preservation, Graph reconstruction, ValueId-map composition, pass statistics, cascading Constant Folding, output-driven Dead Code Elimination, MatMul + Add canonicalization, and single-consumer Gemm/MatMul + ReLU fusion. The [Transformer FFN comparison](docs/benchmarks/cpu-transformer-ffn-fusion.md) measures graph rewriting and packed-kernel epilogues separately.
-- **Runtime memory planning:** static intermediate lifetimes, deterministic slot assignment, one shared aligned Buffer, direct output kernels, dead-value release, and cross-invocation buffer reuse.
-- **Prepared CPU execution:** stable model snapshot, cached steps and MemoryPlan, deduplicated constant matrix packing, private per-context activations, dynamic RHS fallback, and latency/initialization diagnostics. See the [prepared API](docs/architecture/cpu_execution_plan.md).
-- **Verification:** focused unit tests, eager and Graph MLP integration tests, sanitizer validation, and a correctness-checking MatMul benchmark.
-
-## Current boundary
-
-TinyInfer is now an executable CPU graph runtime with restricted direct `.onnx` loading. Its built-in protobuf reader supports static tensor shapes, the default ONNX domain, one output per node, the current operator subset, and Float32/Float16/Int8/Int32 initializers. It does not support arbitrary ONNX models, dynamic shapes, external tensor files, sparse tensors, or general operator coverage. Planned execution can reuse intermediate storage, including storage retained for intermediate graph outputs; inputs, constants, packed weights, and backend scratch allocations remain outside that accounting.
-
-ONNX failures are reported with structured stages and available model, graph,
-node, operator, domain, and value context. ONNX operator translation now checks
-the model opset against per-operator version ranges. See the
-[v0.3 ONNX compatibility profile](docs/architecture/onnx_compatibility.md) for
-the exact parser, importer, dtype, operator, and rejection matrix.
-
-## Design principles
-
-- Keep the public API small and explicit.
-- Separate graph semantics from backend execution.
-- Make ownership and memory lifetime visible.
-- Add optimizations only after correctness tests and benchmarks exist.
-- Keep optional dependencies out of the core runtime.
-
-## Next milestone
-
-CUDA generation now selects greedy tokens on the GPU and downloads one ID per
-output row. See the [kernel timeline and sustained-load comparison](miniprefix/docs/acceptance/gpu-greedy.md)
-and the [roadmap](miniprefix/docs/roadmap.md).
-
-The completed core Phase 4/5 foundations remain available for this work; their
-scope and results are recorded in the [CPU optimization acceptance](docs/benchmarks/rog-cpu-phase4.5-selection.md)
-and [hardware backend plan](docs/plans/phase5.md). Broader shape/ISA tuning,
-threading, quantization, and compiler IR are future directions rather than
-completed milestones. New optimizations should preserve the numerical and
-resource-lifecycle contracts and use reproducible before/after measurements.
-
-## Optional Prepared Metal models (Phase 5.1/5.2)
-
-macOS can build `TinyInfer::metal` with `-DTINYINFER_ENABLE_METAL=ON` (default OFF).
-The device runtime supports initial FP32 Add/ReLU/Tanh/MatMul/Gemm/ReLU epilogues
-and Softmax, with explicit device views, owned transfers and completion. The
-[Metal example](examples/metal_ops.cpp) runs a checked GPU Gemm → ReLU chain.
-[Actual-device acceptance](docs/acceptance/phase5.1.md) records the support scope
-and all verification. `MetalExecutionPlan` uploads constants once and creates
-independent contexts with reusable device activations and explicit whole-model
-CPU fallback. The [model example](examples/metal_model.cpp) loads an ONNX fixture;
-[Phase 5.2 acceptance](docs/acceptance/phase5.2.md) defines the supported scope.
-[Phase 5.3 measurements](docs/benchmarks/mac-metal-phase5.3.md) report completed
-end-to-end analysis and a resolved fallback-copy regression. The frozen target
-performance gates failed in the initial measurements.
-[Transfer follow-up](docs/benchmarks/mac-metal-phase5.3-transfer.md) reduces
-Buffer copies and reuses staging, with retained p95 diagnostics and failed gates.
-The [2026-10-20 closeout](docs/acceptance/phase5.3-closeout.md) remeasures the same
-implementation: both rounds pass p50, p95 and CPU fallback gates. No kernel,
-workload, tolerance or threshold was changed; this is a device/workload-specific result.
-
-## CUDA preparation contracts (Phase 5.4, Mac slice)
-
-`TinyInfer::cuda_contract` is an SDK-free C++ preparation library for the prospective
-CUDA operator subset and cuBLAS matrix mapping. It does not provide an executable
-CUDA backend or prove GPU availability. The CPU interpretation tests cover 773
-matrix/bias/epilogue cases; both ONNX fixtures have static contract coverage.
-
-```bash
-./build-bench/examples/tinyinfer_cuda_contract_inspect tests/fixtures/phase3_mlp_gemm.onnx
-```
-
-[Mac preparation delivery](docs/acceptance/phase5.4-mac-preparation.md) and the
-[Phase 5.4 plan](docs/plans/phase5.4.md) define the boundary. The SDK-free library
-remains preparation-only; executable device operators live in the optional native
-target below. Metal Phase 5.3 is accepted within its frozen-target scope; see the
-[latest closeout](docs/acceptance/phase5.3-closeout.md).
-
-ROG's optional `TinyInfer::cuda` (`TINYINFER_ENABLE_CUDA=ON`) now provides device
-resources/transfers plus FP32 MatMul/Gemm/FusedGemmActivation (ReLU), Add/ReLU/Tanh
-and Softmax through `CudaTensorView`/`CudaDeviceRuntime::execute`. The
-[operator acceptance](docs/acceptance/phase5.4-rog-operators.md) records 1032
-GPU numerical/model-chain cases, 48/48 full tests and native memory checks.
-Use `tools/build_cuda_rog.ps1` in a separate PowerShell process for the verified
-private CUDA 12.5.1/MSVC 14.29 setup. The host Executor deliberately rejects this
-backend; model execution uses the separate Prepared API below.
-
-### Prepared CUDA models
-
-`CudaExecutionPlan` snapshots the model and uploads shared constants once.
-Each movable `CudaExecutionContext` has private input buffers and a completion-safe
-activation arena; `run()` is synchronous and `output()` returns an independent
-host Tensor. Contexts sharing a plan require external serialization, not concurrent
-calls. Strict is the default; explicit `WholeModelCpu` permits whole-model Prepared
-CPU Auto fallback with diagnostics, never CPU replay after CUDA execution errors.
-
-```cpp
-#include "tinyinfer/backend/cuda/execution_plan.h"
-tinyinfer::CudaExecutionPlan plan(model);
-auto context = plan.create_context();
-context.bind_input(plan.inputs()[0].first, input_tensor);
-context.run();
-auto result = context.output(plan.outputs()[0].first);
-```
-
-Link `TinyInfer::cuda`. The optional `tinyinfer_cuda_model model.onnx` example runs
-three resident inferences. [Prepared CUDA acceptance](docs/acceptance/phase5.4-rog-prepared.md)
-records 49/49 ROG tests, 45/45 CPU-only and clean memcheck/full leak checks.
-The [ROG performance/memory report](docs/benchmarks/rog-cuda-phase5.4.md) records
-two rounds of three independent processes: target M=128/K=N=1024 E2E p50 speedups
-10.62x / 10.26x, with p95 and CPU-fallback gates passed. Tiny fixtures remain
-CPU-favored. Memory includes logical payloads, process working set and device-wide
-snapshots, not exact per-process VRAM peak. These are scoped ROG results, not a
-universal GPU speedup. Mac Metal has separate [closeout evidence](docs/acceptance/phase5.3-closeout.md).
-
-The [CPU fallback cold-start fix](docs/acceptance/phase5.4-rog-cold-fallback.md)
-rejects known unsupported models before CUDA initialization. Six isolated prepares
-take 28.1–36.3 us; real-device regression now passes 51/51 and the original warm
-performance gates still pass. Supported GPU models retain native validation.
-
-## Serving scheduler learning example
-
-[Serving scheduler](examples/serving_scheduler/README.md) implements Static and
-Continuous Batching using a deterministic Python backend and virtual clock.
-It includes FIFO admission, iteration-boundary refill, request traces, output
-consistency tests and explicitly simulated TTFT/TPOT/throughput/P95 metrics.
-Block-based KV budget reservation, FIFO capacity waiting, explicit rejection
-policies and completion/error cleanup are implemented in stage two. Chunked
-prefill is implemented in stage three with per-step token budgets, decode priority,
-round-robin prefill progress and simulated latency/throughput tradeoffs. Stage four adds a local random-weight single-layer decoder using actual TinyInfer
-CPU attention/logits/KV operations, a wall-clock driver and measured request
-metrics; see the [engineering acceptance](examples/serving_scheduler/STAGE4.md).
-The worker now packs token rows across requests for CPU Q/K/V projections,
-output projection, FFN and vocabulary projection; ragged causal attention remains
-per query. See [tensor batching validation](examples/serving_scheduler/BATCHING.md).
-The model uses random weights and supports local CPU or hybrid CPU/CUDA inference.
-An optional [CPU PagedAttention path](examples/serving_scheduler/PAGED_ATTENTION.md)
-uses a physical KV block pool, per-request block tables and direct block-wise
-online softmax, with contiguous and gather reference paths for validation.
-Optional [advanced serving](examples/serving_scheduler/ADVANCED_SERVING.md) adds
-dynamic admission with budgeted preempt/recompute, exact prefix sharing/COW,
-and a real CUDA paged-attention kernel while projections remain CPU-batched.
+MiniPrefix 复用 TinyInfer 的 Tensor、内存管理和 CPU 算子，通过 ModelRunner 直接执行增量推理，无需先构造静态计算图。早期的 [Core Graph Runtime](docs/architecture/architecture.md)、[受限 ONNX 导入](docs/architecture/onnx_compatibility.md)、[静态图优化](docs/architecture/graph_optimizer.md)和[后端验收记录](docs/acceptance/)可从[文档索引](docs/README.md)继续查阅。
