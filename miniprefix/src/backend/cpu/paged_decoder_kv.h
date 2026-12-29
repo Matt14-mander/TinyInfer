@@ -23,11 +23,18 @@ public:
     // pop_back. Unclaimed transactions must die before the manager.
     std::vector<std::unique_ptr<KVManager::Append>> prepared;
     CostStats cost_stats() const;
-    void set_cost_timing(bool enabled) { timing_ = enabled; manager.set_cost_timing(enabled); }
-    PagedDecoderPool(KvCacheConfig config, tinyinfer::cpu::DecoderKvLayout layout, int vocabulary,
+    void set_cost_timing(bool enabled) {
+        timing_ = enabled;
+        manager.set_cost_timing(enabled);
+    }
+    PagedDecoderPool(KvCacheConfig config,
+                     tinyinfer::cpu::DecoderKvLayout layout,
+                     int vocabulary,
                      const std::shared_ptr<tinyinfer::Allocator>& allocator,
                      PagedAttentionMode mode = PagedAttentionMode::Segmented);
-    std::size_t segment_bytes() const noexcept { return spans_.capacity()*sizeof(tinyinfer::cpu::DecoderKvSegment); }
+    std::size_t segment_bytes() const noexcept {
+        return spans_.capacity() * sizeof(tinyinfer::cpu::DecoderKvSegment);
+    }
     std::unique_ptr<tinyinfer::cpu::DecoderKvStorage> create(const RequestId& id);
 };
 

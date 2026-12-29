@@ -21,7 +21,8 @@ struct Difference {
     void compare(const float* a, const float* b, std::size_t n) {
         for (std::size_t i = 0; i < n; ++i) {
             const double x = a[i], y = b[i];
-            if (!std::isfinite(x) || !std::isfinite(y)) throw std::runtime_error("nonfinite logits");
+            if (!std::isfinite(x) || !std::isfinite(y))
+                throw std::runtime_error("nonfinite logits");
             const double diff = std::abs(x - y);
             if (diff > max_abs) {
                 max_abs = diff;
@@ -35,19 +36,23 @@ struct Difference {
         }
     }
 
-    double cosine() const { return aa && bb ? dot / std::sqrt(aa * bb) : double(aa == bb); }
+    double cosine() const {
+        return aa && bb ? dot / std::sqrt(aa * bb) : double(aa == bb);
+    }
 };
 
-template<class F>
-double elapsed_ms(F work) {
+template <class F> double elapsed_ms(F work) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     work();
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-bool run(tinyinfer::cpu::DecodeContext& ctx, miniprefix::ModelRunner& runner,
-         const Tokens& tokens, int prompt, int trial) {
+bool run(tinyinfer::cpu::DecodeContext& ctx,
+         miniprefix::ModelRunner& runner,
+         const Tokens& tokens,
+         int prompt,
+         int trial) {
     const std::string id = "compare";
     ctx.reset();
     runner.create(id);
@@ -61,11 +66,17 @@ bool run(tinyinfer::cpu::DecodeContext& ctx, miniprefix::ModelRunner& runner,
         std::vector<float> ref;
         double dense = 0, paged = 0;
         auto tiny = [&] {
-            dense = elapsed_ms([&]{ logits = step ? ctx.decode(input.front()) : ctx.prefill(input); });
+            dense =
+                elapsed_ms([&] { logits = step ? ctx.decode(input.front()) : ctx.prefill(input); });
         };
-        auto mini = [&] { paged = elapsed_ms([&]{ ref = runner.append(id, input); }); };
-        if (trial % 2 == 0) { tiny(); mini(); }
-        else { mini(); tiny(); }
+        auto mini = [&] { paged = elapsed_ms([&] { ref = runner.append(id, input); }); };
+        if (trial % 2 == 0) {
+            tiny();
+            mini();
+        } else {
+            mini();
+            tiny();
+        }
         const auto n = ref.size();
         if (n != static_cast<std::size_t>(config.vocabulary) || logits.numel() != n ||
             ctx.length() != static_cast<std::size_t>(end) ||
@@ -79,15 +90,16 @@ bool run(tinyinfer::cpu::DecodeContext& ctx, miniprefix::ModelRunner& runner,
         pass &= !diff.violations && a == b;
         if (trial >= 0)
             std::cout << prompt << ',' << trial << ',' << step << ',' << dense << ',' << paged
-                      << ',' << n << ',' << diff.max_abs << ',' << diff.sum / n << ',' << diff.cosine()
-                      << ',' << diff.worst << ',' << diff.violations << ',' << a << ',' << b << '\n';
+                      << ',' << n << ',' << diff.max_abs << ',' << diff.sum / n << ','
+                      << diff.cosine() << ',' << diff.worst << ',' << diff.violations << ',' << a
+                      << ',' << b << '\n';
     }
     runner.release(id);
     if (runner.stats().live_sequences || runner.stats().kv_live_blocks)
         throw std::runtime_error("MiniPrefix KV not released");
     return pass;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) try {
     if (argc != 2 && argc != 3)
@@ -96,12 +108,13 @@ int main(int argc, char** argv) try {
     if (argc == 3) {
         std::size_t end = 0;
         chunk = std::stoll(argv[2], &end);
-        if (argv[2][end] || chunk <= 0) throw std::invalid_argument("invalid chunk size");
+        if (argv[2][end] || chunk <= 0)
+            throw std::invalid_argument("invalid chunk size");
     }
     auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1], capacity);
     auto ctx = model.plan.create_context(tinyinfer::default_allocator(), chunk);
-    auto runner = miniprefix::make_cpu_runner(miniprefix::ModelWeights::load(argv[1]),
-                                              capacity, {16, 5, 0});
+    auto runner =
+        miniprefix::make_cpu_runner(miniprefix::ModelWeights::load(argv[1]), capacity, {16, 5, 0});
     Tokens tokens;
     for (int i = 0; i < capacity; ++i)
         tokens.push_back((1 + 123 * i + 17 * i * i) % model.config.vocabulary);
@@ -114,7 +127,8 @@ int main(int argc, char** argv) try {
             pass &= run(ctx, *runner, tokens, prompt, trial);
         std::cout.flush();
     }
-    if (!pass) std::cerr << "logit tolerance or top-1 mismatch\n";
+    if (!pass)
+        std::cerr << "logit tolerance or top-1 mismatch\n";
     return pass ? 0 : 1;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

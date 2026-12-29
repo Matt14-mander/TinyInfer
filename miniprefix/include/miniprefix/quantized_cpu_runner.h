@@ -15,12 +15,13 @@ struct DenseKvConfig {
 // and additionally disable parallel_prefill for P11.7.2 serial Attention.
 // Supply an immutable, preinterleaved A8 plan and a scheduler calibrated
 // once for the shared pool. Each request gets its own dense KV and scratch.
+std::unique_ptr<ModelRunner>
+make_quantized_cpu_runner(tinyinfer::cpu::MpfxDecoder model,
+                          std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler);
 std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
-    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler);
-std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
-    tinyinfer::cpu::MpfxDecoder model,
-    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, DenseKvConfig dense,
+    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler,
+    DenseKvConfig dense,
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
     std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},
     bool parallel_prefill = tinyinfer::cpu::default_prefill_policy.parallel_attention,
@@ -29,10 +30,12 @@ std::unique_ptr<ModelRunner> make_quantized_cpu_runner(
 
 // Paged KV uses a shared physical pool. Set prefix_cache_blocks to enable exact prefix reuse.
 // Optional diagnostics contain the most recent successful multi-request Decode or Prefill.
-// Read only between synchronous calls. The separate single-row profile follows the same success rule.
+// Read only between synchronous calls. The separate single-row profile follows the same success
+// rule.
 std::unique_ptr<ModelRunner> make_paged_quantized_cpu_runner(
     tinyinfer::cpu::MpfxDecoder model,
-    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler, KvCacheConfig pages,
+    std::shared_ptr<const tinyinfer::cpu::ProjectionScheduler> scheduler,
+    KvCacheConfig pages,
     std::shared_ptr<tinyinfer::Allocator> allocator = tinyinfer::default_allocator(),
     std::shared_ptr<tinyinfer::cpu::DecodeBatchProfile> profile = {},
     std::shared_ptr<tinyinfer::cpu::DecodeProfile> single = {},

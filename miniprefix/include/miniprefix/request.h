@@ -24,7 +24,7 @@ struct Request {
     RequestId id;
     std::vector<TokenId> prompt_token_ids;
     GenerationOptions generation;
-    std::uint32_t timeout_ms=0; // Submission-to-step-boundary deadline; zero disables.
+    std::uint32_t timeout_ms = 0; // Submission-to-step-boundary deadline; zero disables.
 };
 
 // A committed output token is emitted exactly once, including after replay.
