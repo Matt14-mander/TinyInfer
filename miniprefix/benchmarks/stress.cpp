@@ -8,8 +8,9 @@
 #include <map>
 #ifdef _WIN32
 #define NOMINMAX
-#include <psapi.h>
 #include <windows.h>
+
+#include <psapi.h>
 #endif
 using namespace miniprefix;
 using Clock = std::chrono::steady_clock;

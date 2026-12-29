@@ -14,10 +14,11 @@
 #include <string>
 #ifdef _WIN32
 #define NOMINMAX
+#include <windows.h>
+
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <powrprof.h>
-#include <windows.h>
 #endif
 
 using namespace miniprefix;
