@@ -97,6 +97,8 @@ AsyncFixed 在使用前校验对应段，首次使用可能抛错。映射存续
 
 ## 验收与回放
 
+请先按[归档说明](benchmarks/README.md#archived-measurements)恢复 CPU 基准所需的输入和历史数据。
+
 ```sh
 python -B benchmarks/cpu_acceptance.py build-miniprefix-models/smollm2-135m-instruct build-cpu/acceptance --bench build-cpu/benchmarks/tinyinfer_int4_bench
 python -B benchmarks/cpu_acceptance.py build-miniprefix-models/smollm2-135m-instruct build-cpu/acceptance
@@ -104,5 +106,5 @@ python -B -m unittest discover -s benchmarks -p "test_cpu_acceptance.py"
 ```
 
 第一条命令会在指定目录写入五组新测量。热推理阶段五份模型同时驻留，请预留数 GiB 内存。
-第二条使用本地 tokenizer 离线重算汇总。第三条仅回放仓库数据，无需模型。
+第二条使用本地 tokenizer 离线重算汇总。第三条仅回放归档数据，无需模型。
 原始耗时见 time.csv，逐步误差见 errors.csv，生成文本见 answers.json。

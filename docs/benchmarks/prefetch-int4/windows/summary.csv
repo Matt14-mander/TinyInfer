@@ -1,4 +1,0 @@
-cache,mode,load_ms,prefill_ms,total_ms,load_faults,first_faults,major,peak_MiB,load_peak_MiB,load_major,max_total_ms,wins_vs_demand
-warm,eager,368.145,85.433,453.577,51845.5,1531.0,,212.379,206.373,,599.917,0
-warm,demand,0.416,272.72,273.136,93.0,26115.5,,106.348,4.559,,349.478,0
-warm,prefetch,9.935,260.703,270.637,131.0,26061.5,,106.354,4.604,,353.872,2

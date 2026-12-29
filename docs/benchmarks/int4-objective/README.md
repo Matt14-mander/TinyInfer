@@ -5,7 +5,7 @@
 
 ## 选择方法
 
-固定[上一阶段迭代搜索产生的掩码](../int4-joint/trace.csv)，先重放检查候选生成过程。
+固定[上一阶段迭代搜索产生的掩码](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/trace.csv)，先重放检查候选生成过程。
 按恰好用满各档预算的配置分别选优，低、中、高档各有 11、8、8 个。
 另测只恢复输出头和全恢复作为校验。这样两个目标使用相同候选、字节上限、
 校准样本和分组。候选本身源自上一阶段的 KL 搜索，覆盖范围有限。
@@ -25,8 +25,8 @@ J   = (1 - w) * KL + w * NLL
 
 固定 w = 0 为纯 KL 对照，w = 0.5 为联合目标。两者都重新在这 96 个目标上选层，
 不直接套用旧校准集的最优解。分区函数用减去最大值后的 log-sum-exp 计算。
-[完整分数](scores.csv) 支持离线重算选择，[方案](plans.csv) 和
-[计时映射](measurements.csv) 记录重复方案的复用关系。
+[完整分数](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/scores.csv) 支持离线重算选择，[方案](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/plans.csv) 和
+[计时映射](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/measurements.csv) 记录重复方案的复用关系。
 
 | 打包预算（字节） | 目标 | 恢复层内投影数 | KL | NLL | 等权 J |
 |---:|---|---:|---:|---:|---:|
@@ -41,30 +41,30 @@ J   = (1 - w) * KL + w * NLL
 
 ## 独立验收
 
-- [全部输入](inputs.json) 保留上一阶段的 9 篇文本和 15 道生成题，
-  [新增](extra.json) 6 篇英文、中文和代码文本及 12 道生成题。检查 96 个校准上下文
+- [全部输入](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/inputs.json) 保留上一阶段的 9 篇文本和 15 道生成题，
+  [新增](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/extra.json) 6 篇英文、中文和代码文本及 12 道生成题。检查 96 个校准上下文
   均未作为连续 token 片段出现在验收输入中。所有选层指标都在验收前冻结。
-- 每篇重置，从第二个 token 起对原文做完整 teacher forcing。[损失](loss.csv)
+- 每篇重置，从第二个 token 起对原文做完整 teacher forcing。[损失](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/loss.csv)
   共 1,801 个预测目标，新增子集 662 个。取 token 平均 NLL 的指数作为 PPL。
   不同语料组成下的 PPL 不能与上一阶段汇总值直接比较。
-- [逐位置误差](logits.csv) 对照 W8A8 G128，保留 P10.6.3 口径。每篇 Prefill 32 token，
+- [逐位置误差](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/logits.csv) 对照 W8A8 G128，保留 P10.6.3 口径。每篇 Prefill 32 token，
   随后按原文 Decode 64 步，含 Prefill 末位共 975 个位置，覆盖完整 49,152 维词表。
   核对重叠位置的 Top-1 与独立损失路径一致。Top-1 表示与参考模型首选 token 的一致率。
 - Windows、i9-13980HX、MSVC Release、AVX-VNNI、16 线程 Hybrid、自适应等待 40 µs，
   联合派发，Decode 线程组 6/1/1/6/9/9/9/16。候选单独进程预热后先记录
-  [单模型内存](memory.csv)，再加载 W8A8 参考。各篇交换顺序测两轮，
-  [30 对计时](decode.csv) 只计 Decode，逐轮检查与本配置预热输出逐位相同。
+  [单模型内存](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/memory.csv)，再加载 W8A8 参考。各篇交换顺序测两轮，
+  [30 对计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/decode.csv) 只计 Decode，逐轮检查与本配置预热输出逐位相同。
   毫秒取中位数，吞吐取其倒数，加速倍数取每对参考耗时除以候选耗时的中位数。
   W8A8 汇总使用所有配对参考。候选之间没有直接配对，不能据此确认小幅速度差。
-- [贪心生成](answers.json) 每题独立，遇 EOS 或满 32 token 停止。22 道短题与
+- [贪心生成](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/answers.json) 每题独立，遇 EOS 或满 32 token 停止。22 道短题与
   5 道开放题。短题严格匹配忽略大小写、首尾空白及末尾句点和感叹号。
-  [答案出现次数](held_out.csv) 仅按词边界统计，可能包含复述或否定。
-  [重复率](generation.csv) 逐题去掉 EOS，统计连续四个 token 的片段中重复出现的比例，
+  [答案出现次数](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/held_out.csv) 仅按词边界统计，可能包含复述或否定。
+  [重复率](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/generation.csv) 逐题去掉 EOS，统计连续四个 token 的片段中重复出现的比例，
   每个片段首次出现不计重复，不跨题拼接。
 
 ## 质量结果
 
-[逐配置汇总](summary.csv) 记录了所有测量值。以下工作集仅含单模型进程，单位 MiB。
+[逐配置汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/summary.csv) 记录了所有测量值。以下工作集仅含单模型进程，单位 MiB。
 
 | 方案 | 总权重 | 工作集 | MAE | RMSE | 峰值误差 | Top-1 / 975 | PPL | 新增六篇 PPL |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -79,7 +79,7 @@ J   = (1 - w) * KL + w * NLL
 RMSE 降低 3.91%，新增六篇 PPL 降低 1.44%。高档两种目标选择同一套 104 个投影，
 只测一遍。该配置的 PPL 在混合精度候选中最低，仍比 W8A8 高 10.05%。
 
-[逐篇对照](paired_losses.csv) 按联合方案减纯 KL 计算平均 NLL 差。
+[逐篇对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/paired_losses.csv) 按联合方案减纯 KL 计算平均 NLL 差。
 低档有 8/15 篇改善，中档有 9/15 篇改善。逐次剔除任意一篇，再在其余 14 篇上
 计算联合与纯 KL 的 PPL 比，低档范围为 0.9942–0.9994，中档为 0.9822–0.9879。
 变化方向不依赖某一篇文档，但这不能代替更大样本的独立验证。
@@ -104,9 +104,9 @@ Python 索引题的错误回答也可能因复述输入数组包含 7 而被计�
 ## 同进程 Decode 复测
 
 独立进程的配对 W8A8 耗时中位数在 11.14–18.60 ms/token 之间波动。
-为降低频率和机器负载变化对横向比较的影响，最终速度取自[同进程计时](timing.csv)。
+为降低频率和机器负载变化对横向比较的影响，最终速度取自[同进程计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/timing.csv)。
 同时驻留六套配置，使用原始英文、中文和 Python 三篇冻结输入，各预热一轮，
-每篇循环换序六轮，每种配置在各顺位恰好出现一次。共 [108 次计时](rotate.csv)，
+每篇循环换序六轮，每种配置在各顺位恰好出现一次。共 [108 次计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/rotate.csv)，
 每次 32 token Prefill 后测 64 步 Decode。结果逐位对照本配置预热输出。
 该测试仅比较速度，内存仍取独立进程的数据。
 

@@ -28,8 +28,8 @@ Windows，i9-13980HX，MSVC Release，进程掩码 0x5555，固定阻塞线程�
 SmolLM2-135M-Instruct，预交错 W8A8 G64，AVX-VNNI，30 层。各池共享同一份模型。
 使用[真实文本 Token](../int4-objective/samples.txt)，分页 KV 每页 16 Token，无历史命中。
 每个配置轮换 1、2、4、8 线程顺序，每次进程各 5 轮。
-[主测原始数据](paged.csv)、[主测汇总](paged.summary.csv)、[复测原始数据](repeat.csv)、
-[复测汇总](repeat.summary.csv)。
+[主测原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/paged.csv)、[主测汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/paged.summary.csv)、[复测原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/repeat.csv)、
+[复测汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/repeat.summary.csv)。
 
 以同步 Runner 的 append_batch 计时，含工作区分配、KV、算子计时插桩和 logits 输出，
 不含加载、创建上下文、排队、采样和后续 Decode。吞吐为新增行数除以整批耗时中位数。
@@ -85,7 +85,7 @@ SmolLM2-135M-Instruct，预交错 W8A8 G64，AVX-VNNI，30 层。各池共享同
 
 ## 独立投影扫描
 
-[逐轮测量](micro.csv)与[完整汇总](micro.summary.csv)包含 50 个形状、4 档线程、
+[逐轮测量](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/micro.csv)与[完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-gemm/micro.summary.csv)包含 50 个形状、4 档线程、
 两种缓存状态和每组 11 轮。使用模型第 0 层和实际 LM Head 权重，激活为确定性构造输入，
 量化和预交错在计时外完成。每组按实际执行顺序调用 W8A8Workspace::project，
 共用同一份量化输入，显式指定线程数，最多使用 ceil(N/64) 个线程。

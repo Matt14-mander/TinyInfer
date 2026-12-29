@@ -19,7 +19,7 @@ SmolLM2-135M-Instruct、G64 配置和 mix_mid.plan。Windows MSVC Release native
 |W4A8|288/288|9/9|
 |混合 INT4/INT8|288/288|9/9|
 
-[逐位置记录](positions.csv) 中 position 是提交后的长度，start 是提交前的长度。
+[逐位置记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-append/positions.csv) 中 position 是提交后的长度，start 是提交前的长度。
 结果仅表明当前构建中同一精度路径的分块等价性，不衡量量化误差或跨平台一致性。
 
 ## 回滚边界

@@ -1,5 +1,9 @@
 # TinyInfer benchmarks
 
+For historical result replay and frozen JSON inputs, follow the
+[benchmark archive instructions](../docs/benchmarks/README.md#archived-measurements).
+New runs should write to `benchmark-results/`.
+
 Build benchmarks in Release mode so compiler optimization is enabled:
 
 ```bash

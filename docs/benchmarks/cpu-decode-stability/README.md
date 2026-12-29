@@ -2,11 +2,11 @@
 
 Windows，i9-13980HX，MSVC Release，进程亲和性 0x55，四线程，SmolLM2-135M-Instruct
 W8A8、Paged KV。模型 SHA-256、Worker 摘要、输入及 Dense 参考输出见
-[原始请求记录](arrivals.jsonl.gz)首行。计时分三组独立执行。未修改生产调度策略。
+[原始请求记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-stability/arrivals.jsonl.gz)首行。计时分三组独立执行。未修改生产调度策略。
 
 ## 长提示 B=8
 
-[原始基准](../cpu-decoder-ops/long.csv)和[六轮复测](workers.csv)均使用 256 Token 提示、
+[原始基准](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decoder-ops/long.csv)和[六轮复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-stability/workers.csv)均使用 256 Token 提示、
 首 Token 后 40 步，缓存关闭。两版常驻 Worker 交替顺序，逐请求核对生成结果。
 每版先预热，复测只跑 B=8，原始基准还穿插 B=1、4。下表为含 Python 与 Worker 通信的
 单步延迟，单位 ms。合并所有步按最近秩取分位数，最后一列为各轮平均步耗时的中位数。
@@ -26,10 +26,10 @@ W8A8、Paged KV。模型 SHA-256、Worker 摘要、输入及 Dense 参考输出�
 
 ### 同一步的 CPU、派发和算子
 
-[原生跟踪](trace.csv)另跑两种等待策略各 6 轮，交替先后，所有输出相同。只测 Engine.step，
+[原生跟踪](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-stability/trace.csv)另跑两种等待策略各 6 轮，交替先后，所有输出相同。只测 Engine.step，
 不含外层事件读取、计数器采集与 CSV 输出。内部埋点有开销。480 步均为 8 行、121 次
 并行派发，无回退，Q/K/V/O/Up/Gate/Down/Head 线程选择固定为 4/4/4/1/4/4/3/4。
-[汇总](tail.json)按各策略 P95 划分慢步。每组 227 个普通步、13 个慢步，下表为均值。
+[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-stability/tail.json)按各策略 P95 划分慢步。每组 227 个普通步、13 个慢步，下表为均值。
 
 | 等待 | 分组 | 步 ms | 估计 MHz | 派发累计 ms | 单次最大 ms | Attention ms | 五组投影 ms | 其余算子 ms | 未覆盖 ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -63,7 +63,7 @@ W8A8、Paged KV。模型 SHA-256、Worker 摘要、输入及 Dense 参考输出�
 
 下表时延单位 ms。TTFT 从计划到达起算，包含控制器延迟和排队。TPOT 为每请求后七个
 Token 间隔的均值。ITL 合并所有单个间隔。分位数合并两轮 128 个请求计算。
-全程吞吐包含排空，单位为输出 Token/s。[全部分位数及两轮范围](arrivals.jsonl.summary.json)。
+全程吞吐包含排空，单位为输出 Token/s。[全部分位数及两轮范围](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-stability/arrivals.jsonl.summary.json)。
 
 | 请求/s | 缓存 | TTFT P50/P95/P99 | TPOT P50/P95/P99 | ITL P99 | 请求总延迟 P99 | 全程吞吐 |
 |---:|---|---|---|---:|---:|---:|

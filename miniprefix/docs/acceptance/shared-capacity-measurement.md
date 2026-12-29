@@ -37,7 +37,7 @@ RTX 4070 Laptop 8 GiB，CUDA 12.5.1，MSVC 14.29 Release，SmolLM2-135M-Instruct
 
 共享策略在缓存开启的高载场景将 active 峰值从 2 提升至 4，最大抵扣 24 页重复预约（40 页未抵扣额度，对应约 16 页实际承诺）；这不是释放了 24 页已分配显存，物理池仍固定预分配。100 请求/s 的热缓存容量等待请求数从 32 降至 0，但 TPOT 变差，服务吞吐没有稳定获益。容量 Wait 为零也不代表没有排队：请求仍可能在等待调度槽位。缓存关闭时没有抵扣，吞吐仍存在明显轮次波动，所以不能把所有策略差异都归因为共享优化。
 
-[扫描原始数据](shared-capacity-sweep.jsonl.gz) · [完整分位数、吞吐范围和配置](shared-capacity-sweep.jsonl.summary.json)
+[扫描原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-sweep.jsonl.gz) · [完整分位数、吞吐范围和配置](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-sweep.jsonl.summary.json)
 
 ## 固定缓存预算的批量空间诊断
 
@@ -54,7 +54,7 @@ hot、40 请求/s、每配置 3 × 256 请求，物理池 20/64 页交错测量�
 
 依据回退计数、固定缓存预算的物理池对照及代码路径，当前主要限制是批量准备时的瞬时物理页空间。回退计数也包括其他准备/验证失败，工具没有新增逐原因计数，因此这一归因是由对照支持的判断，并非逐次 GPU 时间线证明。
 
-[诊断原始数据](shared-capacity-headroom.jsonl.gz) · [诊断完整汇总](shared-capacity-headroom.jsonl.summary.json)
+[诊断原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-headroom.jsonl.gz) · [诊断完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-headroom.jsonl.summary.json)
 
 ## CPU/CUDA 生命周期压力
 
@@ -67,10 +67,10 @@ hot、40 请求/s、每配置 3 × 256 请求，物理池 20/64 页交错测量�
 
 没有非预期终态、输出不一致、重复事件、无进展、超额预约或最终 KV/页表残留。每波结束预约为零，clear/shutdown 后物理页归零。主机内存并非必须严格不变：Engine 保存历史请求 ID，分配器也可能保留内存；这里报告实际变化，不以五分钟测试宣称无限期无泄漏。
 
-[CPU 压力汇总](shared-capacity-soak-cpu.json) · [CUDA 压力汇总](shared-capacity-soak-cuda.json)
+[CPU 压力汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-soak-cpu.json) · [CUDA 压力汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-soak-cuda.json)
 
 ## 回归与下一步
 
-CPU CTest 56/56、CUDA CTest 65/65、Python 24/24 通过。CTest 的 MSYS Python 曾在加载标准库 runpy 时失败，改用项目现有 venv 后通过；该问题发生在测试代码执行前。git diff --check 通过。证据：[CPU 日志](shared-capacity-cpu-tests.log)、[CUDA 日志](shared-capacity-cuda-tests.log)、[源文件指纹](shared-capacity-sources.json)。
+CPU CTest 56/56、CUDA CTest 65/65、Python 24/24 通过。CTest 的 MSYS Python 曾在加载标准库 runpy 时失败，改用项目现有 venv 后通过；该问题发生在测试代码执行前。git diff --check 通过。证据：[CPU 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-cpu-tests.log)、[CUDA 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-cuda-tests.log)、[源文件指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-sources.json)。
 
 下一步优先研究批量执行前的物理页空间准备、COW 工作页保留或缓存占用控制，保持发布顺序、LRU/命中语义和失败回滚，再重跑本基线。不能直接在 prepare_batch 中随意驱逐缓存，也不应从这次数据得出“扩大并发必然更快”或“应立即做调度/CUDA 重叠”的结论。此次未修改缓存驱逐或调度策略，未声称已经完成这个后续优化。

@@ -55,5 +55,5 @@ Windows-11-10.0.26200-SP0；MSVC 14.29.30133、CUDA 12.5.1、FP32（cuBLAS PEDAN
 未锁频或证明排除全部 WDDM/后台活动。五轮固定八请求实验不是持续到达饱和吞吐，也不足以声明 p99/SLA。
 首版不含 prefill batching、混合 prefill/decode GEMM、CUDA Graph、异步执行重叠；这些能力需基于新的瓶颈单独验收。
 
-[原始样本](batched-decode-comparison.json) · [CPU](batched-decode-cpu-tests.log) · [CUDA](batched-decode-cuda-tests.log) · [memcheck](batched-decode-memcheck.log) · [指标测试](batched-decode-metrics-tests.log)
-[真实模型对照](batched-decode-generation-history.json) · [源码与验收哈希](batched-decode-source-sha256.json) · [实现和复现](../batched_decode.md)
+[原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-comparison.json) · [CPU](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-cpu-tests.log) · [CUDA](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-cuda-tests.log) · [memcheck](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-memcheck.log) · [指标测试](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-metrics-tests.log)
+[真实模型对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-generation-history.json) · [源码与验收哈希](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batched-decode-source-sha256.json) · [实现和复现](../batched_decode.md)

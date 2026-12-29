@@ -1,7 +1,7 @@
 # Phase 5.4 — ROG 原生 CUDA 运行时首段验收
 
 - 日期：2026-10-16（Asia/Shanghai）。
-- 基线：`bfca554` 加本轮实现；[验证指纹](phase5.4-rog-runtime-verification.json)。
+- 基线：`bfca554` 加本轮实现；[验证指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-runtime-verification.json)。
 - 状态：兼容工具链与设备资源/传输首段已通过真机检查；**不是完整 CUDA 算子或模型后端验收**。
 
 ## 工具链部署
@@ -110,11 +110,11 @@ memcheck 使用保留的官方组件：
 ```
 
 将目标替换为 `tinyinfer_cuda_toolchain_tests.exe` 复现探针检查。
-已提交范围内的[测试日志](phase5.4-rog-runtime-ctest.log)、[memcheck 日志](phase5.4-rog-runtime-memcheck.log)
-及[源码/二进制指纹](phase5.4-rog-runtime-verification.json)保留最终证据。
+已提交范围内的[测试日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-runtime-ctest.log)、[memcheck 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-runtime-memcheck.log)
+及[源码/二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-runtime-verification.json)保留最终证据。
 本机 ignored 目录另保留原始环境 `benchmark-results/phase5.4/rog-environment-cuda125.json`
 和 `benchmark-results/phase5.4/runtime` 中的原始日志。
-关闭 CUDA 的完整[CPU-only 测试日志](phase5.4-rog-runtime-cpu-tests.log)也保留。
+关闭 CUDA 的完整[CPU-only 测试日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-runtime-cpu-tests.log)也保留。
 
 ## 剩余工作
 

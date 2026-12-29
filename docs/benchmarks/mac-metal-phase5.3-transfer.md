@@ -84,9 +84,9 @@ A read-only post-run snapshot records active GUI/WebKit and other processes, and
 
 ## Evidence
 
-- [Transfer-version raw reports, environments and gate summary](../acceptance/phase5.3-results-transfer/summary.json)
-- [Environment/source/binary/build metadata](../acceptance/phase5.3-results-transfer/metadata.json)
-- [Profiling sample/tail analysis](../acceptance/phase5.3-transfer-profiles/analysis.json)
-- [Post-run system observation](../acceptance/phase5.3-transfer-profiles/system-after.json)
-- [Release test log](../acceptance/phase5.3-transfer-correctness.log)
-- [ASan/UBSan log](../acceptance/phase5.3-transfer-asan.log)
+- [Transfer-version raw reports, environments and gate summary](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-transfer/summary.json)
+- [Environment/source/binary/build metadata](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-transfer/metadata.json)
+- [Profiling sample/tail analysis](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-transfer-profiles/analysis.json)
+- [Post-run system observation](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-transfer-profiles/system-after.json)
+- [Release test log](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-transfer-correctness.log)
+- [ASan/UBSan log](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-transfer-asan.log)

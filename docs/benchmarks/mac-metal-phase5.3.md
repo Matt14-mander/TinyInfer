@@ -76,11 +76,11 @@ Next work: profile and reduce H2D/D2H staging/allocation/copy overhead, investig
 
 ## Evidence
 
-- [Original raw results and summary](../acceptance/phase5.3-results/summary.json)
-- [Final raw results and summary](../acceptance/phase5.3-results-fixed/summary.json)
-- [Final environment/source/build metadata](../acceptance/phase5.3-results-fixed/metadata.json)
-- [Release correctness log](../acceptance/phase5.3-correctness.log)
-- [ASan/UBSan log](../acceptance/phase5.3-asan.log)
+- [Original raw results and summary](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results/summary.json)
+- [Final raw results and summary](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-fixed/summary.json)
+- [Final environment/source/build metadata](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-fixed/metadata.json)
+- [Release correctness log](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-correctness.log)
+- [ASan/UBSan log](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-asan.log)
 - [Benchmark source](../../benchmarks/metal_model_benchmark.cpp)
 - [Sequential runner and gate evaluator](../../tools/run_phase53.py)
 

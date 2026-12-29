@@ -26,7 +26,7 @@ Windows，i9-13980HX，MSVC Release，W8A8 G64。旧版为本地提交 `d3ef943`
 执行 12 步同步 Decode。各规格先预热 2 步，正式测 4 轮，轮换批量顺序并交替新旧版本。
 检查每步事件的顺序、生成 ID、实际批量、回退和 KV 释放。所有配对输出相同，无回退。
 
-[原始记录](runs.csv) 按轮计算后取各列中位数。TPOT 是批次每步耗时，即每个活跃请求
+[原始记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batched-decode/runs.csv) 按轮计算后取各列中位数。TPOT 是批次每步耗时，即每个活跃请求
 获得下一个 Token 的平均等待时间。含 Worker 通信、采样和事件返回，不含诊断命令、
 加载、排队和 Prefill。吞吐为整批 Token 数除以 Decode 总时间。
 
@@ -52,12 +52,12 @@ CSV 的 `sweep_GB_s` 将每步折算成只读一次全部投影权重，即有�
 
 Windows 未发现可用的 PCM 内存采集工具，WSL 未暴露 IMC 事件。
 无法据此给出推理过程的物理 DRAM 读写带宽或断言已饱和。
-[独立顺序读](stream.csv) 使用 256 MiB 数据和校验和，4 线程 9 轮中位数为 21.87 GB/s。
+[独立顺序读](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batched-decode/stream.csv) 使用 256 MiB 数据和校验和，4 线程 9 轮中位数为 21.87 GB/s。
 该程序使用自身的线程策略，仅作为本机参照。
 
 ## 正确性和复现
 
-Windows 与 WSL Ubuntu 22.04 分别对 Dense 和分页执行 [逐位置对照](positions.csv)。
+Windows 与 WSL Ubuntu 22.04 分别对 Dense 和分页执行 [逐位置对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batched-decode/positions.csv)。
 每个平台 540 行，每行 49,152 个 FP32 logits，均与同平台独立逐请求 Runner 逐字节相同。
 前 209 行/后端沿用 P11.6.1 的 17 Token 共享前缀、7 Token 页、轮换顺序和 COW 检查。
 新增 61 行/后端使用 16 条不同长度的历史，批量依次为 1、2、4、8、16、8、4、2、16。

@@ -36,10 +36,10 @@
 
 ## 回归
 
-- CPU 全量 56/56：[日志](merged-cow-cpu-tests.log)。CUDA 全量 65/65：[日志](merged-cow-cuda-tests.log)。
+- CPU 全量 56/56：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-cpu-tests.log)。CUDA 全量 65/65：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-cuda-tests.log)。
 - 二维有效区/行尾哨兵、K/V 之间注入失败、同步后回滚、重试及释放，保留现有 CPU/CUDA 模型与容量测试。
-- CUDA memcheck：应用完成，零错误、零泄漏：[日志](merged-cow-memcheck.log)。
-- Python 指标与配对汇总测试 13/13：[日志](merged-cow-metrics-tests.log)。
-- 独立 Transformers 对照通过：44 个多轮生成用例、196608 个 logits，覆盖 CPU/CUDA 及缓存开关：[JSON](merged-cow-generation-history.json)。
+- CUDA memcheck：应用完成，零错误、零泄漏：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-memcheck.log)。
+- Python 指标与配对汇总测试 13/13：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-metrics-tests.log)。
+- 独立 Transformers 对照通过：44 个多轮生成用例、196608 个 logits，覆盖 CPU/CUDA 及缓存开关：[JSON](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-generation-history.json)。
 
-[原始对比 JSON](merged-cow-comparison.json) · [实现与复现命令](../merged_cuda_cow.md)
+[原始对比 JSON](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/merged-cow-comparison.json) · [实现与复现命令](../merged_cuda_cow.md)

@@ -20,4 +20,18 @@ rules.ninja
 *.bench.json
 *.bench.txt
 /benchmark-results/
+# Historical measurements can be restored locally from benchmarks-archive-v1.
+/docs/**/*.csv
+/docs/**/*.log
+/docs/**/*.json
+/docs/**/*.jsonl
+/docs/**/*.tsv
+/docs/**/*.gz
+/docs/**/raw.txt
+/miniprefix/docs/**/*.csv
+/miniprefix/docs/**/*.log
+/miniprefix/docs/**/*.json
+/miniprefix/docs/**/*.jsonl
+/miniprefix/docs/**/*.tsv
+/miniprefix/docs/**/*.gz
 __pycache__/

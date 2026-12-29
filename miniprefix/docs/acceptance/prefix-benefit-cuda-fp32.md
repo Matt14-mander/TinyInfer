@@ -96,8 +96,8 @@ GPU 前后快照温度 61→65°C，未锁频或隔离桌面；没有逐轮/运�
 
 - 57/57 CTest 全通过，无跳过；其中 Python 指标测试共六项，覆盖手算时间戳、错误输出拒绝、实际 forward/H2D 约束、seed 摊销和模式轮换。
 - 试采时发现负载位置轮换抵消模式轮换，已中断、修正并补测试，然后从头采集最终五轮。未按性能筛选或删除最终样本；最终 45 进程全部保留。
-- [完整原始 JSON](prefix-benefit-cuda-fp32.json)：360 请求的 token/timestamp、每轮步骤、资源计数、配对分布、seed 成本、配置/依赖/环境与指纹。
-- [计时协议和重现命令](../prefix_benefit.md)、[同一二进制的数值门槛](incremental-prefill-verification.json)。
+- [完整原始 JSON](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/prefix-benefit-cuda-fp32.json)：360 请求的 token/timestamp、每轮步骤、资源计数、配对分布、seed 成本、配置/依赖/环境与指纹。
+- [计时协议和重现命令](../prefix_benefit.md)、[同一二进制的数值门槛](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/incremental-prefill-verification.json)。
 - 以前的 [短 prompt paired 实验](exact-prefix-smollm2-fp32.md)、[无缓存 paged 基线](paged-kv-smollm2-fp32.md) 不改写，也不跨负载拼接比值。
 
 模型 revision：`12fd25f77366fa6b3b4b768ec3050bf629380bac`。

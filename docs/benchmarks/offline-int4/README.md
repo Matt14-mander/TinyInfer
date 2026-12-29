@@ -92,9 +92,9 @@ Windows、i9-13980HX、MSVC Release、AVX-VNNI。每个配置独立导出，
 CPU 频率和文件缓存会影响绝对值，不能据此断定高档比低档加载更快。
 这组实验只反映热文件缓存下的新进程启动，不代表冷盘延迟。
 
-[完整记录](load.csv) 包含加载时和首 token 时两次峰值采样，
-[汇总](summary.csv) 同时保留打包矩阵大小。
-[一致性校验](logits.csv) 使用上一阶段 15 篇冻结文本，每篇重置上下文，
+[完整记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/offline-int4/load.csv) 包含加载时和首 token 时两次峰值采样，
+[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/offline-int4/summary.csv) 同时保留打包矩阵大小。
+[一致性校验](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/offline-int4/logits.csv) 使用上一阶段 15 篇冻结文本，每篇重置上下文，
 比较 32 token Prefill 末位和固定原文 64 步 Decode。每档 975 个位置，
 四档共 3,900 个位置，每个位置的 49,152 个 FP32 logits 均逐字节相同。
 参考为同配置在线量化，不能据此推断与 FP32 原模型无误差。

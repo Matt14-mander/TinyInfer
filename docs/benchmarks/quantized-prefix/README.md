@@ -27,7 +27,7 @@ Windows MSVC Release native，i9-13980HX，SmolLM2-135M-Instruct W8A8 G64，
 第二轮输入包含完整第一轮输入、8 个生成 ID 和 8 个新 Token。关闭与冷缓存使用同一输入重放，
 冷缓存先清空，热缓存先执行首轮。各条件生成 ID 一致。每次清空后检查无残留页。
 
-[18 条第二轮记录](runs.csv) 的各项中位数。TTFT 自提交至首个事件，TPOT 为余下七个间隔均值，
+[18 条第二轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/quantized-prefix/runs.csv) 的各项中位数。TTFT 自提交至首个事件，TPOT 为余下七个间隔均值，
 输出速率包含 TTFT，排除加载和首轮构建缓存。复制耗时为本请求所有尾页复制的总和。
 
 |已提交历史|状态|复用|计算|TTFT ms|TPOT ms|输出 tok/s|COW 页|复制 ms|
@@ -48,7 +48,7 @@ Windows MSVC Release native，i9-13980HX，SmolLM2-135M-Instruct W8A8 G64，
 每页 7 Token，双分支分别恢复 42 和 47 个 Token。每段文本有 96 个单步、
 51 个分块端点、54 个完整页恢复位置和 49 个部分页恢复位置。
 Windows 和 WSL Linux 各通过 750 次完整 logits 对照，其中各 309 次发生在前缀恢复后。比较的是各自平台内与单线程 Dense 的逐字节一致性。
-[位置记录](positions.csv) 中的四个结果列对应上述四条路径。
+[位置记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/quantized-prefix/positions.csv) 中的四个结果列对应上述四条路径。
 额外检查 6 次命中、267 个复用 Token、6 次 COW，以及清空后的物理页释放。
 Windows CTest 64/64，WSL Ubuntu 22.04 相关测试 8/8，MiniPrefix Python 35/35。
 

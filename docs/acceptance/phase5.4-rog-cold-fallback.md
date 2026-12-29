@@ -88,12 +88,12 @@ GPU-first 顺序的 target 现在成为首个真正 CUDA 模型，其 prepare �
 - Prepared CUDA Compute Sanitizer memcheck/full leak：0 errors，0 leaked bytes。
 - 六个 cold-only、六个完整 latency、一个独立 memory 进程均 exit=0，未剔除失败或慢样本。
 
-[独立 cold 原始数据](phase5.4-cold-fallback-fixed/summary.json)、
-[完整复测](phase5.4-results-rog-fallback-fixed/summary.json)、
-[CUDA/协议回归](phase5.4-rog-cold-fallback-correctness.log)、
-[CPU-only 回归](phase5.4-rog-cold-fallback-cpu-tests.log)、
-[memcheck](phase5.4-rog-cold-fallback-memcheck.log)、
-[验证指纹](phase5.4-rog-cold-fallback-verification.json)。
+[独立 cold 原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-cold-fallback-fixed/summary.json)、
+[完整复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-results-rog-fallback-fixed/summary.json)、
+[CUDA/协议回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-cold-fallback-correctness.log)、
+[CPU-only 回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-cold-fallback-cpu-tests.log)、
+[memcheck](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-cold-fallback-memcheck.log)、
+[验证指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-cold-fallback-verification.json)。
 两组结果目录分别保留 metadata、二进制/源码哈希及原始 JSON/stderr；
 完整复测还包含逐进程环境、build cache 和 memory-only 快照。
 

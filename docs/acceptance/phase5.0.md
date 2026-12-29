@@ -1,7 +1,7 @@
 # Phase 5.0 — 设备运行时契约与 Mac 验收
 
 - 日期：2026-10-11（Asia/Shanghai）。
-- 基线：`692bf0c` 加本次实现，未提交；[验证指纹](phase5.0-verification.json)。
+- 基线：`692bf0c` 加本次实现，未提交；[验证指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.0-verification.json)。
 - 状态：**Phase 5.0 在 Mac 收口**。Phase 5.1 GPU 算子与设备执行计划尚未实现。
 
 2026-10-12 状态核对：上述实现与验收资料已提交为 `ca37d22`。
@@ -61,7 +61,7 @@ ctest --test-dir build-phase44-asan -R 'device_runtime|backend_capability' --out
 
 ## Mac 开发条件与首个后端
 
-[完整硬件/工具链记录](phase5.0-mac-environment.json)：
+[完整硬件/工具链记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.0-mac-environment.json)：
 
 | 项目 | 结果 |
 | --- | --- |

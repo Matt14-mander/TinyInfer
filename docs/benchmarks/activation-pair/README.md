@@ -3,7 +3,7 @@
 ## 测量方法
 
 - Windows、i9-13980HX、MSVC Release，单请求，不绑核。使用同一份 SmolLM2-135M-Instruct MPFQ G128 INT8 输出头。两个独立上下文共用 DecoderPlan 和权重，容量 72，chunk 上限 32，KV 都为 FP32。一个上下文保留浮点激活，另一个动态量化，自动分派实测为 AVX-VNNI。
-- [默认原生构建](native.csv) 与 [可选 FMA 构建](fma.csv) 各跑一个进程。FMA 只影响 W8A32 乘加。每个进程内交替比较两种激活精度，不用两个进程的绝对延迟推断 FMA 本身的收益。
+- [默认原生构建](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/activation-pair/native.csv) 与 [可选 FMA 构建](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/activation-pair/fma.csv) 各跑一个进程。FMA 只影响 W8A32 乘加。每个进程内交替比较两种激活精度，不用两个进程的绝对延迟推断 FMA 本身的收益。
 - 取 [P10.1 冻结的三段文本](../int8-quality/samples.txt)，分别使用英文、中文、Python 的前 8、32、64 个 token 作为提示，后续强制输入原文接下来的 8 个 token。每次重置上下文。64 token 会经过两个 chunk。未计入载入、分词、上下文创建、采样与结果比对。
 - 每个文本、提示长度、线程配置分别预热一次，然后四轮交替先后顺序。每个长度共 12 对数据。表中两列耗时为各自中位数，Decode 每轮先取 8 步平均。加速比为每对 W8A32/W8A8 的中位数，大于 1 表示 W8A8 更快；胜场为 W8A8 用时较短的轮数。Hybrid 16 是线程池上限，实际每个投影按形状自动选择参与线程数。
 - 另外两轮开启分阶段计时，不混入上述延迟。每个长度、精度和线程配置有 6 份分阶段记录。QKVO 包括四个注意力投影，FFN 包括 Up/Gate/Down 投影，激活量化已计入对应投影或输出头。各阶段独立取中位数，无法严格相加得到总耗时。

@@ -42,7 +42,7 @@ Engine 为 prompt 长度加最大输出长度减一预约，最后采样的 Toke
 Windows MSVC Release native，SmolLM2-135M-Instruct G64 W8A8，四线程。
 两个请求交替执行，每页 7 Token，28 页。英文、中文和 Python 各 96 Token，
 与单线程 Dense 独立 Decoder 比较 288 次单步及 153 次分块端点的完整 49,152 维 logits，
-全部逐字节一致，峰值 28 页。[逐位置记录](paged.csv) 中 chunk_checked 标记额外检查。
+全部逐字节一致，峰值 28 页。[逐位置记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/paged-decoder/paged.csv) 中 chunk_checked 标记额外检查。
 
 另用 Worker 对 [P11.3](../dense-serving/README.md) 同一批 8 个请求运行 14 页池，
 每个请求输入 32、固定输出 12 Token。96 个生成 ID 全部匹配，实际计算 344 Token。
@@ -71,8 +71,8 @@ python -B -m miniprefix.benchmarks.dense_recheck $worker $old "$dir/model.mpf" r
 ```
 
 原始记录中 old、new 分别对应命令的第一、第二个 Worker 参数。
-[原始版本复测](recheck.csv) 对比 P11.3 与 P11.4.1。
-[当前版本正序](recheck2.csv) 和 [反序](recheck3.csv) 对比 P11.3 与当前 Dense。
+[原始版本复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/paged-decoder/recheck.csv) 对比 P11.3 与 P11.4.1。
+[当前版本正序](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/paged-decoder/recheck2.csv) 和 [反序](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/paged-decoder/recheck3.csv) 对比 P11.3 与当前 Dense。
 第三组汇总前需交换 old、new 标签。
 
 下表每格从同轮 P11.3 到目标版本，延迟为平均毫秒。P11.4.1 每档每版本 48 个请求，

@@ -13,9 +13,9 @@ auto model = load_mpfx_decoder(path, 256, WeightLayout::Int8Panel64, options);
 ## 口径
 
 - fp32 为 P9.8 的全精度 Panel64，g32、g64、g128 表示各输出通道沿 K 的分组大小。后缀 i8 表示 LM Head 也量化，fp 表示只保留该投影为 FP32，其余投影仍为 INT8。输入嵌入、归一化、激活与 KV 均为 FP32。g128_i8 即 P10。
-- 文本取自仓库 [英文 README](../../../README.md)、[中文 MiniPrefix 介绍](../../../miniprefix/README.md) 及 [Python 导出脚本](../../../miniprefix/tools/prepare_model.py)。[原文与提示](inputs.json) 和 [分词结果](samples.txt) 已冻结。按文档重置上下文，不插入 BOS、EOS 或对话模板。首 token 只作条件，逐位置输入原文前缀，预测下一个实际 token，分别得到 121、159 和 133 个位置。
+- 文本取自仓库 [英文 README](../../../README.md)、[中文 MiniPrefix 介绍](../../../miniprefix/README.md) 及 [Python 导出脚本](../../../miniprefix/tools/prepare_model.py)。[原文与提示](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int8-quality/inputs.json) 和 [分词结果](samples.txt) 已冻结。按文档重置上下文，不插入 BOS、EOS 或对话模板。首 token 只作条件，逐位置输入原文前缀，预测下一个实际 token，分别得到 121、159 和 133 个位置。
 - 负对数似然用双精度 log-sum-exp 计算。总困惑度为 exp(三篇负对数似然之和 / 413)，按 token 加权。Top-1 一致率以相同历史下的 FP32 首选为参照，不是预测真实标签的准确率。
-- 自由生成采用本地模型 chat template，独立贪心选择至 EOS 或 32 个新 token。前四题按参考答案严格匹配，仅忽略大小写、首尾空白和末尾英文句号或感叹号。最后一题检查解释的事实性，不计入精确匹配。原始 token 见 [raw.txt](raw.txt)，解码结果见 [answers.json](answers.json)。
+- 自由生成采用本地模型 chat template，独立贪心选择至 EOS 或 32 个新 token。前四题按参考答案严格匹配，仅忽略大小写、首尾空白和末尾英文句号或感叹号。最后一题检查解释的事实性，不计入精确匹配。原始 token 见 [raw.txt](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int8-quality/raw.txt)，解码结果见 [answers.json](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int8-quality/answers.json)。
 - Windows i9-13980HX，MSVC Release、AVX2，单线程、不绑核。用英文原文前 32 个 token 做 prefill，随后固定输入第 33–40 个 token。每种配置预热一次，七轮循环轮换顺序，报告耗时中位数，decode 每轮先取八步平均。配对加速为同轮基线耗时除以候选耗时的中位数。计时排除模型加载、创建上下文、分词、质量打分和文本解码。
 - 投影大小取 packed_weight_bytes()，覆盖权重与组缩放系数。总权重另加共享输入嵌入和归一化向量。单位为 MiB，不包含 KV、临时激活、加载峰值、进程开销或基准进程并存的其他配置。
 
@@ -31,7 +31,7 @@ auto model = load_mpfx_decoder(path, 256, WeightLayout::Int8Panel64, options);
 | g128_i8 | 62.592 | 93.22% | 915.85 | 58.96 | 1.613× | 1.000× | 132.62 | 240.75 |
 | g128_fp | 62.557 | 94.19% | 939.95 | 69.90 | 1.383× | 0.865× | 212.68 | 320.81 |
 
-完整分文档结果见 [summary.csv](summary.csv)。加速两列均针对 decode。本轮绝对时间与历史报告有明显差异，比较仅使用同轮基线。
+完整分文档结果见 [summary.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int8-quality/summary.csv)。加速两列均针对 decode。本轮绝对时间与历史报告有明显差异，比较仅使用同轮基线。
 
 - **速度和内存**。保留 P10 的 g128_i8。它的 decode 中位数和权重大小在本轮均最小，代价是相对 FP32 的首选一致率最低，385/413。
 - **兼顾首选一致率**。g64_i8 与 P10 相比多用 3.65 MiB，首选相同的位置增加 8 个，decode 配对加速比为 0.970×。g32_i8 还多匹配两个位置，但困惑度并未同步改善。

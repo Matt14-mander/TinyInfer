@@ -57,7 +57,7 @@ SmolLM2-135M-Instruct 的 FP32 MPFX 权重直接量化，使用 128 个 K 元素
 每种精度下多线程与单线程结果逐位一致，两次实验的逐位置误差 CSV 完全相同。
 固定输入隔离了采样分歧，但权重变化仍会改变后续隐藏状态和动态激活缩放。
 三段文本不足以评估生成质量，尚未测困惑度或自由生成。
-本目录为首轮原始数据，[repeat](repeat/) 为干净构建复测，可将该目录传给分析脚本。
+本目录为首轮原始数据，[repeat](https://github.com/Matt14-mander/TinyInfer/tree/benchmarks-archive-v1/docs/benchmarks/int4-feasibility/repeat) 为干净构建复测，可将该目录传给分析脚本。
 
 ## 实验路径
 

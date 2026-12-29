@@ -1,6 +1,6 @@
 # P11.3 · W8A8 Dense KV 准入与多请求基线
 
-[逐请求记录](runs.json) · [汇总](summary.csv) · [Worker 与模型准备](../quantized-runner/README.md)
+[逐请求记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/dense-serving/runs.json) · [汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/dense-serving/summary.csv) · [Worker 与模型准备](../quantized-runner/README.md)
 
 ## 配置和生命周期
 

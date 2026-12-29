@@ -49,8 +49,8 @@ GPU 前后空闲快照温度 58→61°C，未采集运行中频率轨迹；本�
 
 ## 可复核材料
 
-- [完整性能原始数据](baseline-smollm2-fp32.json)：全部 15 轮、逐请求 token/timestamp、逐 STEP 事件、计数器、warmup、源码/模型/worker 指纹和构建参数。
-- [数值与生命周期验收](real-model-verification.json)：同一模型和 worker，benchmark 在指纹不符时拒绝运行。
+- [完整性能原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/baseline-smollm2-fp32.json)：全部 15 轮、逐请求 token/timestamp、逐 STEP 事件、计数器、warmup、源码/模型/worker 指纹和构建参数。
+- [数值与生命周期验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/real-model-verification.json)：同一模型和 worker，benchmark 在指纹不符时拒绝运行。
 - [协议与重现命令](../baseline.md)、[真实模型准备与执行](../real_model.md)。
 
 冻结文件 SHA256：

@@ -1,6 +1,6 @@
 # P11.8 综合验收与调度配置
 
-[完整分组数据](comparison.csv) · [两个高负载档汇总](high.csv) · [逐窗调度决策、耗时和配置](manifest.json) · [调度器实现说明](../../../miniprefix/src/scheduler/README.md)
+[完整分组数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/comparison.csv) · [两个高负载档汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/high.csv) · [逐窗调度决策、耗时和配置](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/manifest.json) · [调度器实现说明](../../../miniprefix/src/scheduler/README.md)
 
 ## 默认策略
 
@@ -123,7 +123,7 @@ P11.8 以固定默认值、三种可选策略及可复现的性能和数值对�
 没有在所有指标上胜过显式策略。性能结论限定在上述 Windows CPU W8A8 配置。
 
 - Windows 和 Linux WSL 各通过 64 项 CTest，Python 通过 66 项。
-- [Windows](windows-logits.csv) 和 [Linux WSL](linux-logits.csv) 每端各 576 行。
+- [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/windows-logits.csv) 和 [Linux WSL](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/linux-logits.csv) 每端各 576 行。
   四种模式分别运行 6 条混合长度请求 × 12 个输出位置 × 两种缓存状态。
   每行采样使用的 49152 个 FP32 值与同平台独立 Dense 不分块参考逐字节一致。
   每种模式的输出 Token 也与 P11.8.3 同平台归档一致。未要求两平台浮点逐位一致。

@@ -6,7 +6,7 @@ INT8 输出头，只改变各层投影精度。这样同预算静态方案和迭
 
 ## 选层与复核
 
-1. 沿用上一阶段八条前缀得到的[逐投影代价和 KL](../int4-selective/sensitivity.csv)。
+1. 沿用上一阶段八条前缀得到的[逐投影代价和 KL](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/sensitivity.csv)。
    静态对照每档独立求解一次 0/1 背包，中档与上一阶段的 `pinned.plan` 选择相同。
 2. 另用 [24 条英文、中文及代码前缀](calibration.txt)，为每个完整配置测量
    KL(P8 ∥ P候选)。每条单独 Prefill，比较末位全词表，按前缀等权平均。
@@ -20,9 +20,9 @@ INT8 输出头，只改变各层投影精度。这样同预算静态方案和迭
    无改善则停止，每档至多三轮。允许局部撤销已恢复矩阵，不保证全局最优。
    每个候选核对实测打包字节数，选中配置在独立进程重新加载时再次校验。
 
-[全部 29 个唯一掩码](trace.csv) 按层依次编码 Q、K、V、O、Up、Gate、Down，
-末位为输出头，1 表示 INT8。[逐轮记录](iterations.csv) 可从掩码和分数离线重放。
-[预算与配置](plans.csv) 包含分组缩放系数，额外的 FP32 输入嵌入与归一化向量
+[全部 29 个唯一掩码](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/trace.csv) 按层依次编码 Q、K、V、O、Up、Gate、Down，
+末位为输出头，1 表示 INT8。[逐轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/iterations.csv) 可从掩码和分数离线重放。
+[预算与配置](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/plans.csv) 包含分组缩放系数，额外的 FP32 输入嵌入与归一化向量
 约 108.13 MiB。预算不限制加载峰值、KV 或进程工作集。
 
 | 打包上限（字节） | 静态 → 迭代投影数 | 静态 KL | 迭代 KL | 降幅 | 迭代 Q/K/V/O/Up/Gate/Down |
@@ -42,27 +42,27 @@ INT8 输出头，只改变各层投影精度。这样同预算静态方案和迭
 16 线程 Hybrid、自适应等待 40 µs、联合派发，Decode 线程组为 6/1/1/6/9/9/9/16。
 验收参考沿用 W8A8 G128，区别于选层时控制分组变量使用的 G64。
 
-- [冻结输入](inputs.json) 保留原有三篇文本与五道聊天题，
-  [新增](extra.json) 故事、科普、邮件、中文叙事、Python 和 SQL 六篇文本及十道聊天题。
+- [冻结输入](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/inputs.json) 保留原有三篇文本与五道聊天题，
+  [新增](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/extra.json) 故事、科普、邮件、中文叙事、Python 和 SQL 六篇文本及十道聊天题。
   合计 1,139 个真实下一词预测目标，其中新增部分 726 个。按 token 平均 NLL 后取指数。
   校准没有使用验收文本、标签或答案。不同代码样本会共享语法片段，例如
   `if __name__ ==`，回归检查校准前缀与验收文档起始上下文无重复。
 - 每篇前 32 个 token 做 Prefill，随后固定原文 Decode 64 步。
-  [逐位置误差](logits.csv) 包含 Prefill 末位与 64 个 Decode 位置，共 585 个位置，
-  每次覆盖 49,152 个 logits。与[完整损失记录](loss.csv) 交叉核对首选 token。
+  [逐位置误差](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/logits.csv) 包含 Prefill 末位与 64 个 Decode 位置，共 585 个位置，
+  每次覆盖 49,152 个 logits。与[完整损失记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/loss.csv) 交叉核对首选 token。
   Top-1 是与参考模型的一致率，不是与真实标签的匹配率。
-- 每个候选单独进程预热，加载参考前记录[内存](memory.csv)，再与参考逐篇交换顺序
-  各测两轮。每轮与预热 logits 逐位比较。[计时](decode.csv) 只包含 Decode，
+- 每个候选单独进程预热，加载参考前记录[内存](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/memory.csv)，再与参考逐篇交换顺序
+  各测两轮。每轮与预热 logits 逐位比较。[计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/decode.csv) 只包含 Decode，
   报告 18 对耗时比的中位数。不同进程可能遇到不同频率，跨方案比较优先看配对加速。
 - 独立贪心生成至 EOS 或 32 个 token。12 道有标准短答案，3 道开放题。
   严格匹配忽略首尾空白、大小写及末尾句点和感叹号。另按词边界检查答案是否出现，
-  该指标会把复述选项或否定句也算作命中。详见[生成内容](answers.json)。
+  该指标会把复述选项或否定句也算作命中。详见[生成内容](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/answers.json)。
 
 ## 结果与取舍
 
 **低预算优先考虑迭代方案，高预算继续保留静态方案作质量基线。** 三档联合 KL
 都下降，RMSE 也都下降，但只有低档在新增六篇文本上改善了 PPL。
-详见[完整汇总](summary.csv)与[新增文本及聊天题统计](held_out.csv)。
+详见[完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/summary.csv)与[新增文本及聊天题统计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-joint/held_out.csv)。
 
 | 方案 | 权重 MiB | 工作集 MiB | ms/token | token/s | 配对加速 | MAE | RMSE | Top-1 / 585 | PPL | 新增 PPL | 含答案 / 12 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

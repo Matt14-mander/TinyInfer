@@ -49,8 +49,8 @@ SmolLM2-135M-Instruct，G64 W8A8，四线程，模型 SHA-256
 
 | 平台 | Dense | 7 Token/页 | 16 Token/页 |
 |---|---:|---:|---:|
-| [Windows MSVC](windows.csv) | 80/80 | 80/80 | 80/80 |
-| [WSL Ubuntu 22.04 GCC](linux.csv) | 80/80 | 80/80 | 80/80 |
+| [Windows MSVC](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-ragged-prefill/windows.csv) | 80/80 | 80/80 | 80/80 |
+| [WSL Ubuntu 22.04 GCC](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-ragged-prefill/linux.csv) | 80/80 | 80/80 | 80/80 |
 
 每个平台包含 180 行 Prefill 片段末尾和 60 行 Decode logits。每行 49,152 个 FP32 值
 均与本平台的逐请求结果逐位一致。CSV 的 history 为追加前历史长度，end 为追加后长度。

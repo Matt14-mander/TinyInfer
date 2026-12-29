@@ -1,26 +1,37 @@
-import csv
-import json
 import unittest
 
 from unittest.mock import patch
 
-from miniprefix.benchmarks.dense_serving import ROOT, measure, summarize
+from miniprefix.benchmarks.dense_serving import KV, N, OUTPUT, SLOTS, measure, summarize
 from miniprefix.bindings.python.client import NativeEngine
 
 
 class DenseServingTests(unittest.TestCase):
     def setUp(self):
-        self.folder = ROOT/"docs/benchmarks/dense-serving"
-        self.runs = json.loads((self.folder/"runs.json").read_text())
+        # Each wave of requests emits one token per millisecond per slot.
+        self.runs = []
+        for trial in range(len(SLOTS)):
+            for slots in SLOTS[trial:] + SLOTS[:trial]:
+                requests = []
+                for i in range(N):
+                    start = (i // slots) * OUTPUT * 1_000_000
+                    requests.append(dict(
+                        submit=0, admit_step=start, tokens=[i] * OUTPUT,
+                        events=[start + (j + 1) * 1_000_000 for j in range(OUTPUT)],
+                    ))
+                self.runs.append(dict(trial=trial, slots=slots, peak=slots * KV, requests=requests))
 
-    def test_baseline(self):
-        with (self.folder/"summary.csv").open() as stream:
-            expected = list(csv.DictReader(stream))
-        actual = list(summarize(self.runs))
-        self.assertEqual(len(expected), len(actual))
-        for row, ref in zip(actual, expected):
-            for k, v in row.items():
-                self.assertAlmostEqual(v, float(ref[k]))
+    def test_latency_and_throughput(self):
+        rows = list(summarize(self.runs))
+        self.assertEqual([row["slots"] for row in rows], list(SLOTS))
+        for row in rows:
+            waves = N // row["slots"]
+            self.assertEqual(row["requests"], len(SLOTS) * N)
+            self.assertEqual(row["queue_mean_ms"], (waves - 1) * OUTPUT / 2)
+            self.assertEqual(row["ttft_p95_ms"], (waves - 1) * OUTPUT + 1)
+            self.assertEqual(row["tpot_ms"], 1)
+            self.assertEqual(row["itl_p99_ms"], 1)
+            self.assertAlmostEqual(row["tok_s"], 1000 * row["slots"])
 
     def test_combined_rotations(self):
         for single, both in zip(summarize(self.runs), summarize(self.runs, self.runs)):

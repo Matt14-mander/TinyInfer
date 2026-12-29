@@ -5,6 +5,28 @@ text output stays under the ignored `benchmark-results/` directory; reports
 here record the environment, method, selected statistics, interpretation, and
 limitations needed to reproduce a result.
 
+## Archived measurements
+
+The [benchmark archive](https://github.com/Matt14-mander/TinyInfer/tree/benchmarks-archive-v1)
+preserves the original measurements, frozen JSON inputs and collection scripts at
+commit `b13a96f`. The CPU build, CTest and MiniPrefix unit tests run without the
+archive. Historical replay tests under `benchmarks/` use the archived files.
+
+Run the following from a clean checkout. The restore commands write ignored
+files to their original paths and replace any local measurements at those paths.
+Keep new runs in `benchmark-results/`.
+
+```sh
+git fetch origin tag benchmarks-archive-v1
+git restore --source=benchmarks-archive-v1 --worktree -- "docs/*.csv" "docs/*.json" "docs/*.log" "docs/*.gz" "docs/*/raw.txt"
+git restore --source=benchmarks-archive-v1 --worktree -- "miniprefix/docs/*.json" "miniprefix/docs/*.jsonl" "miniprefix/docs/*.log" "miniprefix/docs/*.gz" "miniprefix/docs/*.tsv"
+python -B -m unittest discover -s benchmarks
+```
+
+The first restore command suffices for the Python replay suite. To reproduce the
+original source and data together, use a separate checkout with
+`git worktree add --detach build-archive benchmarks-archive-v1`.
+
 ## Baselines
 
 - [P11.6.5 CPU SwiGLU, RMSNorm, residual fusion and Decode RoPE](cpu-decoder-ops/README.md)

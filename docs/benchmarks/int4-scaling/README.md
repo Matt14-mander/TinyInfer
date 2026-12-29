@@ -21,7 +21,7 @@ Hybrid 池，自适应自旋上限 40 μs，自由调度。保留模型默认调
   所有带宽按实际打包权重与缩放系数字节数除以投影时间，单位十进制 GB/s。
   这是有效权重带宽，不代表硬件 DRAM 流量。五组每 token 合计 98,205,696 字节，
   不含嵌入、归一化和 KV。当前混合计划会恢复部分层到 INT8，LM Head 为 INT8。
-- [Linux 全扫描](linux/projections.csv) / [Windows 全扫描](windows/projections.csv)
+- [Linux 全扫描](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/linux/projections.csv) / [Windows 全扫描](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/windows/projections.csv)
   保留每个请求的实际参与数、时间、派发、带宽和相对单线程加速比。各轮先取
   每调用或每 token 平均再取轮间中位数。原始记录在相应目录的 scan.csv。
 
@@ -34,8 +34,8 @@ Hybrid 池，自适应自旋上限 40 μs，自由调度。保留模型默认调
 
 | 平台 | QKV | O | Gate/Up | Down | LM Head | 原配置投影和 → 选择后 ms/token |
 |---|---:|---:|---:|---:|---:|---:|
-| [Linux](linux/teams.csv) | 1 | 1 | 1 | 1 | 16 | 21.95 → 7.99 |
-| [Windows](windows/teams.csv) | 2 | 1 | 2 | 2 | 16 | 8.03 → 5.01 |
+| [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/linux/teams.csv) | 1 | 1 | 1 | 1 | 16 | 21.95 → 7.99 |
+| [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/windows/teams.csv) | 2 | 1 | 2 | 2 | 16 | 8.03 → 5.01 |
 
 下表以每次投影为单位，时间和最后工作线程进入延迟均为 μs。带宽为 GB/s。
 
@@ -60,13 +60,13 @@ Linux 六线程 O 的派发为 123.70 μs，单线程整次投影仅 19.18 μs�
 
 | 平台 | 配置 | 中位 ms | P95 ms | P99 ms | token/s |
 |---|---|---:|---:|---:|---:|
-| [Linux](linux/summary.csv) | 原配置 | 26.57 | 35.08 | 40.14 | 37.15 |
+| [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/linux/summary.csv) | 原配置 | 26.57 | 35.08 | 40.14 | 37.15 |
 | Linux | 单线程 | 10.94 | 16.59 | 22.36 | 84.99 |
 | Linux | 选择方案 | 9.77 | 13.04 | 19.93 | 98.45 |
-| [Windows](windows/summary.csv) | 原配置 | 29.46 | 72.30 | 105.11 | 28.81 |
+| [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/windows/summary.csv) | 原配置 | 29.46 | 72.30 | 105.11 | 28.81 |
 | Windows | 单线程 | 36.01 | 71.99 | 136.09 | 25.19 |
 | Windows | 选择方案 | 23.11 | 58.75 | 109.84 | 35.22 |
-| [Windows 复测](windows/repeat_summary.csv) | 原配置 | 29.92 | 58.23 | 79.58 | 30.18 |
+| [Windows 复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scaling/windows/repeat_summary.csv) | 原配置 | 29.92 | 58.23 | 79.58 | 30.18 |
 | Windows 复测 | 单线程 | 37.96 | 60.67 | 96.62 | 25.48 |
 | Windows 复测 | 选择方案 | 20.39 | 48.92 | 64.76 | 40.64 |
 

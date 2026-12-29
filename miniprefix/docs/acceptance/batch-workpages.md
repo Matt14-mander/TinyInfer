@@ -15,7 +15,7 @@ Engine 发布调用顺序保持原样，不提前发布未来行或跨过未 res
 - CPU/CUDA 实际 K/V 复制中途失败、同步后回滚/重试，以及 CUDA 非有限批量结果回滚、页表修复和后续前缀恢复通过。
 - 真实 SmolLM2-135M 的 CPU/CUDA 容量专项（包含整页/非整页共享、取消、EOS、无进展拒绝、诊断保护）通过，清理后资源归零。
 
-[CPU 日志](batch-workpages-cpu-tests.log) · [CUDA 日志](batch-workpages-cuda-tests.log) · [真实模型专项](batch-workpages-capacity.json)
+[CPU 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-workpages-cpu-tests.log) · [CUDA 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-workpages-cuda-tests.log) · [真实模型专项](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-workpages-capacity.json)
 
 ## 同机修改前/后比较
 
@@ -42,7 +42,7 @@ prefill/mixed 回退在这组负载的所有配置中均为 0。固定物理池�
 
 首次修改前基线进程超时，未产生有效样本；之后先做短程复现，再重跑完整 18 案例矩阵。这里没有选择性删除矩阵内的慢样本。修改前/后可执行文件与模型 SHA256 均记录在原始数据头部及汇总中。
 
-[原始时间线](batch-workpages.jsonl.gz) · [完整指标与指纹](batch-workpages.jsonl.summary.json)
+[原始时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-workpages.jsonl.gz) · [完整指标与指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-workpages.jsonl.summary.json)
 
 复现：
 

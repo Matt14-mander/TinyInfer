@@ -73,14 +73,14 @@ i9-13980HX，Windows MSVC / Ubuntu WSL2 GCC 原生指令 Release，16 线程 Hyb
 原配置 51.76，离线 99.71。Windows 自动 67.55，原配置 89.33，离线 67.18。
 Windows 的 8 线程短、长间隔派发中位数约为 1.05 和 36.6 μs，Linux 为 67.82 和
 81.77 μs。这促使我们测试连续投影使用相同线程组的条件。原始记录保存在
-[Linux](linux/equal-gap/summary.csv) 和 [Windows](windows/equal-gap/summary.csv)
+[Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/linux/equal-gap/summary.csv) 和 [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/windows/equal-gap/summary.csv)
 的 equal-gap 目录。下方最终验收更换文本和测量时段，仅在各自同轮比较三种配置，
 不能用前后两次绝对吞吐的差值估计单一规则的贡献。
 
 ## 结果
 
 两轮合并的单步延迟单位为 ms。最后一列将启动校准及决策生成摊入每段 64 步，
-不含 Prefill。每轮明细可在 [Linux](linux/summary.csv) 与 [Windows](windows/summary.csv)
+不含 Prefill。每轮明细可在 [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/linux/summary.csv) 与 [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/windows/summary.csv)
 汇总中查看。
 
 | 平台 | 配置 | 中位 | P95 | P99 | token/s | 摊销后 token/s |
@@ -94,8 +94,8 @@ Windows 的 8 线程短、长间隔派发中位数约为 1.05 和 36.6 μs，Lin
 
 | 平台 | 校准中位 ms | 校准最大 ms | 决策生成中位 μs | 8 线程短 / 长间隔中位 μs |
 |---|---:|---:|---:|---:|
-| [Linux](linux/calibration.csv) | 7.668 | 8.041 | 3.647 | 59.71 / 75.37 |
-| [Windows](windows/calibration.csv) | 4.095 | 4.290 | 4.100 | 1.05 / 37.45 |
+| [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/linux/calibration.csv) | 7.668 | 8.041 | 3.647 | 59.71 / 75.37 |
+| [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/windows/calibration.csv) | 4.095 | 4.290 | 4.100 | 1.05 / 37.45 |
 
 - Linux 12 段中自动方案全部快于原配置，6 段快于离线配置。6 次选 1/1/1/1/8，
   5 次选 1/1/1/1/16，1 次选 1/1/4/1/16。合并吞吐比原配置高 77.6%，
@@ -106,7 +106,7 @@ Windows 的 8 线程短、长间隔派发中位数约为 1.05 和 36.6 μs，Lin
   O 和 Down 仅有 9 块，8 人分配不均，平方根模型也未估计最慢参与者的尾块代价。
   这些是待验证的解释。本轮保留可选接口，Windows 优先沿用离线方案，
   之后可用一次短序列真实投影探测校验共同线程组的选择。
-- [Linux](linux/decode.csv) 和 [Windows](windows/decode.csv) 的最终对照共 4,608 个
+- [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/linux/decode.csv) 和 [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-scheduler/windows/decode.csv) 的最终对照共 4,608 个
   Decode 位置及 72 个 Prefill 末尾均逐字节一致。验证范围为同平台同模型的调度等价性。
   以上是单台机器两轮测试，不能外推至不同 CPU 或原生 Linux。
 

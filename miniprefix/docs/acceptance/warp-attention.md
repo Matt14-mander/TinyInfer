@@ -44,7 +44,7 @@ CUDA event 记录 stream 时间除以 20，排除数据上传、oracle 和下载
 | 2048 | 1 | 1586.12 | 1003.66 | 1.58× |
 | 2048 | 16 | 8297.11 | 1167.26 | 7.05× |
 
-[微基线原始数据](warp-attention-kernels.jsonl.gz) · [全部形状、范围与 GPU/二进制指纹](warp-attention-kernels.jsonl.summary.json)
+[微基线原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-kernels.jsonl.gz) · [全部形状、范围与 GPU/二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-kernels.jsonl.summary.json)
 
 这是单个 attention 算子的合成形状扫描，不包含真实模型的线性层、归一化、KV 管理和其他 kernel，不能将倍数直接外推为模型吞吐提升。
 
@@ -88,7 +88,7 @@ TTFT/E2E 从计划到达计时，包含提交延迟与排队；TPOT 为单请求
 未锁频且仅三轮，不能以局部算子更快推断所有缓存模式端到端更快，也不能把退化简单剔除为噪声。
 本轮固定模型/负载的性能数据不能与不同日期的既有基线直接作前后比较；100 req/s 下有明显积压，报告该负载的服务吞吐，不声称找到全局饱和上限。
 
-[端到端原始时间线](warp-attention-arrivals.jsonl.gz) · [完整汇总、指纹与环境](warp-attention-arrivals.jsonl.summary.json)
+[端到端原始时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-arrivals.jsonl.gz) · [完整汇总、指纹与环境](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-arrivals.jsonl.summary.json)
 
 ## CUPTI 时间线
 
@@ -109,10 +109,10 @@ CUPTI 下 prefill 的 attention 总耗时约 449 → 146 µs，decode 约 379 �
 占比增大也不代表绝对间隙必然增加。这里支持“核内同步成本下降”，不支持“全部 forward/端到端指标稳定改善”。
 采样路径每次只下载四个 token ID（16 字节），没有恢复 logits 回传。
 
-[时间线汇总与指纹](warp-attention-trace-summary.json)
-· [before 0](warp-attention-trace-0-before.tsv.gz) / [after 0](warp-attention-trace-0-after.tsv.gz)
-· [before 1](warp-attention-trace-1-before.tsv.gz) / [after 1](warp-attention-trace-1-after.tsv.gz)
-· [before 2](warp-attention-trace-2-before.tsv.gz) / [after 2](warp-attention-trace-2-after.tsv.gz)
+[时间线汇总与指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-summary.json)
+· [before 0](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-0-before.tsv.gz) / [after 0](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-0-after.tsv.gz)
+· [before 1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-1-before.tsv.gz) / [after 1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-1-after.tsv.gz)
+· [before 2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-2-before.tsv.gz) / [after 2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-trace-2-after.tsv.gz)
 
 ## 正确性和资源验收
 
@@ -122,9 +122,9 @@ CUPTI 下 prefill 的 attention 总耗时约 449 → 146 µs，decode 约 379 �
 - Compute Sanitizer 对 34/256 维、7/33 context、4 请求、chunk 1/16 的八个边界形状执行 memcheck（含 leak-check full）及 synccheck：零错误、零泄漏。
   首次沙箱内检查因进程附加超时未完成，结束该次检查后在沙箱外重跑成功；不把未附加的结果记作通过。
 
-[CPU 日志](warp-attention-cpu-tests.log) · [CUDA 日志](warp-attention-cuda-tests.log)
-· [独立参考](warp-attention-reference.json) · [生命周期](warp-attention-lifecycle.json)
-· [memcheck](warp-attention-memcheck.log) · [synccheck](warp-attention-synccheck.log)
+[CPU 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-cpu-tests.log) · [CUDA 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-cuda-tests.log)
+· [独立参考](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-reference.json) · [生命周期](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-lifecycle.json)
+· [memcheck](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-memcheck.log) · [synccheck](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/warp-attention-synccheck.log)
 
 本轮交付的是保持 FP32 计算顺序的分页 attention 核内优化及可复核测量；长上下文的序列维并行、低精度矩阵乘法和 CUDA Graph 仍未实现。
 后续应结合真实 batch/context 的 forward 分布继续优化，并把 off 模式的高负载退化纳入验收；不继续堆叠仅能提高局部倍数的改动。

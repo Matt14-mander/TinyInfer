@@ -30,7 +30,7 @@ Gather 复用可变的历史数据缓冲区，保持串行。自定义存储默�
 Windows，i9-13980HX，MSVC Release，线程池大小 4，亲和性掩码 `0x55`。
 SmolLM2-135M-Instruct，W8A8 G64，分页 KV 每页 16 Token，关闭前缀缓存以隔离计算收益。
 
-- [Decoder 配对记录](attention.csv) 在同一进程中运行两套独立分页池，使用同一个模型和
+- [Decoder 配对记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batch-attention/attention.csv) 在同一进程中运行两套独立分页池，使用同一个模型和
   ProjectionScheduler。按步交换串行与新路径的执行顺序。每个批量在同一条真实文本序列上
   增量 Prefill 至 16、128、512 Token 历史，分别追加 16 步固定 Token。各请求起点错开。
   计时边界为 DecodeBatchWorkspace::decode，不含批量页预约、Prefill、采样和通信。
@@ -39,7 +39,7 @@ SmolLM2-135M-Instruct，W8A8 G64，分页 KV 每页 16 Token，关闭前缀缓�
   含段描述处理、派发和等待。剩下 10 步关闭探针，取每步耗时中位数作为 TPOT，
   整批吞吐为 B 除以该时间。线程列为开启探针后各测量步的最小到最大分片数。
   记录中未启用剖析时，Attention 与线程字段填零。
-- [Worker 配对记录](workers.csv) 使用独立的原版 `c05a9ab` 和本阶段 Worker。
+- [Worker 配对记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batch-attention/workers.csv) 使用独立的原版 `c05a9ab` 和本阶段 Worker。
   两个进程常驻并交替测量，每种批量预热后测 4 轮，每轮 16 Token 提示、16 步 Decode。
   计入 Worker 通信、采样和事件返回，检查实际批量、回退、生成 ID 与资源释放。
   这组结果只代表固定并发下的短提示负载。
@@ -94,7 +94,7 @@ B=1 有小幅回退，B=4 仅一轮胜出，不能认为小批量已有稳定收
 
 Windows Release CTest 64/64，WSL Ubuntu 22.04 核心 CTest 8/8，Python 35/35。
 Windows 和 WSL 分别运行 `miniprefix_quantized_compare sweep`。各自对照 540 行
-49,152 维 logits，逐字节一致。[逐位置结果](../cpu-batched-decode/positions.csv)与之前相同。
+49,152 维 logits，逐字节一致。[逐位置结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batched-decode/positions.csv)与之前相同。
 新增回归覆盖 255 Token 共享前缀、两行部分页 COW 后工作区扩容失败、重试、头并行、
 乱序输入、不同长度和页偏移、工作区复用、Gather 串行回退及最终清理。
 不同平台分别与其本地参考执行对照，未做跨平台浮点字节相等的假设。

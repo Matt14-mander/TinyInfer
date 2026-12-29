@@ -48,8 +48,8 @@ block 4、pool 64、cache 16、context 128、budget 16、chunk 8。oracle 在所
 
 ## 冻结证据
 
-- [完整缓存验收与原始 paired 测量](exact-prefix-verification.json)：所有样本、token、时间戳、before/after 计数、源码/模型/二进制 hash、依赖与 GPU 快照。
-- [同一二进制的缓存关闭回归](prefix-cache-off-verification.json)。
+- [完整缓存验收与原始 paired 测量](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/exact-prefix-verification.json)：所有样本、token、时间戳、before/after 计数、源码/模型/二进制 hash、依赖与 GPU 快照。
+- [同一二进制的缓存关闭回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/prefix-cache-off-verification.json)。
 
 CPU worker SHA256：`f35e4a34dc5b647cd89c2eeff920c377f9c2fc64af04a01edc316bb88f2e851e`。
 CUDA worker SHA256：`67cde44849ca649a0758c4f219bc776873b3b6b6524c1d8f10c82cbd0aaef169`。

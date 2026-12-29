@@ -1,6 +1,6 @@
 # P7 单序列分块 prefill
 
-以 [P6](../mpfx-cpu/README.md) 的 1571c2a 为历史基线。沿用相同机器、SmolLM2-135M-Instruct FP32 MPFX、命令、输入序列、预热和统计方法，重新构建后运行三个进程。对照程序新增可选的第二个参数 chunk_size，默认 32，传 1 可在当前实现上逐行执行。原始数据见 [run1](run1.csv)、[run2](run2.csv)、[run3](run3.csv)。
+以 [P6](../mpfx-cpu/README.md) 的 1571c2a 为历史基线。沿用相同机器、SmolLM2-135M-Instruct FP32 MPFX、命令、输入序列、预热和统计方法，重新构建后运行三个进程。对照程序新增可选的第二个参数 chunk_size，默认 32，传 1 可在当前实现上逐行执行。原始数据见 [run1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-chunked/run1.csv)、[run2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-chunked/run2.csv)、[run3](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-chunked/run3.csv)。
 
 本次 324 行、15,925,248 个 logits，最大绝对误差 8.2016e-5，平均绝对误差 1.1839e-5，超限 0，Top-1 一致 324/324。15 token 使用一个短块，64 token 使用两个完整块。合成模型回归补充了多块加尾块、不同位置编码、失败重试及各个 prompt 切分。
 

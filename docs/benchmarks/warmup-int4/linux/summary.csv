@@ -1,4 +1,0 @@
-cache,mode,runs,load_ms,prefill_ms,load_faults,first_faults,major,waits,window,peak_window,wait_ms,peak_MiB,load_peak_MiB,ttft_median_ms,ttft_p95_ms,ttft_p99_ms,decode_median_ms,decode_p95_ms,decode_p99_ms,tok_s
-cold,prefetch,102,25.877,526.309,43.0,2957.0,77.0,0.0,0.0,0.0,0.0,105.936,16.096,551.428,900.647,1489.487,28.384,44.577,58.399,33.377
-cold,async,102,11.378,317.016,49.0,2986.0,107.0,2.0,2.0,2.0,62.278,106.803,16.092,327.65,561.313,616.586,29.973,66.557,79.489,29.089
-cold,adaptive,102,11.46,331.236,49.0,2985.0,107.0,7.0,2.0,3.0,81.585,106.809,16.094,342.709,599.81,712.122,28.412,49.456,61.843,32.423

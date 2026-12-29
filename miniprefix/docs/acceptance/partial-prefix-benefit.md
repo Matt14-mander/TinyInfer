@@ -48,4 +48,4 @@
 加速比小于 1 表示退化。hot 的预填充/生成 prime 成本未计入，热缓存收益需要后续请求摊销。
 cold 相对 off 同时反映缓存发布、COW 和索引开销；本实验没有旧版整页缓存对照，不能将全部热缓存收益归因于非整页新增能力。
 
-原始数据：[JSON](partial-prefix-benefit.json)。模型 SHA256：`fe826f487690854ac806197b60edffc2c76c6c446eede6b188e47763deae7aef`。
+原始数据：[JSON](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/partial-prefix-benefit.json)。模型 SHA256：`fe826f487690854ac806197b60edffc2c76c6c446eede6b188e47763deae7aef`。

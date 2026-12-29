@@ -23,7 +23,7 @@ sum((x + 128) * w) - 128 * sum(w)
 
 从 MSVC x64 Release 的 matmul_kernel.cpp.obj 逐个提取 COMDAT，使用 GNU objdump
 反汇编。统计每个内层 K 循环的静态指令和出现过的不同 YMM 编号。排除函数入口保存、
-新内核的一次性校正循环、结果写回与余行。详见[寄存器数据](pressure.csv)。
+新内核的一次性校正循环、结果写回与余行。详见[寄存器数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/pressure.csv)。
 
 | 方案 | 行累加器 | 每次 K4 的 VPDPBUSD | YMM 编号数 | 256 位栈读 / 写 |
 |---|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ Windows，i9-13980HX，掩码 0x5555，MSVC Release，AVX-VNNI。SmolLM2-135M-In
 轮换顺序，预跑后计时，每组 12 轮。每次与单线程原 4×32 完整输出逐位对照。
 每格依次为 **基线 / R4 / R5 / R6**。计算吞吐为 2MKN 除以耗时，有效带宽以逻辑输入、
 权重、FP32 比例和输出字节数计算，共享输入只计一次，未测物理 DRAM 带宽。
-[原始数据](micro.csv)和[完整汇总](micro.summary.csv)包含全部线程数及按轮配对加速比。
+[原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/micro.csv)和[完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/micro.summary.csv)包含全部线程数及按轮配对加速比。
 
 | 投影 | M | 线程 | μs | GOP/s | GB/s |
 |---|---:|---:|---|---|---|
@@ -77,7 +77,7 @@ Windows，i9-13980HX，掩码 0x5555，MSVC Release，AVX-VNNI。SmolLM2-135M-In
 完整模型使用 Paged KV，页长 16，30 层，[真实文本](../int4-objective/samples.txt)。
 在同一进程内轮换五种分块顺序，每组五轮。下表 Auto 指初选组合（W8A8Tile::Mixed），
 64 行起 Gate/Up 使用 R4，Down 使用 R5。两次独立进程分别保留
-[主测](paged.csv)、[主测汇总](paged.summary.csv)、[复测](repeat.csv)、[复测汇总](repeat.summary.csv)。
+[主测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/paged.csv)、[主测汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/paged.summary.csv)、[复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/repeat.csv)、[复测汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/repeat.summary.csv)。
 FFN 耗时仅含三个矩阵投影，不含激活、归一化与量化。整批计时包含同步 Runner 的
 append_batch 和算子插桩，排除上下文创建、采样、排队和 Decode。中位数分别计算。
 
@@ -104,8 +104,8 @@ append_batch 和算子插桩，排除上下文创建、采样、排队和 Decode
 
 ## 最终策略复核
 
-重新启动进程，每组 8 轮，交替执行原 4×32 与最终 Auto，分别记录[原始数据](verify.csv)和
-[汇总](verify.summary.csv)。每格为 **基线 / 最终策略**。16、256 行为相同内核的噪声对照。
+重新启动进程，每组 8 轮，交替执行原 4×32 与最终 Auto，分别记录[原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/verify.csv)和
+[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-tiles/verify.summary.csv)。每格为 **基线 / 最终策略**。16、256 行为相同内核的噪声对照。
 加速比按两组中位数求比，胜出轮数按配对的整批耗时统计。
 
 | B × L | 线程 | Gate/Up ms | Down ms | 整批 ms | 新增 Token/s | 吞吐变化 | 更快轮次 |

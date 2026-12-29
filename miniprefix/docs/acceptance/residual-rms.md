@@ -23,7 +23,7 @@ CUPTI 对照分别使用旧、新 `miniprefix_launch_trace`，均执行 GPU gree
 
 融合后的残差与归一化总 kernel 执行时间下降，三组进程的所有 kernel 都匹配到 launch API 时间戳。CUPTI 下 append 墙钟中位数为 prefill 12.91 / 10.46 ms、decode 11.93 / 10.96 ms。独立无 activity tracing 的单组 control 却为 prefill 12.89 / 18.00 ms、decode 9.25 / 13.42 ms，说明运行状态和插桩影响仍然明显。不能将 trace 中的差值直接当作端到端收益。
 
-每条原始记录含 API、kernel 起止时间、调用跨度及 D2H 字节。逐进程指标见[汇总](residual-rms-trace-summary.json)，其原始文件为同目录 `residual-trace-{0,1,2}-{before,after}.tsv.gz`；可用 `launch_gaps.py` 重新计算。[旧版 control](residual-control-before.tsv) · [新版 control](residual-control-after.tsv)
+每条原始记录含 API、kernel 起止时间、调用跨度及 D2H 字节。逐进程指标见[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-trace-summary.json)，其原始文件为同目录 `residual-trace-{0,1,2}-{before,after}.tsv.gz`；可用 `launch_gaps.py` 重新计算。[旧版 control](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-control-before.tsv) · [新版 control](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-control-after.tsv)
 
 ## 持续到达延迟
 
@@ -38,7 +38,7 @@ CUPTI 对照分别使用旧、新 `miniprefix_launch_trace`，均执行 GPU gree
 | 24 | cold | 25.8 / 23.6 | 382.2 / 474.9 | 12.5 / 11.3 | 496.3 / 611.2 | 193.5 / 191.0 |
 | 24 | hot | 26.7 / 18.9 | 458.8 / 127.8 | 12.8 / 9.4 | 588.7 / 268.7 | 193.4 / 194.3 |
 
-24 请求/s 下三种缓存模式的 TTFT 与 TPOT 中位数均下降，但冷缓存的 E2E p99 上升；10 请求/s 的关闭缓存 p99 也上升。低负载吞吐受请求到达速率限制，不能代表饱和容量。三轮结果保留全部波动样本。[旧版原始样本](residual-rms-arrivals-before.jsonl.gz) · [新版原始样本](residual-rms-arrivals.jsonl.gz)
+24 请求/s 下三种缓存模式的 TTFT 与 TPOT 中位数均下降，但冷缓存的 E2E p99 上升；10 请求/s 的关闭缓存 p99 也上升。低负载吞吐受请求到达速率限制，不能代表饱和容量。三轮结果保留全部波动样本。[旧版原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-arrivals-before.jsonl.gz) · [新版原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-arrivals.jsonl.gz)
 
 ## 饱和吞吐与尾延迟
 
@@ -50,11 +50,11 @@ CUPTI 对照分别使用旧、新 `miniprefix_launch_trace`，均执行 GPU gree
 | 冷 | 3.98 / 4.24 | 9.61 / 11.73 | 13.8 / 13.7 | 31.6 / 35.9 | 9.71 / 11.88 | 272.7 / 249.4 | 0.91× |
 | 热 | 7.13 / 4.08 | 14.67 / 12.46 | 16.8 / 14.9 | 35.0 / 36.2 | 14.80 / 12.58 | 183.5 / 265.0 | 1.49× |
 
-关闭、冷、热缓存三轮配对吞吐比范围分别为 0.66–1.15×、0.82–1.01×、1.02–1.50×。GPU 未锁频，样本只有三轮；当前结果支持启动数量与局部 kernel 成本降低，端到端收益取决于负载和运行状态。关闭和冷缓存的饱和吞吐与 E2E p99 回退必须纳入后续验收，本次没有测得三种模式一致的端到端改善。[旧版原始样本](residual-rms-capacity-before.jsonl.gz) · [新版原始样本](residual-rms-capacity.jsonl.gz)
+关闭、冷、热缓存三轮配对吞吐比范围分别为 0.66–1.15×、0.82–1.01×、1.02–1.50×。GPU 未锁频，样本只有三轮；当前结果支持启动数量与局部 kernel 成本降低，端到端收益取决于负载和运行状态。关闭和冷缓存的饱和吞吐与 E2E p99 回退必须纳入后续验收，本次没有测得三种模式一致的端到端改善。[旧版原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-capacity-before.jsonl.gz) · [新版原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-capacity.jsonl.gz)
 
 ## 正确性与资源
 
-CPU 56/56、CUDA 65/65、Python 21/21 回归全部通过。独立 Transformers 验证通过 44 个生成历史用例和 196,608 个完整 logits，包含 EOS、取消后复用和并发分叉。CUDA memcheck 报告零错误、零泄漏。[源码、二进制哈希与验证摘要](residual-rms-verification.json)
+CPU 56/56、CUDA 65/65、Python 21/21 回归全部通过。独立 Transformers 验证通过 44 个生成历史用例和 196,608 个完整 logits，包含 EOS、取消后复用和并发分叉。CUDA memcheck 报告零错误、零泄漏。[源码、二进制哈希与验证摘要](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/residual-rms-verification.json)
 
 持续到达两档扫描与饱和对照共 54 次运行、12,672 个请求，所有生成输出与独立参考一致。旧、新生成路径的 logits 回传均为 0，各版本分别验证实际 forward 与跳过的前缀 token 之和及 KV 清理。末层只收集输出行的路径覆盖单请求、批量 decode、变长 prefill 和混合批次。
 

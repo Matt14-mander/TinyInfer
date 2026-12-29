@@ -67,11 +67,11 @@ auto logits = ctx.prefill({1, 123, 567});
 | Windows 预读 | 复制 | 446.20 | 89.72 | 535.88 | 212.37 | 51,836.5 | 1,528 | — |
 | Windows 预读 | 映射 | 378.74 | 92.52 | 469.87 | 212.24 | 51,793.5 | 1,534.5 | — |
 
-[Linux 原始记录](linux/startup.csv) 使用 WSL2 来宾的 Linux 本地临时文件系统。
+[Linux 原始记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/linux/startup.csv) 使用 WSL2 来宾的 Linux 本地临时文件系统。
 只对测试副本执行 fsync 和 POSIX_FADV_DONTNEED，热组在启动前完整顺序读取。
 mincore 验证每次冷组驻留 0/51,659 页，热组全部驻留。没有清理宿主机或设备缓存，
 因此冷组代表来宾页缓存冷启动，不能推断物理盘彻底冷却时的性能。
-[Windows 原始记录](windows/startup.csv) 只做文件预读，不宣称测得 Windows 冷盘结果。
+[Windows 原始记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/windows/startup.csv) 只做文件预读，不宣称测得 Windows 冷盘结果。
 
 Linux 使用 getrusage，加载和首推缺页均为次缺页加主缺页。冷映射的主缺页增加，
 但复制加载的 read 文件 I/O 并不会等量计入主缺页。冷映射加载比热映射多 78.47 ms，
@@ -91,14 +91,14 @@ RSS 或峰值工作集，包含映射文件页。两系统间不直接比较绝�
 | Windows 私有提交总量 | 复制 | 208.88 | 417.77 | 835.51 |
 | Windows 私有提交总量 | 映射 | 6.98 | 13.93 | 27.84 |
 
-[Linux PSS](linux/sharing.csv) 从存活进程的 smaps_rollup 读取并按共享比例分摊驻留页。
-四进程合计下降约 603.35 MiB（72.4%）。[Windows 私有提交](windows/sharing.csv)
+[Linux PSS](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/linux/sharing.csv) 从存活进程的 smaps_rollup 读取并按共享比例分摊驻留页。
+四进程合计下降约 603.35 MiB（72.4%）。[Windows 私有提交](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/windows/sharing.csv)
 按各进程首 token 处的 PrivateUsage 累加，不含共享文件页。27.84 MiB 不能解读为
 四个实例的全部物理内存。两种统计都不代表整台机器的缓存总量。
 
 ## 数值与复现
 
-[Windows](windows/logits.csv) 和 [Linux](linux/logits.csv) 各使用 15 篇冻结文本。
+[Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/windows/logits.csv) 和 [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mapped-int4/linux/logits.csv) 各使用 15 篇冻结文本。
 同一平台比较复制和映射，逐篇重置，32 token Prefill 后固定输入原文 Decode 64 步。
 各 975 个位置的 49,152 维 FP32 logits 均逐字节一致。Windows 还对照了同计划的
 在线量化路径。未将不同平台的浮点运算结果互相作逐位比较。

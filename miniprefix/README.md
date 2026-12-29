@@ -87,7 +87,7 @@ W8A8 Worker 启动前可设 `MINIPREFIX_CPU_POLICY=adaptive` 启用自适应等�
 | 非整页缓存正确性 | [验收报告](docs/acceptance/partial-prefix-cache.md)：独立索引参考、CPU/CUDA COW、容量与资源回收 |
 | 缓存收益及成本 | [测量协议](docs/partial_prefix_costs.md)、[成本验收](docs/acceptance/partial-prefix-cost-review.md)：off/cold/hot 对照与单独 profiling |
 | CUDA COW 优化 | [同机旧/新对比](docs/acceptance/merged-cow-review.md)：复制阶段显著下降，端到端收益随负载波动 |
-| 发布元数据优化 | [实现与测量方法](docs/prefix_publication.md)、[原始对比](docs/acceptance/prefix-publication-comparison.json)、[CPU](docs/acceptance/prefix-publication-cpu-tests.log) / [CUDA](docs/acceptance/prefix-publication-cuda-tests.log) 回归日志 |
+| 发布元数据优化 | [实现与测量方法](docs/prefix_publication.md)、[原始对比](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/prefix-publication-comparison.json)、[CPU](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/prefix-publication-cpu-tests.log) / [CUDA](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/prefix-publication-cuda-tests.log) 回归日志 |
 | 持续压力与瓶颈 | [原生 Engine 压测](docs/long_running_stress.md)，与 worker IPC 端到端测量分别报告 |
 | 持续到达与饱和吞吐 | [CUDA worker 到达速率扫描、尾延迟与调度重叠评估](docs/acceptance/sustained-arrivals.md) |
 | GPU greedy 采样 | [逐 kernel 时间线与持续到达同机对照](docs/acceptance/gpu-greedy.md) |

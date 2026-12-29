@@ -33,7 +33,7 @@ ctx.enable_w8a8(false);
 
 W8A8 相比 W8A32 多消耗约 83% 的 Prefill 时间和 7% 的 Decode 时间。标量实现用于验证后续整数内核，目前没有性能优势。五道贪心生成题中四道输出文字一致，减法题措辞改变，三个版本均未在限制内给出正确答案。样本规模不足以判断通用质量。
 
-[原始记录](raw.txt) · [分项汇总](summary.csv) · [生成文本](answers.json)
+[原始记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8/raw.txt) · [分项汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8/summary.csv) · [生成文本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8/answers.json)
 
 ## 复现
 

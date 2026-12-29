@@ -1,6 +1,6 @@
 # P8 · SmolLM2 CPU 算子耗时
 
-基于 P7（965faca），i9-13980HX、Windows、MSVC 19.43、Release、native arch。沿用 [P7](../mpfx-chunked/README.md) 的 SmolLM2-135M-Instruct FP32 MPFX、固定 token 序列、容量 72 和块大小 32。单序列同步 CPU 计算。每个进程每种长度预热一轮，随后测四轮，三份独立记录为 [run1](run1.csv)、[run2](run2.csv)、[run3](run3.csv)。
+基于 P7（965faca），i9-13980HX、Windows、MSVC 19.43、Release、native arch。沿用 [P7](../mpfx-chunked/README.md) 的 SmolLM2-135M-Instruct FP32 MPFX、固定 token 序列、容量 72 和块大小 32。单序列同步 CPU 计算。每个进程每种长度预热一轮，随后测四轮，三份独立记录为 [run1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-profile/run1.csv)、[run2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-profile/run2.csv)、[run3](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-profile/run3.csv)。
 
 ## 结果
 

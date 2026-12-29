@@ -6,9 +6,9 @@ CUDA 12.5.1、MSVC 14.29；模型/worker/script 哈希与环境保存在原始 J
 
 ## 数据与异常处理
 
-- [首轮完整表格](partial-prefix-benefit.md) / [原始数据](partial-prefix-benefit.json)：CPU/CUDA
+- [首轮完整表格](partial-prefix-benefit.md) / [原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/partial-prefix-benefit.json)：CPU/CUDA
   每组合 5 次正式测量及 1 次 profiling，共 144 样本。
-- [CUDA 独立复测](partial-prefix-benefit-cuda-confirm.md) / [原始数据](partial-prefix-benefit-cuda-confirm.json)：
+- [CUDA 独立复测](partial-prefix-benefit-cuda-confirm.md) / [原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/partial-prefix-benefit-cuda-confirm.json)：
   每组合 6 次正式测量及 1 次 profiling，共 84 样本，off/cold/hot 首位各出现两次。
 - 总计 228 样本，输出、精确命中量、forward 计数与资源检查全部通过。每个组合的 COW 页数/
   字节数在正式轮次与 profiling 中一致。耗时插桩关闭时所有耗时字段为零。
@@ -54,13 +54,13 @@ hot prime 成本未计入请求延迟，需要后续请求摊销；吞吐指标�
 
 ## 回归与证据
 
-- CPU 干净构建、完整 CTest **56/56**：[日志](cost-cpu-tests.log)。
-- CUDA 干净构建、完整 CTest **65/65**：[日志](cost-cuda-tests.log)。
+- CPU 干净构建、完整 CTest **56/56**：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/cost-cpu-tests.log)。
+- CUDA 干净构建、完整 CTest **65/65**：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/cost-cuda-tests.log)。
 - 新增精确复制字节/尝试计数、失败后保留工作计数、重复启用计时、关闭计时后继续复制但
   时间不增长、资源清理；最终追加的关闭计时场景经过 CPU/CUDA COW 专项与 Python 指标测试。
 - 协议解析/响应编码测试覆盖新命令，旧握手与 25 字段 STATS 保持兼容。
 - 最终 CUDA Compute Sanitizer：应用完成标记、**0 errors / 0 bytes leaked**，含 event 生命周期
-  和计时开关测试：[日志](cost-memcheck.log)。
-- [源文件哈希](cost-source-sha256.json)；实验 JSON 的 worker/script 哈希已与当前文件核对。
+  和计时开关测试：[日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/cost-memcheck.log)。
+- [源文件哈希](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/cost-source-sha256.json)；实验 JSON 的 worker/script 哈希已与当前文件核对。
 
 本次没有修改缓存策略或模型数值路径，没有把 profiling 时长计入正式 TTFT/TPOT 汇总。

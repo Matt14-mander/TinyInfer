@@ -41,7 +41,7 @@ flowchart TB
 
 ## 关键量化指标
 
-下表摘自仓库中不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。
+下表摘自仓库中不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。原始测量数据保存在 [GitHub 归档](docs/benchmarks/README.md#archived-measurements)中。
 
 ### CPU 量化对吞吐与内存的影响
 
@@ -54,7 +54,7 @@ flowchart TB
 | 模型载荷（MiB） | 621.13 | 244.40 | **减少 60.7%** |
 | 在线打包至首次推理的进程峰值工作集（MiB） | 1,140.36 | 762.19 | 减少 33.2% |
 
-量化也会改变输出。在同一组 1,801 个预测位置上，W8A8 与 FP32 的 Top-1 一致率为 93.67%，困惑度从 15.770 升至 15.968。[原始汇总](docs/benchmarks/cpu-acceptance/summary.csv)
+量化也会改变输出。在同一组 1,801 个预测位置上，W8A8 与 FP32 的 Top-1 一致率为 93.67%，困惑度从 15.770 升至 15.968。[原始汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/summary.csv)
 
 ### Prefix Cache 命中与首 token 延迟
 
@@ -67,7 +67,7 @@ flowchart TB
 | 页内分叉 | 6/6（100%） | 17/31（54.8%） | 19.16 ms | 11.64 ms | 1.443× |
 | 无共享前缀 | 0/6（0%） | 0/31（0%） | 18.22 ms | 17.41 ms | 0.995× |
 
-加速比先按轮计算「关闭缓存 TTFT ÷ 热缓存 TTFT」，再取中位数。前三组构造的请求全部命中，但页内分叉只跳过约一半输入的计算。无共享前缀时未观察到加速。[逐请求数据](miniprefix/docs/acceptance/partial-prefix-benefit-cuda-confirm.json)
+加速比先按轮计算「关闭缓存 TTFT ÷ 热缓存 TTFT」，再取中位数。前三组构造的请求全部命中，但页内分叉只跳过约一半输入的计算。无共享前缀时未观察到加速。[逐请求数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/partial-prefix-benefit-cuda-confirm.json)
 
 ### Chunked Prefill 的预算对 Decode 尾延迟的影响
 
@@ -78,7 +78,7 @@ flowchart TB
 | 关闭 | 129.8 ms | 70.5 ms | **45.7%** | 4,559 → 5,454 ms |
 | 共享 17 个前缀 token | 172.3 ms | 67.4 ms | **60.9%** | 6,370 → 4,634 ms |
 
-动态预算在两组中都降低了 Decode 尾延迟，但关闭缓存时首 token 等待更长。引擎默认使用固定预算。实验设置 `MINIPREFIX_DECODE_TARGET_US=65000`，调度器据此将含 Decode 的单步执行时间尽量控制在 65 ms 内。[高负载原始汇总](docs/benchmarks/cpu-scheduling-acceptance/high.csv)
+动态预算在两组中都降低了 Decode 尾延迟，但关闭缓存时首 token 等待更长。引擎默认使用固定预算。实验设置 `MINIPREFIX_DECODE_TARGET_US=65000`，调度器据此将含 Decode 的单步执行时间尽量控制在 65 ms 内。[高负载原始汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-scheduling-acceptance/high.csv)
 
 ### CUDA 合并写时复制（Merged CUDA COW）
 

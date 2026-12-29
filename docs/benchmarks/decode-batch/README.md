@@ -33,7 +33,7 @@ SmolLM2-135M-Instruct，G64 W8A8，四线程，context=96。取英文、中文�
 分页路径每页 7 Token，先命中 17 Token 前缀，包含 3 Token 共享尾页。
 逐步发布新历史并核对命中、复制、回退与释放计数。
 
-[逐位置记录](positions.csv) 的位置从 1 开始。Windows 和 WSL Ubuntu 22.04 分别通过
+[逐位置记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/decode-batch/positions.csv) 的位置从 1 开始。Windows 和 WSL Ubuntu 22.04 分别通过
 Dense 209/209 和 Paged 209/209。两个平台分别与本平台的逐请求执行对照。
 额外以 Windows Worker 重放三个请求，各输出 8 Token。单请求和批量生成 ID 一致，
 两者均复用 51 Token，执行 21 次 COW。批量组 7 批 21 行，无回退。

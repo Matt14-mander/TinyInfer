@@ -2,7 +2,7 @@
 
 Windows i9-13980HX，进程掩码 0x5555，MSVC Release，AVX-VNNI。
 SmolLM2-135M-Instruct，G64 预交错 W8A8，30 层，16 Token 页，无前缀命中。
-[第一轮](dispatch1.csv) · [第二轮](dispatch2.csv) · [各投影与配对收益](summary.csv)
+[第一轮](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-dispatch/dispatch1.csv) · [第二轮](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-dispatch/dispatch2.csv) · [各投影与配对收益](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-dispatch/summary.csv)
 
 ## 选择
 

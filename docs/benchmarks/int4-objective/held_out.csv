@@ -1,7 +1,0 @@
-mode,fresh_targets,fresh_ppl,fresh_top1,contains_answer,prompts
-w8a8,662,12.129380815232134,390,15,capital extract planet color opposite sum fruit german reading size italy subtract age sequence python_index
-kl_low,662,14.800531389143949,275,14,capital extract translate planet animal color opposite fruit german reading italy age texture python_index
-mix_low,662,14.783940431229503,284,12,capital extract planet animal opposite fruit german reading italy age texture python_index
-kl_mid,662,13.812867694758605,296,11,capital extract translate animal opposite fruit german reading size age texture
-mix_mid,662,13.614321438448991,306,10,capital extract animal opposite fruit german reading italy age python_index
-kl_high,662,13.189638546712487,306,10,capital extract translate animal opposite sum german reading italy age

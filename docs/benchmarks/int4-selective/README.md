@@ -38,13 +38,13 @@ KL(P8 ∥ P扰动)，使用自然对数和温度 1。每次干预后还原矩阵
 GQA 的 K/V 输出宽度只有 Q 的三分之一，恢复一个 K 或 V 只需 54 KiB。
 恢复 Q/O 需 162 KiB，FFN 单个投影需 432 KiB。自由选择方案恢复 136 个层内矩阵，
 未选择输出头。优先保留输出头的方案再恢复 77 个层内矩阵，两者恰好用满预算。
-详见 [逐次干预](probe.csv)、[矩阵与整层分数](sensitivity.csv)、[按投影汇总](projections.csv)。
+详见 [逐次干预](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/probe.csv)、[矩阵与整层分数](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/sensitivity.csv)、[按投影汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/projections.csv)。
 
 ### G32 校准
 
-[最敏感的五层](g32/sensitivity.csv) 为 29、1、2、9、0，平均 KL 分别为
+[最敏感的五层](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/g32/sensitivity.csv) 为 29、1、2、9、0，平均 KL 分别为
 0.0644、0.0512、0.0409、0.0301、0.0265。与 G64 的前五层相同，排序不同。
-[按投影统计](g32/projections.csv) 仍是 Down 平均影响最大，V 和 K 每 MiB 收益最高。
+[按投影统计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/g32/projections.csv) 仍是 Down 平均影响最大，V 和 K 每 MiB 收益最高。
 G32 比 G64 多用 8.015625 MiB 存储缩放系数，剩余预算刚好能恢复输出头。
 若允许自由选择，[求解结果](g32/selected.plan) 将这 13.5 MiB 用于恢复
 18 Q、30 K、30 V、18 O、4 Up、1 Gate 和 6 Down，保留 INT4 输出头。
@@ -76,14 +76,14 @@ W8A8 参考。三篇文本分别预热后交换顺序，各测两对，32 token 
 64 步。每轮校验完整 logits 与本配置预热结果逐位相同。配对加速取六组同轮基线耗时
 除以候选耗时的中位数。机器速度随轮次变化，跨进程比较优先看配对比值。
 
-误差覆盖三篇文本的 195 个位置。[逐位置 logits 误差](logits.csv) 与
-[逐位置损失](loss.csv) 的重叠位置须有相同首选 token。PPL 对 413 个真实预测目标
+误差覆盖三篇文本的 195 个位置。[逐位置 logits 误差](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/logits.csv) 与
+[逐位置损失](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/loss.csv) 的重叠位置须有相同首选 token。PPL 对 413 个真实预测目标
 取平均负对数似然后再求指数。另用五道独立聊天提示贪心生成最多 32 个 token，
 包含四道严格匹配短题和一道解释题。样本有限，无法推出通用任务准确率。
 
 ## 结果
 
-下表来自 [G64 验收](summary.csv) 和 [G32 验收](g32/summary.csv)。权重和单模型
+下表来自 [G64 验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/summary.csv) 和 [G32 验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/g32/summary.csv)。权重和单模型
 工作集单位为 MiB。Top-1 为与 W8A8 在相同输入上的首选 token 一致数，并非答题正确数。
 
 | 方案 | 权重 | 工作集 | MAE | RMSE | Top-1 / 195 | PPL ↓ |
@@ -105,7 +105,7 @@ PPL 从 82.70 降至 75.10。单矩阵 KL 之和未能充分反映输出头对�
 ### 同进程 Decode
 
 为减少不同进程间的速度漂移，另将四份计划同时驻留，按每篇文本四轮循环换序，
-使每种方案在各顺位出现一次。见 [48 次计时](finalists.csv) 和 [配对结果](timing.csv)。
+使每种方案在各顺位出现一次。见 [48 次计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/finalists.csv) 和 [配对结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/timing.csv)。
 ms/token 取 12 次中位数，吞吐取其倒数。加速取逐轮比值的中位数，不能由两列中位数直接相除。
 多模型同时驻留只用于计时，内存取上表独立进程测量值。
 
@@ -122,7 +122,7 @@ G32 自选未表现出稳定加速。G64 保留输出头并选层在本轮速度
 
 ### 贪心生成
 
-[G64 原文](answers.json) 与 [G32 原文](g32/answers.json) 中，包括 W8A8 在内的所有方案
+[G64 原文](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/answers.json) 与 [G32 原文](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-selective/g32/answers.json) 中，包括 W8A8 在内的所有方案
 严格匹配均为 0/4。完整句子也会被单词匹配判错。人工检查发现 G64 恢复输出头及 77 个
 投影的回答包含 Paris、Tuesday、12 − 5 = 7 和 Bonjour，但解释冰浮在水面时未说清相对密度。
 G32 自选能给出 Paris 和 Tuesday，算术题在长度上限内未给出结果，翻译答成了

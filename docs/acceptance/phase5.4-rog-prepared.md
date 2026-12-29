@@ -107,9 +107,9 @@ Compute Sanitizer 位于私有组件的
 `packages/cuda_sanitizer_api-windows-x86_64-12.5.81-archive/compute-sanitizer/`。
 工具链部署与 CPU-only 构建参考[运行时记录](phase5.4-rog-runtime.md)。
 
-原始证据：[CUDA suite](phase5.4-rog-prepared-ctest.log)、[CPU-only](phase5.4-rog-prepared-cpu-tests.log)、
-[memcheck](phase5.4-rog-prepared-memcheck.log)、[examples](phase5.4-rog-prepared-examples.log)、
-[源码/二进制指纹](phase5.4-rog-prepared-verification.json)。工作区源码哈希对 Git 换行转换敏感。
+原始证据：[CUDA suite](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-prepared-ctest.log)、[CPU-only](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-prepared-cpu-tests.log)、
+[memcheck](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-prepared-memcheck.log)、[examples](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-prepared-examples.log)、
+[源码/二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-prepared-verification.json)。工作区源码哈希对 Git 换行转换敏感。
 
 ## 剩余阶段边界
 

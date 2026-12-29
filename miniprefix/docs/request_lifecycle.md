@@ -87,7 +87,7 @@ SmolLM2-135M 的 CPU/CUDA worker 与 Python 客户端端到端验证覆盖过期
 取消、TTL 后复用、24 次历史轮换、事件预算拒绝与缓存释放。
 此轮是正确性与生命周期验收，不据短程检查宣称完成无限期运行或新的性能基线。
 
-[真实模型结果](acceptance/lifecycle-resources.json) · [CPU 回归](acceptance/lifecycle-cpu-tests.log) · [CUDA 回归](acceptance/lifecycle-cuda-tests.log)
+[真实模型结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/lifecycle-resources.json) · [CPU 回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/lifecycle-cpu-tests.log) · [CUDA 回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/lifecycle-cuda-tests.log)
 
 ```text
 python miniprefix/tools/verify_lifecycle.py --model MODEL.mpf --cpu-worker CPU_WORKER --cuda-worker CUDA_WORKER --output lifecycle-resources.json

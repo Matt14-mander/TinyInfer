@@ -50,8 +50,8 @@ Completion 保活 operands 和 queue；提交/等待异常沿用 sticky failure�
 另有输入 view 销毁、runtime wrapper 销毁、输出 view 释放后再消费 moved Completion
 和下载的保活检查；两个 fixture 使用设备节点链，并非 Prepared 模型实现。
 
-证据：[CUDA 日志](phase5.4-rog-operators-ctest.log)、[CPU-only 日志](phase5.4-rog-operators-cpu-tests.log)、
-[memcheck 原始摘要](phase5.4-rog-operators-memcheck.log)、[源码与二进制指纹](phase5.4-rog-operators-verification.json)。
+证据：[CUDA 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-operators-ctest.log)、[CPU-only 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-operators-cpu-tests.log)、
+[memcheck 原始摘要](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-operators-memcheck.log)、[源码与二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-operators-verification.json)。
 源码哈希针对本次测试时的工作区字节；Git 换行转换后可不同。
 
 ## 复现

@@ -35,7 +35,7 @@ logits 返回和贪心采样。逐请求组逐个交付首 Token，批量组在�
 ## B=8 尾延迟复核
 
 16 Token 等长提示，无历史。每种布局、每种模式各 100 轮，800 个请求。
-[逐轮测量](tail.csv)与[长测汇总](tail.summary.csv)独立于下面的四轮扫描。
+[逐轮测量](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-profile/tail.csv)与[长测汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-profile/tail.summary.csv)独立于下面的四轮扫描。
 每格依次为逐请求 / 批量。时间单位 ms，吞吐单位 Token/s。
 
 | 指标 | Dense | Paged |
@@ -65,7 +65,7 @@ Prefill CPU 时间减少 28.6%，请求 TTFT P99 降低 11.9%。代价是 TTFT P
 ## 分维度扫描
 
 共 15 种输入形状 × 2 种 KV 布局，含等长和变长。采用控制变量的扫描。
-[原始记录](grid.csv)和[全部统计](grid.summary.csv)含每请求时间、两种吞吐、
+[原始记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-profile/grid.csv)和[全部统计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-profile/grid.summary.csv)含每请求时间、两种吞吐、
 CPU 时间、内存及各阶段耗时。下面每格按逐请求 / 批量排列。
 
 ### 固定提示 16 Token，无历史

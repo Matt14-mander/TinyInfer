@@ -40,7 +40,7 @@ Attention 为独立剖析轮各层墙钟时间之和，含描述快照和线程�
 
 ## 批量与长度扫描
 
-[逐轮记录](grid.csv)和[汇总](grid.summary.csv)覆盖 30 个配置。各组四轮，TTFT 使用
+[逐轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-attention/grid.csv)和[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-attention/grid.summary.csv)覆盖 30 个配置。各组四轮，TTFT 使用
 最近秩分位数，P95 与 P99 在这里都等于最大值，只能用于筛查。变长行是
 [64, 32, 16, 8] 重复两次。历史列是实际命中的 Token 数，省略表示无历史。
 Dense 先独立预填，Paged 恢复共享前缀。命中 57 时每个请求都触发一次部分页复制。
@@ -99,7 +99,7 @@ Dense 先独立预填，Paged 恢复共享前缀。命中 57 时每个请求都�
 ## 独立尾延迟复核
 
 B=8、L=16，无历史。每组 100 轮，每轮 8 个请求共享一次 TTFT，独立批次样本量为 100。
-[逐轮记录](tail.csv)和[汇总](tail.summary.csv)另列后续四步的 TPOT 与生成吞吐。
+[逐轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-attention/tail.csv)和[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-attention/tail.summary.csv)另列后续四步的 TPOT 与生成吞吐。
 
 | KV | Attention | TTFT P50 | P95 | P99 | 新增吞吐 | CPU | 峰值 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -107,7 +107,7 @@ B=8、L=16，无历史。每组 100 轮，每轮 8 个请求共享一次 TTFT，
 | Paged | 35.88 / 6.25 | 150.86 / 122.36 | 163.69 / 133.31 | 176.23 / 147.51 | 848.33 / 1044.84 | 250.00 / 250.00 | 105.801 / 105.802 |
 
 同轮 Paged 吞吐提高 23.2%，P95 和 P99 分别下降 18.6% 和 16.3%，CPU 时间中位数持平。
-Dense 吞吐提高 48.1%，P99 下降 36.3%。对照 [原始 P11.7.2 长测](../cpu-prefill-profile/tail.summary.csv)，
+Dense 吞吐提高 48.1%，P99 下降 36.3%。对照 [原始 P11.7.2 长测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-profile/tail.summary.csv)，
 当时 Dense 和 Paged 批量吞吐分别为 527.19 和 624.85 Token/s，明显低于本次同轮基线。
 跨次运行存在较大差异，因此只以同轮结果计算提升比例。
 

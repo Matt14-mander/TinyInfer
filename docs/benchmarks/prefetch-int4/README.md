@@ -46,13 +46,13 @@ MPFQ0004 保留 MPFQ0003 的 64 字节对齐与矩阵编码。输入嵌入每 32
 - Linux 缺页计数来自 getrusage，阶段缺页含主缺页和次缺页。
   Windows 的 PageFaultCount 未区分软硬缺页。请求预读的 I/O 不一定表现为进程主缺页。
   各组仅六轮，最大值不作 P99 估计。
-- [Linux](linux/logits.csv) 和 [Windows](windows/logits.csv) 分别对照上一阶段
+- [Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/linux/logits.csv) 和 [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/windows/logits.csv) 分别对照上一阶段
   同计划 MPFQ0003 的复制加载。15 篇文本各自重置，比较 Prefill 末位及后续
   64 步原文 Decode 的全部 49,152 个 FP32 logits。每策略每平台 975 个位置。
 
 ## 结果
 
-[Linux 汇总](linux/summary.csv) 与 [Windows 汇总](windows/summary.csv)。
+[Linux 汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/linux/summary.csv) 与 [Windows 汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/windows/summary.csv)。
 三种策略在两个平台共 5,850 个位置与各自的参考逐字节一致，首 token 均为 284。
 
 | 缓存 | 策略 | 加载 ms | 首推 ms | 总计 ms | 加载峰值 MiB | 首 token 峰值 MiB | 加载缺页 | 首推缺页 | 全程主缺页 |
@@ -77,7 +77,7 @@ MPFQ0004 保留 MPFQ0003 的 64 字节对齐与矩阵编码。输入嵌入每 32
 最慢一轮从 386 ms 缩短到 310 ms。Linux 热组只有三轮更快，Windows 预读组
 只有两轮更快。各组样本较小，频率和系统调度噪声明显，例如 Linux 立即模式热组
 总耗时中位数略高于冷组。保留显式策略选择，暂不将预取设为默认。
-[Linux 分轮记录](linux/startup.csv) 和 [Windows 分轮记录](windows/startup.csv)
+[Linux 分轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/linux/startup.csv) 和 [Windows 分轮记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/prefetch-int4/windows/startup.csv)
 可用于复查顺序、实际缺页和内存计数。
 
 ## 使用与复现

@@ -21,7 +21,7 @@
 Windows、i9-13980HX、MSVC Release、四线程、掩码 0x55。真实 SmolLM2-135M-Instruct，
 W8A8 Paged KV，关闭缓存。P11.6.6 为提交 3bfd473 的 Worker。两版常驻，先预热，
 六轮交替先后，每轮 B=8、输入 256 Token、首 Token 后连续 40 步。
-[原始数据](workers.csv)保留全部轮次。每版合并 240 步按最近秩计算分位数。
+[原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/workers.csv)保留全部轮次。每版合并 240 步按最近秩计算分位数。
 TPOT、吞吐和 CPU 时间分别取六轮中位数。CPU 时间以 Decode 前后的 Worker 进程内核态
 和用户态时间差除以 40，含多线程累计，排除 Prefill，Windows 计时粒度较粗。
 
@@ -36,7 +36,7 @@ P95/P99 分别下降 28.1% 和 25.2%。该样本的主要收益来自减少慢�
 
 ## 原生诊断
 
-[逐步记录](trace.csv)与[统计结果](tail.json)来自独立的四轮交替诊断，每种策略 160 步。
+[逐步记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/trace.csv)与[统计结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/tail.json)来自独立的四轮交替诊断，每种策略 160 步。
 Engine.step 内开启阶段计时和派发跟踪，外部读取 PDH。由于采集会改变相邻步之间的间隔，
 此表用于辅助分析，性能验收采用上方无埋点 Worker 数据。
 
@@ -96,8 +96,8 @@ Windows 取亲和性掩码内各核心的最低 Performance Limit 和限制标�
 
 短提示的持续负载没有稳定提速。尤其 64 请求/s 关闭缓存时，请求 P99 增加约 21%。
 因此保留默认阻塞，仅建议针对长提示批次评估可选策略。归档包含
-[阻塞原始数据](block.jsonl.gz)、[自适应原始数据](adaptive.jsonl.gz)、
-[阻塞汇总](block.jsonl.summary.json)和[自适应汇总](adaptive.jsonl.summary.json)。
+[阻塞原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/block.jsonl.gz)、[自适应原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/adaptive.jsonl.gz)、
+[阻塞汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/block.jsonl.summary.json)和[自适应汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-load-aware/adaptive.jsonl.summary.json)。
 
 ## 数值与回归
 

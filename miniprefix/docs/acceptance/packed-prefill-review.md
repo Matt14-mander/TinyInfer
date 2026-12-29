@@ -27,7 +27,7 @@ RTX 4070 Laptop GPU，驱动 555.97，CUDA 12.5.1。五轮合计 60 个样本、
 | 4 | 冷 | 111.06 / 88.65 | 14.88 / 15.89 | 184.89 / 194.07 | 1.188× |
 | 4 | 热 | 30.67 / 29.19 | 12.41 / 9.01 | 271.97 / 347.51 | 1.140× |
 
-并发 4、关闭缓存时，每次运行执行 3 个纯 prefill 批与 12 个混合批，覆盖 346 个 prefill token 和 29 个 decode token。五对样本的吞吐比从 0.74× 到 2.23×。冷缓存每次执行 2 个纯 prefill 批和 2 个混合批，TTFT 下降，TPOT 中位数增加 1.01 ms。热缓存每次只有 14 个纯 decode 批；它与并发 1 都是观察系统波动的对照。固定八请求数据不能估计持续到达下的饱和吞吐与尾延迟。[完整配对样本、计数与二进制指纹](packed-prefill-comparison.json.gz)
+并发 4、关闭缓存时，每次运行执行 3 个纯 prefill 批与 12 个混合批，覆盖 346 个 prefill token 和 29 个 decode token。五对样本的吞吐比从 0.74× 到 2.23×。冷缓存每次执行 2 个纯 prefill 批和 2 个混合批，TTFT 下降，TPOT 中位数增加 1.01 ms。热缓存每次只有 14 个纯 decode 批；它与并发 1 都是观察系统波动的对照。固定八请求数据不能估计持续到达下的饱和吞吐与尾延迟。[完整配对样本、计数与二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/packed-prefill-comparison.json.gz)
 
 ### 正确性与资源
 

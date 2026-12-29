@@ -38,8 +38,8 @@ Windows i9-13980HX，四线程，掩码 `0x55`。分层剖析使用 Dense Decode
 受频率和系统负载影响。二进制输出在 Decode 计时范围外。
 
 Worker 采用分页 KV，每页 16 Token，禁用前缀缓存。旧版和新版常驻并按轮交换测量次序。
-[短提示](short.csv) 测 6 轮，每轮输入 16 Token、Decode 24 步。
-[长提示](long.csv) 测 3 轮，每轮输入 256 Token、Decode 40 步。长提示按语料顺序拼接，
+[短提示](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decoder-ops/short.csv) 测 6 轮，每轮输入 16 Token、Decode 24 步。
+[长提示](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decoder-ops/long.csv) 测 3 轮，每轮输入 256 Token、Decode 40 步。长提示按语料顺序拼接，
 保留各请求原来的起点。固定并发，所有请求同一轮提交，提示在一个 Engine step 内完成。
 TTFT 从首个请求开始提交至收到各自首个 Token，按请求取中位数。吞吐与 TPOT 先按轮计算再取中位数。
 P95/P99 基于关闭剖析后的所有纯 Decode 步时长，用最近秩法计算。每个版本每组只有
@@ -47,7 +47,7 @@ P95/P99 基于关闭剖析后的所有纯 Decode 步时长，用最近秩法计�
 
 ## 算子耗时
 
-[逐步数据](stages.csv) 汇总全部 30 层与层外开销。单位 ms，箭头左侧为 P11.6.4，右侧为 P11.6.5。
+[逐步数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decoder-ops/stages.csv) 汇总全部 30 层与层外开销。单位 ms，箭头左侧为 P11.6.4，右侧为 P11.6.5。
 
 | B | SwiGLU | Norm + Residual | RoPE | Attention |
 |---:|---:|---:|---:|---:|

@@ -4,7 +4,7 @@
 
 ## 测量方法
 
-输入、输出和权重预先分配，打包耗时排除。每个配置先预热一次，再测七次 sweep，取每次 sweep 的单次调用平均时间的中位数。每种权重先反复访问同一个 packed RHS，再轮换总量至少 64 MiB 的同值独立副本。LM Head 单份已达 108 MiB，只测一个工作集。固定行块和 K 块为 32，列块依次取 32、256。每次测试检查每行四个输出列的独立双精度点积。三次进程按相同顺序执行，取三个进程中位数。原始记录见 [run1](run1.csv)、[run2](run2.csv)、[run3](run3.csv)。
+输入、输出和权重预先分配，打包耗时排除。每个配置先预热一次，再测七次 sweep，取每次 sweep 的单次调用平均时间的中位数。每种权重先反复访问同一个 packed RHS，再轮换总量至少 64 MiB 的同值独立副本。LM Head 单份已达 108 MiB，只测一个工作集。固定行块和 K 块为 32，列块依次取 32、256。每次测试检查每行四个输出列的独立双精度点积。三次进程按相同顺序执行，取三个进程中位数。原始记录见 [run1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/projection-cpu/run1.csv)、[run2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/projection-cpu/run2.csv)、[run3](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/projection-cpu/run3.csv)。
 
 | 单个投影 | M | 默认列块轮换耗时 µs | GFLOP/s | 等效权重 GB/s | 轮换/单份耗时 | 32列/256列耗时 |
 |---|---:|---:|---:|---:|---:|---:|

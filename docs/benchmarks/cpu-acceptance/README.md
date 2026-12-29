@@ -1,6 +1,6 @@
 # P10.7.4 · CPU 量化推理验收与 P11 接口审查
 
-[运行指南](../../cpu-quantized-inference.md) · [完整指标](summary.csv) · [逐步时间](time.csv) · [逐位置误差](errors.csv) · [加载与内存](memory.csv) · [生成回答](answers.json)
+[运行指南](../../cpu-quantized-inference.md) · [完整指标](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/summary.csv) · [逐步时间](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/time.csv) · [逐位置误差](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/errors.csv) · [加载与内存](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/memory.csv) · [生成回答](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-acceptance/answers.json)
 
 ## 验收口径
 
@@ -60,7 +60,7 @@ PPL 为全部 1,801 个真实目标的平均 NLL 取指数。Top-1 为这些位�
 |W4A8|2.868|3.739|29.903|0.88052|57.69%|25.766|
 |混合|1.460|2.025|20.303|0.95349|74.35%|18.204|
 
-[27 个对话](../int4-objective/inputs.json)独立 greedy 生成，遇 EOS 或达到 32 Token 停止。
+[27 个对话](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/int4-objective/inputs.json)独立 greedy 生成，遇 EOS 或达到 32 Token 停止。
 重复率为每条回答内部重复的四元 token 组数之和除以总组数，排除 EOS。每个模式的子目录
 保存 chat.csv 原始生成 ID 和 loss.csv 逐目标损失。
 

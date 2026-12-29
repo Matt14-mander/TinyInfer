@@ -1,6 +1,6 @@
 # P11.2 · MiniPrefix W8A8 Runner
 
-[Windows 记录](windows.csv) · [Ubuntu 22.04 WSL2 记录](linux.csv) · [CPU 模型准备](../../cpu-quantized-inference.md)
+[Windows 记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/quantized-runner/windows.csv) · [Ubuntu 22.04 WSL2 记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/quantized-runner/linux.csv) · [CPU 模型准备](../../cpu-quantized-inference.md)
 
 ## 启用
 

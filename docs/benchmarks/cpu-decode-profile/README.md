@@ -5,18 +5,18 @@
 沿用 [P11.6.2](../cpu-batched-decode/README.md) 的 SmolLM2-135M-Instruct 模型、Windows
 i9-13980HX、MSVC Release、W8A8 G64 和 4 线程池。将三个问题分开测量。
 
-- [Worker 配对测试](runs.csv) 用 `1b0a693` 的 Worker 和本阶段版本交替运行。
+- [Worker 配对测试](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-profile/runs.csv) 用 `1b0a693` 的 Worker 和本阶段版本交替运行。
   两个常驻进程加载后固定在 `0x55`，关闭计时探针和前缀缓存。分页 KV 每页 16 Token。
   每个批量先预热，再交替测量 8 轮。每轮 16 Token 提示、24 步纯 Decode。
   检查每步事件、生成 ID、批量、回退和释放。TPOT 是每步耗时，含 Worker 通信和采样。
   吞吐为 B × 步数 / 总时间。有效 GB/s 为吞吐 × 142,884,864 / 1e9，
   表示逻辑权重处理量，无法换算为物理 DRAM 读写量。
-- [逐层剖析](layers.csv) 使用独立 Dense Decoder，固定同一组 Token 和 16 Token 历史，
+- [逐层剖析](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-profile/layers.csv) 使用独立 Dense Decoder，固定同一组 Token 和 16 Token 历史，
   每种模式预热 2 步，测量 8 步。每个批量分别记录联合派发和独立派发。
   `layer=-1` 包含 embedding、最终归一化、LM Head 和校验，其余行对应 30 个 Transformer 层。
   CSV 时间单位为 ns，各列为同一层 8 步的中位数。最后八列是各投影的请求线程数。
   分层探针和 Worker 的 KV 布局、计时边界不同，不能用分层时间之和反推 Worker TPOT。
-- [微内核配对测试](micro.csv) 固定单个逻辑核。每次处理一组深度 64 的预交错权重，
+- [微内核配对测试](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-profile/micro.csv) 固定单个逻辑核。每次处理一组深度 64 的预交错权重，
   输出宽度 1536，输入行跨度 576。两条路径交替执行，逐次检查结果。预热 2 轮，
   实测 11 轮，每轮 500 次。该测试主要测缓存内计算，不能直接预测完整模型加速比。
 
@@ -44,8 +44,8 @@ sum(x*w) = sum((x+128)*w) - 128*sum(w)
 
 ## 线程选择
 
-首轮按每线程约 1 Mi 次整数乘加扩大线程组。[首轮数据](initial.csv) 中 B=4 的吞吐
-中位数从 193.20 降至 178.49 tok/s。[第二轮](threshold.csv) 增加 4 Mi 次乘加的总工作门槛，
+首轮按每线程约 1 Mi 次整数乘加扩大线程组。[首轮数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-profile/initial.csv) 中 B=4 的吞吐
+中位数从 193.20 降至 178.49 tok/s。[第二轮](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-decode-profile/threshold.csv) 增加 4 Mi 次乘加的总工作门槛，
 B=4 仍从 208.13 降至 192.46 tok/s。两轮探索各测 6 轮，每轮 12 步，不能与最终结果直接混合。
 最终保留该门槛并让 B≤4 继续使用原有线程组，减少小批次唤醒和同步。
 联合派发对 QKV、Up/Gate 各自求和，独立派发按单矩阵估算。
@@ -113,7 +113,7 @@ B=16 的吞吐和延迟改善最大。B=8 的平均每 Token 延迟中位数为 
 
 Windows Release 全量 CTest 64/64，WSL Ubuntu 22.04 核心 CTest 8/8，Python 单测 35/35。
 两平台分别运行 `sweep`，各有 540 行、每行 49,152 个 FP32 logits 与同平台逐请求路径
-逐字节相同。位置与判定记录与[前一阶段](../cpu-batched-decode/positions.csv)一致。
+逐字节相同。位置与判定记录与[前一阶段](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-batched-decode/positions.csv)一致。
 覆盖 Dense、分页、部分页前缀、COW、批次伸缩和不同历史长度。另有对标量参考实现的
 G32/G64/G128、奇数行、尾列、正负极值检查，以及手动线程覆盖、失败回滚和计时发布检查。
 

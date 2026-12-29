@@ -1,6 +1,6 @@
 # P11.8.3 首 Token 等待与生成延迟联合调度
 
-[策略细节](../../../miniprefix/src/scheduler/README.md) · [各长度及总计](comparison.csv) · [各轮指标、计数、配置及文件散列](manifest.json)
+[策略细节](../../../miniprefix/src/scheduler/README.md) · [各长度及总计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/comparison.csv) · [各轮指标、计数、配置及文件散列](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/manifest.json)
 
 ## 使用方式
 
@@ -43,7 +43,7 @@ CSV 同时保留原有 20% 到 80% 完成区间速率和整窗吞吐，短窗口
 
 ## 调参记录
 
-[初版分组统计](pilot-comparison.csv) · [初版逐轮指标](pilot-manifest.json)
+[初版分组统计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/pilot-comparison.csv) · [初版逐轮指标](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/pilot-manifest.json)
 
 初版最多增加 35% 的时间预算，额外保障最多 7 行。共享缓存 128 请求/s 时 ITL P99 从 135 升至 188 ms，
 四轮均回退。最终版将增幅限制为 10%，并按超时压力削减至零，额外保障最多 3 行。
@@ -102,7 +102,7 @@ python -m miniprefix.benchmarks.mixed_budget $base $current $model joint.gz --jo
 捕获实际采样的 logits，与同平台独立 Dense、不分块参考逐字节比较。
 两种调度的时间反馈会改变步号，按缓存模式、请求与输出位置对齐。
 
-[Windows](windows-logits.csv) 和 [Linux WSL](linux-logits.csv) 各 288 行，每行 49152 个 FP32 值，
+[Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/windows-logits.csv) 和 [Linux WSL](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-joint-latency/linux-logits.csv) 各 288 行，每行 49152 个 FP32 值，
 均与各自平台的 Dense 参考完全一致。两种调度各 144 个输出位置均与对应平台 P11.8.2 记录相同。
 原有 240 行 Prefill 二进制输出在每个平台内与 933301a 的 47185920 字节完全一致。
 不保证跨平台逐位相同。两端各通过 64 项 CTest，Python 通过 64 项测试。

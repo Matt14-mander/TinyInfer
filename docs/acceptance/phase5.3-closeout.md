@@ -24,10 +24,10 @@
 
 | 检查 | 结果 | 证据 |
 |---|---:|---|
-| Release native CPU + Metal，API Validation 开启 | 48/48，无跳过 | [日志](phase5.3-closeout-release.log) |
-| Metal Debug，宿主 ASan/UBSan，API Validation 开启 | 3/3，无跳过 | [日志](phase5.3-closeout-asan.log) |
-| CPU-only Release，Metal/CUDA 均关闭 | 45/45，无跳过 | [日志](phase5.3-closeout-cpu.log) |
-| 性能，两轮各三个独立实际 GPU 进程 | 三项门槛均通过 | [原始汇总](phase5.3-results-closeout-baseline/summary.json) |
+| Release native CPU + Metal，API Validation 开启 | 48/48，无跳过 | [日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-closeout-release.log) |
+| Metal Debug，宿主 ASan/UBSan，API Validation 开启 | 3/3，无跳过 | [日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-closeout-asan.log) |
+| CPU-only Release，Metal/CUDA 均关闭 | 45/45，无跳过 | [日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-closeout-cpu.log) |
+| 性能，两轮各三个独立实际 GPU 进程 | 三项门槛均通过 | [原始汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-closeout-baseline/summary.json) |
 
 初次沙箱测试因 GPU 不可见失败；随后在可访问 GPU 的主机环境运行并得到以上实际结果。不可见设备的失败不计入通过结果。测试数量与历史记录不同是因为当前仓库包含 CUDA SDK-free 契约和 serving 示例的回归项目。
 
@@ -49,4 +49,4 @@ ctest --test-dir build-phase53-closeout-cpu --output-on-failure
 
 当前测试环境仍有桌面负载；不能声称完全空闲，也不能将较历史结果改善归因于单一因素。旧 p95 波动根因调查保留其未能隔离单因的结论，本次通过仅收口原有数值门槛。
 
-[结构化验收与文件哈希](phase5.3-closeout-verification.json) · [测量时环境与构建缓存](phase5.3-results-closeout-baseline/metadata.json)
+[结构化验收与文件哈希](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-closeout-verification.json) · [测量时环境与构建缓存](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-closeout-baseline/metadata.json)

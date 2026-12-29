@@ -142,11 +142,11 @@ E:/anaconda3/python.exe -B tools/run_phase54_cuda.py --binary build-phase54-cuda
 Runner 不覆盖已有输出目录。基准使用 Windows GetProcessMemoryInfo，当前仅提供 WIN32 target。
 非 Windows CUDA 后端不受影响，但尚未移植此内存测量 harness。
 
-[全部样本与统计](../acceptance/phase5.4-results-rog/summary.json)、
-[源码/二进制哈希、Git/build cache/环境](../acceptance/phase5.4-results-rog/metadata.json)、
-[内存快照](../acceptance/phase5.4-results-rog/memory.json)、
-[GPU 回归](../acceptance/phase5.4-rog-performance-correctness.log)、
-[CPU-only 回归](../acceptance/phase5.4-rog-performance-cpu-tests.log)。
+[全部样本与统计](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-results-rog/summary.json)、
+[源码/二进制哈希、Git/build cache/环境](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-results-rog/metadata.json)、
+[内存快照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-results-rog/memory.json)、
+[GPU 回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-performance-correctness.log)、
+[CPU-only 回归](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.4-rog-performance-cpu-tests.log)。
 每进程的原始 JSON、stderr 与开始/结束环境均保留在同一 results 目录。
 
 ## 下一步

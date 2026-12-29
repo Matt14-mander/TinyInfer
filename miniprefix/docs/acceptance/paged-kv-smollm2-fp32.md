@@ -54,8 +54,8 @@ CPU/CUDA 已从逐序列 dense KV 改为物理 block 池与序列 block table。
 
 ## 冻结证据
 
-- [完整分页性能原始数据](baseline-smollm2-paged-fp32.json)
-- [分页数值与生命周期验收](paged-kv-verification.json)
+- [完整分页性能原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/baseline-smollm2-paged-fp32.json)
+- [分页数值与生命周期验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/paged-kv-verification.json)
 - [不可变的历史 dense 对照](baseline-smollm2-fp32.md)
 
 模型 revision：`12fd25f77366fa6b3b4b768ec3050bf629380bac`；模型 SHA256：`fe826f487690854ac806197b60edffc2c76c6c446eede6b188e47763deae7aef`。

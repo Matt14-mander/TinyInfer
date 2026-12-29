@@ -13,7 +13,7 @@
 
 每个进程先用单独上下文重算逐步增长的完整前缀，预热 1 轮、测 3 轮。随后预热 2 轮、测 11 轮增量路径。每轮一次 prefill 和 8 次 decode。计时只覆盖模型 API，排除权重准备、上下文创建、reset 和校验。decode 与重算各取轮内 8 步均值，再取轮间中位数。每步与重算 logits 比对，检查投影行数等于层数乘以总 token 数。重算使用同一解码器，独立的完整序列参考见 incremental_decode_test.cpp。
 
-下表为[默认调度](cpu-stacked-decode.csv)三个进程的中位数，括号给出进程间范围。倍率为重算与增量单步中位数之比。每个进程顺序固定，未控制频率和温度。旧版无参数基准将重算与 decode 交错，不能直接与本表作优化前后对比。
+下表为[默认调度](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-stacked-decode.csv)三个进程的中位数，括号给出进程间范围。倍率为重算与增量单步中位数之比。每个进程顺序固定，未控制频率和温度。旧版无参数基准将重算与 decode 交错，不能直接与本表作优化前后对比。
 
 | 头 | 层 | 前缀 | KV KiB | Prefill ms | Decode μs | 重算 ms | 倍率 |
 |---|---|---|---|---|---|---|---|
@@ -35,7 +35,7 @@
 
 ## 复测与限制
 
-[设置亲和性后的原始数据](cpu-stacked-decode-affinity.csv)使用逻辑处理器 4。两组结果均显示 4 头、64 token 的单步耗时随层数明显增加。4 层、8 token 的耗时在两组中均高于 64 token，且波动很大。当前数据适合判断量级，不能据此设定小幅性能回归门槛或断定具体算子是瓶颈。
+[设置亲和性后的原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-stacked-decode-affinity.csv)使用逻辑处理器 4。两组结果均显示 4 头、64 token 的单步耗时随层数明显增加。4 层、8 token 的耗时在两组中均高于 64 token，且波动很大。当前数据适合判断量级，不能据此设定小幅性能回归门槛或断定具体算子是瓶颈。
 
 | 头 | 层 | 前缀 | KV KiB | Prefill ms | Decode μs | 重算 ms | 倍率 |
 |---|---|---|---|---|---|---|---|

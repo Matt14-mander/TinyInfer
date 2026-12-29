@@ -29,13 +29,13 @@ Attention 最大线程数，仅剖析轮记录，汇总校验两组相同。
 TTFT 从历史就绪后的同步追加开始，包含贪心采样，排除模型加载、前缀准备、队列与传输。
 吞吐按新增 Token 数除以整批耗时中位数。CPU 为进程用户和内核时间之和的中位数。
 每格为 P11.7.3.1 / P11.7.3.2，耗时单位 ms，吞吐单位 Token/s。
-[扫描原始数据](grid.csv)和[完整汇总](grid.summary.csv)含各投影、KV 写入、嵌入、
+[扫描原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-operators/grid.csv)和[完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-operators/grid.summary.csv)含各投影、KV 写入、嵌入、
 Softmax、COW、验证和后续四步 Decode 的指标。
 
 ## 100 轮尾延迟
 
 B=8、每条 16 Token、无历史。每组 800 个请求共享 100 次独立批次计时。
-[原始数据](tail.csv)和[汇总](tail.summary.csv)。
+[原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-operators/tail.csv)和[汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefill-operators/tail.summary.csv)。
 
 | KV | Attention | TTFT P50 | P95 | P99 | 新增吞吐 | CPU | 峰值 MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|

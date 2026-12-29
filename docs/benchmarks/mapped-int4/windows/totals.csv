@@ -1,7 +1,0 @@
-mode,instances,metric,total_MiB
-copy,1,private_commit,208.879
-copy,2,private_commit,417.773
-copy,4,private_commit,835.512
-map,1,private_commit,6.977
-map,2,private_commit,13.93
-map,4,private_commit,27.84

@@ -20,7 +20,7 @@ auto next = ctx.decode(42);
 
 Windows、MSVC Release、i9-13980HX，原生 AVX2 构建自动选择 AVX-VNNI。SmolLM2-135M-Instruct，MPFQ G128 INT8 输出头，容量 72，分块 32。两个独立计划从同一文件加载，共用一个 Hybrid 线程池。仅 K4 计划执行预交错。计时排除加载、准备、建上下文和比较结果。
 
-使用 [P10.5.1](../activation-pair/README.md) 的英文、中文、Python 文本和同轮配对方法。每个长度、线程配置各 12 对数据，交替先后顺序，另有两轮分阶段诊断。Decode 使用提示之后的 8 个真实 token，报告每步平均耗时的中位数。配对加速为 Panel64/K4 耗时比的中位数，与两列中位数直接相除可能不同。原始记录见 [pair.csv](pair.csv)。
+使用 [P10.5.1](../activation-pair/README.md) 的英文、中文、Python 文本和同轮配对方法。每个长度、线程配置各 12 对数据，交替先后顺序，另有两轮分阶段诊断。Decode 使用提示之后的 8 个真实 token，报告每步平均耗时的中位数。配对加速为 Panel64/K4 耗时比的中位数，与两列中位数直接相除可能不同。原始记录见 [pair.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8-k4/pair.csv)。
 
 | 线程 | 提示 | Prefill ms 原 → K4 | 配对加速 | Decode ms/步 原 → K4 | 配对加速 | K4 更快次数 Prefill / Decode |
 |---|---:|---:|---:|---:|---:|---:|
@@ -35,7 +35,7 @@ Hybrid 16 的 Decode 在 36 对中快了 34 次。32 token 组的独立分阶段
 
 ## 内存与准备开销
 
-内存用独立进程测量，每个进程仅加载一个计划，按 ABBA 顺序交替共八次。使用 Windows PeakWorkingSetSize 分别采集加载及准备完成时、单线程 64 token Prefill 和 8 步 Decode 后的进程峰值。每种布局取 4 次中位数，未清空系统文件缓存。数据见 [memory.csv](memory.csv)。
+内存用独立进程测量，每个进程仅加载一个计划，按 ABBA 顺序交替共八次。使用 Windows PeakWorkingSetSize 分别采集加载及准备完成时、单线程 64 token Prefill 和 8 步 Decode 后的进程峰值。每种布局取 4 次中位数，未清空系统文件缓存。数据见 [memory.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8-k4/memory.csv)。
 
 | 指标 | Panel64 | K4 |
 |---|---:|---:|

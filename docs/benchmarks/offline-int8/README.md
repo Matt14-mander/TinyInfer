@@ -56,7 +56,7 @@ auto logits = ctx.prefill({1, 123, 567});
 
 Windows、MSVC Release、AVX2。对 G128 INT8 头和 G64 FP32 头分别使用相同量化选项在线加载 FP32 文件，与各自离线文件比较。提示长度为 1、4、15、32、33，每次检查 prefill 末位和 8 步固定输入 decode。两个配置各 45 次输出，合计 4,423,680 个 logits 逐字节一致。该测试验证序列化保真度，与 FP32 的质量差异见 P10.1。
 
-G128 INT8 头的 [原始数据](load.csv) 来自 6 轮交替次序的独立进程，每项报告中位数。
+G128 INT8 头的 [原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/offline-int8/load.csv) 来自 6 轮交替次序的独立进程，每项报告中位数。
 
 | 指标 | 在线量化 | 直接加载 MPFQ |
 |---|---:|---:|

@@ -1,6 +1,6 @@
 # P11.8.2 动态 Token 预算与 Decode 延迟保护
 
-[调度规则与配置](../../../miniprefix/src/scheduler/README.md) · [全量分组数据](comparison.csv) · [每轮计数、配置和散列](manifest.json)
+[调度规则与配置](../../../miniprefix/src/scheduler/README.md) · [全量分组数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-dynamic-budget/comparison.csv) · [每轮计数、配置和散列](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-dynamic-budget/manifest.json)
 
 **建议保持固定预算为默认值。** 已有流式生成受到长提示打断时，可试用
 `MINIPREFIX_DECODE_TARGET_US=65000`。本轮六组负载的相邻输出间隔 P99 都下降，
@@ -63,7 +63,7 @@ python -m miniprefix.benchmarks.mixed_budget $base $current $model mixed82.gz
 ```
 
 保留本地压缩事件流。随附的 CSV 和 JSON 由同一次运行生成。
-[Windows](windows-logits.csv) 和 [Linux WSL](linux-logits.csv) 数值诊断在一个请求已开始生成后追加五个请求，
+[Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-dynamic-budget/windows-logits.csv) 和 [Linux WSL](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-dynamic-budget/linux-logits.csv) 数值诊断在一个请求已开始生成后追加五个请求，
 固定与动态、无缓存与共享各跑一遍。逐次将 Engine 采样所用整行 FP32 logits 与独立 Dense 不分块参考逐字节比较，
 同时核验贪心 Token。步骤号受实时反馈影响，跨运行按请求与输出位置对齐。
 

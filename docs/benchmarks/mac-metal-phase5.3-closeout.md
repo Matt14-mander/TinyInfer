@@ -62,7 +62,7 @@ python3 tools/run_phase53.py \
 
 输出目录必须不存在；在可访问 GPU 的本机终端运行。
 
-- [六进程原始汇总和全部门槛](../acceptance/phase5.3-results-closeout-baseline/summary.json)
-- [硬件、源码/二进制哈希、构建缓存](../acceptance/phase5.3-results-closeout-baseline/metadata.json)
+- [六进程原始汇总和全部门槛](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-closeout-baseline/summary.json)
+- [硬件、源码/二进制哈希、构建缓存](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-results-closeout-baseline/metadata.json)
 - 每进程 JSON 包含原始样本、独立阶段计时、驻留诊断及内存计数；同目录保留 stderr、供电和负载记录。
 - 逻辑设备 payload、staging 缓存与进程 peak RSS 口径沿用原协议，不将其解释为精确进程显存峰值。

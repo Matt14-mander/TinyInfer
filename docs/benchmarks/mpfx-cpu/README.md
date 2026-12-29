@@ -27,7 +27,7 @@ TinyInfer 的 DecodeContext::append 对每个 token 遍历全部层，MiniPrefix
 
 ## 复现
 
-在仓库根目录的开发者 PowerShell 执行。模型文件需在本地准备好。三份原始记录为 [run1](run1.csv)、[run2](run2.csv)、[run3](run3.csv)。
+在仓库根目录的开发者 PowerShell 执行。模型文件需在本地准备好。三份原始记录为 [run1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-cpu/run1.csv)、[run2](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-cpu/run2.csv)、[run3](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/mpfx-cpu/run3.csv)。
 
 ```powershell
 cmake -S . -B build-decode-native -G Ninja -DCMAKE_BUILD_TYPE=Release -DTINYINFER_ENABLE_NATIVE_ARCH=ON -DTINYINFER_BUILD_MINIPREFIX=ON -DTINYINFER_BUILD_BENCHMARKS=ON

@@ -47,7 +47,7 @@ if ($LASTEXITCODE) { throw "attention benchmark failed" }
 
 ## 实测结果
 
-[三轮原始数据](runs.csv) 的各项中位数。Prefill 单位为 ms，Decode 与其中的 Attention 单位为 ms/Token。
+[三轮原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/segmented-attention/runs.csv) 的各项中位数。Prefill 单位为 ms，Decode 与其中的 Attention 单位为 ms/Token。
 Tensor 峰值不含单列的段描述符。
 
 |上下文|路径|页大小|Prefill|Decode|Attention|Gather KiB|段描述符 B|峰值 Tensor KiB|
@@ -86,7 +86,7 @@ Windows 全量 CTest 64/64，WSL Ubuntu 22.04 相关 CTest 7/7，MiniPrefix Pyth
 
 另运行下列命令，在两端分别用单线程 Dense 校验 7 Token 页、交错双请求。
 英文、中文和 Python 各 96 Token，两端各通过 288 个单步和 153 个额外分块端点。
-[逐位置记录](positions.csv) 记录每个平台内的等价性，未跨平台比较 logits 原始字节。
+[逐位置记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/segmented-attention/positions.csv) 记录每个平台内的等价性，未跨平台比较 logits 原始字节。
 
 ```powershell
 ./build-decode-native/miniprefix/miniprefix_quantized_compare.exe build-miniprefix-models/smollm2-135m-instruct/model.mpf docs/benchmarks/int4-objective/samples.txt paged

@@ -1,7 +1,7 @@
 # Phase 5.1 — Metal 设备与算子本地验收
 
 - 日期：2026-10-12（Asia/Shanghai）。
-- 基线：`ca37d22` 加本次实现，未提交；[源码与测试证据](phase5.1-verification.json)。
+- 基线：`ca37d22` 加本次实现，未提交；[源码与测试证据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.1-verification.json)。
 - 状态：**Phase 5.1 初始 Metal FP32 算子范围在 Mac 完成验收**。
 - 边界：独立设备算子与手工算子链；Prepared GPU 模型 API、权重/激活计划及性能验收分别留到 5.2/5.3。
 
@@ -71,7 +71,7 @@ Checked GPU Gemm -> ReLU; pipelines=5, dispatches=2
 3. 资源复查采用 exception_ptr 保留终态失败，保证等待/队列错误不会被后续成功
    状态掩盖；下载仅在成功完成后发布，运行时不自动重试 CPU。
 
-中间失败日志与最终结果摘要保留在 [验证证据](phase5.1-verification.json)，
+中间失败日志与最终结果摘要保留在 [验证证据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.1-verification.json)，
 没有把失败/跳过记录作为通过证据。后续阶段依然需要实测原生执行错误和设备生命周期。
 
 ## 复现

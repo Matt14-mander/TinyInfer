@@ -1,6 +1,6 @@
 # P11.8.1 前缀缓存依赖与安全组批
 
-[持续到达主测](serving.csv) · [异种子复测](repeat-serving.csv) · [逐行 logits](staged.csv) · [主测配置及文件散列](manifest.json)
+[持续到达主测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/serving.csv) · [异种子复测](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/repeat-serving.csv) · [逐行 logits](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/staged.csv) · [主测配置及文件散列](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/manifest.json)
 
 ## 何时允许跨过一次缓存恢复
 
@@ -47,7 +47,7 @@ Decode Token 不计入。开环测量以一次调度中的 Prefill 和 Decode �
 |128|热|99.0%|2501 → 1153|4509 → 2286|4844 → 2473|48.1 → 34.0|66.0 → 41.0|73.9 → 41.4|
 
 饱和吞吐为按完成时间截取中间约 60% 窗口，筛选积压时间占比至少 90% 的最高两档到达率，取输出 Token/s 中位数。
-两轮主测的逐窗口计数见 [P11.7.5](base.csv) 与 [P11.8.1](final.csv)。
+两轮主测的逐窗口计数见 [P11.7.5](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/base.csv) 与 [P11.8.1](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/final.csv)。
 
 | 缓存 | 主测 96 请求 / seed 1166 | 变化 | 复测 64 请求 / seed 1181 | 变化 |
 |---|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ Decode Token 不计入。开环测量以一次调度中的 Prefill 和 Decode �
 |热|153.4 → 245.5|+60.0%|297.6 → 447.9|+50.5%|
 
 热缓存复测新版在 64 req/s 仅 73.9% 时间积压，因此热缓存复测两版只比较共同达标的 128 req/s。
-[复测配置](repeat-manifest.json)、[旧版明细](repeat-base.csv)、[新版明细](repeat-final.csv)。
+[复测配置](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/repeat-manifest.json)、[旧版明细](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/repeat-base.csv)、[新版明细](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cpu-prefix-batching/repeat-final.csv)。
 两次负载的数量及主机状态不同，表中的变化只在同一轮内计算。关闭缓存时没有调用提前恢复逻辑，
 组批率保持一致，但主测 12 req/s 的 TTFT P99 从 1652 增至 7270 ms，高负载吞吐下降未在复测中重现。
 没有测量同时期 CPU 频率或系统争用，不能确定具体原因。热缓存低负载 P95 上升及 128 req/s 冷缓存 TPOT 持平也需要保留。

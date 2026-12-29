@@ -44,7 +44,7 @@ SmolLM2-135M-Instruct FP32，单个 CUDA worker，最多 4 个并发执行请求
 | 冷 | 247.5（211.9–264.9） | 229.8 | 4.49 / 13.14 | 14.9 / 39.6 | 13.36 | 9.98 |
 | 热 | 228.1（199.3–234.2） | 219.3 | 5.64 / 12.09 | 16.2 / 45.6 | 12.24 | 11.32 |
 
-该负载在持续到达窗口交付约 228–248 输出 token/s，相当于每秒约 28.5–30.9 个八 token 请求的工作量。冷、热模式每次请求平均复用 42.03、42.25 个 prompt token，关闭时为 0。四种 prompt 很快填热冷缓存，因此预先 prime 主要影响开头的请求。三种模式吞吐范围有重叠，这次数据不足以断言冷或热缓存在饱和吞吐上稳定领先。高载下的秒级 p99 随积压时长增长，应用到线上 SLA 时需要重新给定到达分布、请求长度与允许排队时间。[长窗口原始样本](sustained-capacity.jsonl.gz)
+该负载在持续到达窗口交付约 228–248 输出 token/s，相当于每秒约 28.5–30.9 个八 token 请求的工作量。冷、热模式每次请求平均复用 42.03、42.25 个 prompt token，关闭时为 0。四种 prompt 很快填热冷缓存，因此预先 prime 主要影响开头的请求。三种模式吞吐范围有重叠，这次数据不足以断言冷或热缓存在饱和吞吐上稳定领先。高载下的秒级 p99 随积压时长增长，应用到线上 SLA 时需要重新给定到达分布、请求长度与允许排队时间。[长窗口原始样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/sustained-capacity.jsonl.gz)
 
 ## 瓶颈与调度重叠决策
 
@@ -73,4 +73,4 @@ python miniprefix/benchmarks/sustained.py --summarize capacity.jsonl.gz
 python miniprefix/benchmarks/sustained.py --summarize profile.jsonl.gz
 ```
 
-每次运行验证所有生成 token 与独立 Transformers FP32 full-prefix greedy 参考相符，并检查实际 forward 与跳过的前缀长度、权重与 KV 常驻、请求及前缀引用释放。原始记录包含每请求到达、提交、逐 token 交付时刻、输出 ID、完成原因、每步起止时间和计数器差值。[负载扫描](sustained-arrivals.jsonl.gz) · [独立计时轮次](sustained-profile.jsonl.gz)
+每次运行验证所有生成 token 与独立 Transformers FP32 full-prefix greedy 参考相符，并检查实际 forward 与跳过的前缀长度、权重与 KV 常驻、请求及前缀引用释放。原始记录包含每请求到达、提交、逐 token 交付时刻、输出 ID、完成原因、每步起止时间和计数器差值。[负载扫描](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/sustained-arrivals.jsonl.gz) · [独立计时轮次](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/sustained-profile.jsonl.gz)

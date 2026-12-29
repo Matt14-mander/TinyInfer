@@ -12,7 +12,7 @@ CPU CTest 56/56、CUDA CTest 65/65、Python 指标测试 27/27 通过。新增�
 无效后续行不被掩盖、无压力保持整批、物理释放与引用驱逐分别计数、取消 COW、回滚与计数保留、CPU/CUDA 真实载荷对照、
 事件/发布/预算一致、选择器无效返回、拆批后发布失败清理。还修复了下一组探测跨过已记录恢复失败的边界：失败请求不得进入 forward。
 
-[CPU 日志](batch-cache-balance-cpu-tests.log) · [CUDA 日志](batch-cache-balance-cuda-tests.log) · [真实模型容量专项](batch-cache-balance-capacity.json)
+[CPU 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-cpu-tests.log) · [CUDA 日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-cuda-tests.log) · [真实模型容量专项](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-capacity.json)
 
 ## 方法
 
@@ -32,7 +32,7 @@ uniform 沿用输入 65/68/71/74、各 8 输出、公共前缀 64、池 20 页�
 ## 混合负载候选矩阵
 
 72 案例 / 3,456 请求全部校验通过，decode/prefill 回退均为零。下表为 hot 配置各轮指标中位数；延迟单位 ms。
-完整 off/cold/hot 数据见[原始时间线](batch-cache-balance-mixed.jsonl.gz)与[完整汇总](batch-cache-balance-mixed.jsonl.summary.json)。
+完整 off/cold/hot 数据见[原始时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-mixed.jsonl.gz)与[完整汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-mixed.jsonl.summary.json)。
 
 | 页池/公共 token | 策略 | 拆批 | 复用 token | 全路径驱逐引用 | TTFT p50/p99 | TPOT p50/p99 | E2E p99 | 服务窗口 tok/s（范围） |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -68,7 +68,7 @@ Full 无拆批，Adaptive 每轮拆批 0–2 次、各缓存模式中位数均�
 | off/20 | full | 0 | 1892.1/3588.0 | 7.5/10.4 | 3639.0 | 153.6（145.9–156.5） |
 | off/20 | adaptive | 0 | 1889.1/3448.4 | 7.5/10.7 | 3498.0 | 158.2（146.8–160.2） |
 
-[uniform 时间线](batch-cache-balance-uniform.jsonl.gz) · [汇总与最终二进制指纹](batch-cache-balance-uniform.jsonl.summary.json)
+[uniform 时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-uniform.jsonl.gz) · [汇总与最终二进制指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-uniform.jsonl.summary.json)
 
 mixed 的 32 页/零公共前缀/hot 再跑 6 案例 / 288 请求，输出及资源检查全部通过、批量回退零。
 驱逐引用中位数 Full 1,055 → Adaptive 845（约 -20%）；复用 token 1,792 → 1,808，增加很少。
@@ -79,7 +79,7 @@ mixed 的 32 页/零公共前缀/hot 再跑 6 案例 / 288 请求，输出及资
 | hot/32 | full | 0 | 286.6/613.6 | 10.0/11.8 | 744.6 | 345.4（333.4–358.4） |
 | hot/32 | adaptive | 56 | 501.9/1030.1 | 12.8/19.2 | 1229.1 | 272.1（254.2–287.5） |
 
-[最终 mixed 复测时间线](batch-cache-balance-confirm.jsonl.gz) · [汇总](batch-cache-balance-confirm.jsonl.summary.json)
+[最终 mixed 复测时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-confirm.jsonl.gz) · [汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-confirm.jsonl.summary.json)
 
 ## 独立 profiling
 
@@ -96,7 +96,7 @@ mixed 的 32 页/零公共前缀/hot 再跑 6 案例 / 288 请求，输出及资
 选择成本约 1 ms/整轮，选择+准备低于 step 的 0.15%，无法解释约 20% 的吞吐下降。结合 forward 计算量未明显降低，
 这些证据更符合拆批损失批量执行效率，而非主机预估成为主要瓶颈；尚未用此轮数据量化 GPU 每种批形的效率，不能视为完整 kernel 归因。
 
-[profiling 原始数据](batch-cache-balance-profile.jsonl.gz) · [汇总](batch-cache-balance-profile.jsonl.summary.json)
+[profiling 原始数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-profile.jsonl.gz) · [汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-profile.jsonl.summary.json)
 
 ## 验收决定与后续
 
@@ -104,7 +104,7 @@ mixed 的 32 页/零公共前缀/hot 再跑 6 案例 / 288 请求，输出及资
 - 不以“即时少驱逐引用”作为优化成功指标。后续若继续改策略，需要同时估计保留前缀能节省的 forward token 和缩小批次的执行成本，
   并用独立负载验证，不能在当前合成矩阵上调阈值后宣称普遍提升。
 - CPU 混合参考 smoke 两种策略各 8 请求全部通过，只验证策略接入与生成正确性，不作为 CPU 批量加速证据。
-  [CPU 数据](batch-cache-balance-cpu.jsonl.gz) / [汇总](batch-cache-balance-cpu.jsonl.summary.json)；真实 CPU/CUDA 共享准入、取消、EOS 与无进展专项见上方资源检查报告。
+  [CPU 数据](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-cpu.jsonl.gz) / [汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/batch-cache-balance-cpu.jsonl.summary.json)；真实 CPU/CUDA 共享准入、取消、EOS 与无进展专项见上方资源检查报告。
 
 ## 复现
 

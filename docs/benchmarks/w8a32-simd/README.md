@@ -12,7 +12,7 @@
 
 ## SmolLM2-135M-Instruct
 
-Windows、MSVC Release、AVX2，单请求，不绑核。base 为开发前保留的 P10.2 静态库，simd 为默认 P10.3，fma 为打开上述选项的 P10.3。三个库使用相同的 benchmark 代码。每版 6 个独立进程，后 9 次执行反转前 9 次顺序。每个进程测试单线程及 Hybrid 16 线程，提示长 8、32、33。每个组合预热 1 轮，记录 5 轮，每轮测 prefill 和 8 步强制输入 decode。单列 prefill 取 30 次中位数，decode 取三个长度共 90 个轮内步均值的中位数。排除加载和创建上下文。原始记录见 [results.csv](results.csv)。
+Windows、MSVC Release、AVX2，单请求，不绑核。base 为开发前保留的 P10.2 静态库，simd 为默认 P10.3，fma 为打开上述选项的 P10.3。三个库使用相同的 benchmark 代码。每版 6 个独立进程，后 9 次执行反转前 9 次顺序。每个进程测试单线程及 Hybrid 16 线程，提示长 8、32、33。每个组合预热 1 轮，记录 5 轮，每轮测 prefill 和 8 步强制输入 decode。单列 prefill 取 30 次中位数，decode 取三个长度共 90 个轮内步均值的中位数。排除加载和创建上下文。原始记录见 [results.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a32-simd/results.csv)。
 
 | 线程 | 版本 | Prefill 8 ms | Prefill 32 ms | Prefill 33 ms | Decode ms/步 |
 |---:|---|---:|---:|---:|---:|
@@ -29,7 +29,7 @@ Windows、MSVC Release、AVX2，单请求，不绑核。base 为开发前保留�
 
 ## 局部投影
 
-单线程重复使用同一份 G128 权重，K=576。每版 3 个进程，每个形状预热一次并计时 11 轮，报告 33 个轮内单次耗时的中位数。N=63 专门覆盖紧凑尾列，N=1536 对应 Up/Gate 宽度。热权重结果不代表实际模型的跨层读取。原始记录见 [tiles.csv](tiles.csv)。
+单线程重复使用同一份 G128 权重，K=576。每版 3 个进程，每个形状预热一次并计时 11 轮，报告 33 个轮内单次耗时的中位数。N=63 专门覆盖紧凑尾列，N=1536 对应 Up/Gate 宽度。热权重结果不代表实际模型的跨层读取。原始记录见 [tiles.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a32-simd/tiles.csv)。
 
 | N | M | base µs | simd µs | fma µs |
 |---:|---:|---:|---:|---:|

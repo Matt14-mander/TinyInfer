@@ -1,5 +1,0 @@
-tile,start,end,dot_instructions,ymm_names,vector_stack_loads,vector_stack_stores
-baseline,0x120,0x1b2,10,15,0,2
-r4,0x190,0x20b,8,13,0,0
-r5,0x1a0,0x234,10,15,0,0
-r6,0x1d4,0x283,12,16,1,1

@@ -85,7 +85,7 @@ Linux 主缺页中位数从 77 增至 107 和 105。预热收益与计算及校�
 Linux 首轮固定窗口的首段只有 16.99 token/s，故另用同一来宾本地模型副本
 启动两个独立进程，分别执行一次 `tinyinfer_checkpoint_bench continuous 模型 samples.txt`。
 保持相同的 6 种顺序和逐步 logits 校验。以下结果保留首轮，未剔除慢样本。
-[分轮吞吐与尾延迟](linux/recheck.csv) 中 run 0 为上表数据。
+[分轮吞吐与尾延迟](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/warmup-int4/linux/recheck.csv) 中 run 0 为上表数据。
 
 | Linux 吞吐 | 全量预取 | 固定 | 自适应 | 固定相对全量 |
 |---|---:|---:|---:|---:|
@@ -100,7 +100,7 @@ Linux 首轮固定窗口的首段只有 16.99 token/s，故另用同一来宾本
 
 两平台所有启动的首 token 均为 284。每平台每策略与复制参考的 975 个位置
 以及三策略连续解码的 1,536 个位置均逐字节一致。原始数据与汇总见
-[Linux](linux/summary.csv) 和 [Windows](windows/summary.csv) 同目录下的 CSV。
+[Linux](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/warmup-int4/linux/summary.csv) 和 [Windows](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/warmup-int4/windows/summary.csv) 同目录下的 CSV。
 
 ## 复现
 

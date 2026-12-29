@@ -38,7 +38,7 @@
 
 ## 证据与重现
 
-- [原始逐轮事件、计数、logits 误差与指纹](incremental-prefill-verification.json)。
+- [原始逐轮事件、计数、logits 误差与指纹](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/incremental-prefill-verification.json)。
 - [执行路径、接口与重现命令](../incremental_prefill.md)。
 - CTest 新增 `miniprefix_engine_prefill_tests`，模型资源不作为普通单元测试依赖。
 - 当前 ROG 构建全套 CTest 57/57 通过，无跳过；冻结源码/worker 指纹、逐轮 budget 与文档链接另行复核通过。

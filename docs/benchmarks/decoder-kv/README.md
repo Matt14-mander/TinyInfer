@@ -36,7 +36,7 @@ MiniPrefix Python 35/35，benchmarks Python 39/39。注入测试覆盖布局不�
 
 ## W8A8 Serving
 
-[分组和合并结果](serving.csv) · [逐对吞吐](pairs.csv) · [早期 KV 先分配实验](kv-first.csv)
+[分组和合并结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/decoder-kv/serving.csv) · [逐对吞吐](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/decoder-kv/pairs.csv) · [早期 KV 先分配实验](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/decoder-kv/kv-first.csv)
 
 每个版本每档 6 次突发，每次 8 请求，共 48 请求、576 输出 Token。
 输出 ID 与 P11.3 历史记录完全一致，峰值 KV 仍为 4.22、8.44 和 16.88 MiB。

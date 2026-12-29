@@ -43,13 +43,13 @@ RunnerStats 保持原字段顺序、大小和标准布局，通过唯一的 upda
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| 新目录 Release CUDA 全套 | 58/58，无跳过 | [日志](kv-manager-cuda-tests.log) |
-| 新目录 Release CPU-only 全套 | 51/51，无跳过 | [日志](kv-manager-cpu-tests.log) |
-| 重构前后 worker 精确差分 | 94 检查点；10 向量/491,520 个 FP32 值的协议还原字节一致 | [原始差分](kv-manager-differential.json) |
-| 原真实模型完整/分块/decode | 54 logits 对照、9 次 CUDA 常驻检查通过 | [验收](kv-manager-real-model-verification.json) |
-| 长 suffix 增量 prefill | 14 场景、24 logits 对照通过 | [验收](kv-manager-incremental-verification.json) |
-| 精确前缀/共享/取消/LRU/失败 | 18 场景、12 logits 对照通过 | [验收](kv-manager-prefix-verification.json) |
-| 实际 CUDA 模型 memcheck/full leak | 0 errors，0 bytes leaked / 0 allocations | [过滤日志](kv-manager-memcheck.log) |
+| 新目录 Release CUDA 全套 | 58/58，无跳过 | [日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-cuda-tests.log) |
+| 新目录 Release CPU-only 全套 | 51/51，无跳过 | [日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-cpu-tests.log) |
+| 重构前后 worker 精确差分 | 94 检查点；10 向量/491,520 个 FP32 值的协议还原字节一致 | [原始差分](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-differential.json) |
+| 原真实模型完整/分块/decode | 54 logits 对照、9 次 CUDA 常驻检查通过 | [验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-real-model-verification.json) |
+| 长 suffix 增量 prefill | 14 场景、24 logits 对照通过 | [验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-incremental-verification.json) |
+| 精确前缀/共享/取消/LRU/失败 | 18 场景、12 logits 对照通过 | [验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-prefix-verification.json) |
+| 实际 CUDA 模型 memcheck/full leak | 0 errors，0 bytes leaked / 0 allocations | [过滤日志](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-memcheck.log) |
 
 独立 Transformers CPU FP32 eager full-prefix 对照合计 90 向量、4,423,680 个值，
 最大绝对误差 `1.1372566223144531e-4`，argmax 全部一致；容差保持
@@ -90,7 +90,7 @@ $py = 'build-miniprefix-env/Scripts/python.exe'
 & $py miniprefix/tools/verify_kv_manager_refactor.py --model-dir build-miniprefix-models/smollm2-135m-instruct --before-cpu-worker build-kv-manager-before/miniprefix_worker.exe --cpu-worker build-kv-manager-cuda/miniprefix/miniprefix_worker.exe --before-cuda-worker build-kv-manager-before/miniprefix_cuda_worker.exe --cuda-worker build-kv-manager-cuda/miniprefix/miniprefix_cuda_worker.exe --output benchmark-results/miniprefix/kv-manager-differential.json
 ```
 
-[汇总与证据 SHA256](kv-manager-refactor-verification.json) 保留重构前代码参照、
+[汇总与证据 SHA256](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/kv-manager-refactor-verification.json) 保留重构前代码参照、
 模型/前后 worker 指纹、构建参数和全部验收文件哈希。原 binaries 保存在 Git 忽略的
 工作区构建目录，不将二进制或模型权重加入仓库。
 

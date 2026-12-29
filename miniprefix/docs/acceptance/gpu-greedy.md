@@ -25,7 +25,7 @@ CUPTI 12.5 的独立 runner 微基准对照完整 logits 和 token ID 两种输�
 
 新路径在四行 decode 中耗时最多的间隙类别依次为 GEMM → GEMM、RMSNorm → GEMM、残差加法 → RMSNorm。prefill 的累计间隙主要集中在 GEMM 与 cuBLAS split-K reduction 之间。多数间隙开始时，主机已经进入下一个关联 API。减少算子边界或尝试 CUDA Graph 应优先在这些调用序列上做对照；直接把间隙占比当成可回收的加速空间会高估收益。
 
-每批四行的实测 D2H 从 **786,432 B 降至 16 B**，与模型 49,152 维词表吻合。decode 的设备复制中位数从 71.0 µs 降至 1.1 µs，新增 greedy kernel 本身为 53.1 µs。生成同时消除了主机词表分配、行复制与扫描。独立进程间的 forward 间隙差值不能全归因于采样改动。以 decode 为例，开启 CUPTI 的两路 append 中位数为 15.71 / 7.24 ms，关闭 activity tracing 的独立对照为 13.02 / 10.70 ms。绝对性能以无插桩的持续到达实验为准。[logits 时间线](greedy-trace-logits.tsv.gz) · [greedy 时间线](greedy-trace-greedy.tsv.gz) · [logits 对照](greedy-control-logits.tsv) · [greedy 对照](greedy-control-greedy.tsv)
+每批四行的实测 D2H 从 **786,432 B 降至 16 B**，与模型 49,152 维词表吻合。decode 的设备复制中位数从 71.0 µs 降至 1.1 µs，新增 greedy kernel 本身为 53.1 µs。生成同时消除了主机词表分配、行复制与扫描。独立进程间的 forward 间隙差值不能全归因于采样改动。以 decode 为例，开启 CUPTI 的两路 append 中位数为 15.71 / 7.24 ms，关闭 activity tracing 的独立对照为 13.02 / 10.70 ms。绝对性能以无插桩的持续到达实验为准。[logits 时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-trace-logits.tsv.gz) · [greedy 时间线](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-trace-greedy.tsv.gz) · [logits 对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-control-logits.tsv) · [greedy 对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-control-greedy.tsv)
 
 ## 持续到达对照
 
@@ -40,7 +40,7 @@ CUPTI 12.5 的独立 runner 微基准对照完整 logits 和 token ID 两种输�
 | 24 | 冷 | 25.1 / 22.2 | 184.8 / 309.3 | 13.3 / 10.7 | 328.2 / 393.6 | 191.0 / 193.9 |
 | 24 | 热 | 40.2 / 22.2 | 352.9 / 244.6 | 17.8 / 11.5 | 509.0 / 448.4 | 195.6 / 192.7 |
 
-在每轮 96 请求的轻载对照中，两版均能跟上 10 请求/s，但新版三种模式的 E2E p99 均变长。24 请求/s 时新版三种缓存模式的 TTFT 和 TPOT 中位数均下降，冷缓存的 E2E p99 仍上升。[旧版完整样本](greedy-arrivals-before.jsonl.gz) · [新版完整样本](greedy-arrivals.jsonl.gz)
+在每轮 96 请求的轻载对照中，两版均能跟上 10 请求/s，但新版三种模式的 E2E p99 均变长。24 请求/s 时新版三种缓存模式的 TTFT 和 TPOT 中位数均下降，冷缓存的 E2E p99 仍上升。[旧版完整样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-arrivals-before.jsonl.gz) · [新版完整样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-arrivals.jsonl.gz)
 
 ### 64 请求/s 的饱和容量
 
@@ -52,7 +52,7 @@ CUPTI 12.5 的独立 runner 微基准对照完整 logits 和 token ID 两种输�
 | 冷 | 4.99 / 3.27 | 10.64 / 7.18 | 14.7 / 12.1 | 39.6 / 25.4 | 10.73 / 7.26 | 227.3 / 264.0 | 1.20× |
 | 热 | 5.33 / 3.75 | 12.59 / 9.92 | 17.4 / 14.8 | 39.0 / 36.8 | 12.71 / 10.01 | 216.0 / 275.0 | 1.29× |
 
-九对饱和样本的到达窗口吞吐比均大于 1。各模式三轮比值范围分别为 1.12–1.55×、1.16–1.41×、1.12–1.33×。GPU 未锁频，只有三轮配对，具体幅度随运行波动。过载时的秒级 p99 包含队列累积，只适用于当前到达速率与窗口长度。[旧版完整样本](greedy-capacity-before.jsonl.gz) · [新版完整样本](greedy-capacity.jsonl.gz)
+九对饱和样本的到达窗口吞吐比均大于 1。各模式三轮比值范围分别为 1.12–1.55×、1.16–1.41×、1.12–1.33×。GPU 未锁频，只有三轮配对，具体幅度随运行波动。过载时的秒级 p99 包含队列累积，只适用于当前到达速率与窗口长度。[旧版完整样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-capacity-before.jsonl.gz) · [新版完整样本](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/greedy-capacity.jsonl.gz)
 
 ## 正确性
 

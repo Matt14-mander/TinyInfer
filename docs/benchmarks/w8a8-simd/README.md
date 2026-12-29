@@ -40,7 +40,7 @@ SmolLM2-135M-Instruct，MPFQ G128 INT8 LM Head。Windows、MSVC Release、原生
 
 每进程导出 2 种线程配置 × 3 种提示长度 × 9 个位置（Prefill 末位和后续 8 步固定输入），每个位置 49152 个 FP32 logits。计时轮逐步对比本进程预热结果。9 份二进制输出分别与 P10.4 比较，每份 2654208 个数值逐字节相同。两种线程配置复用相同输入。这项检查验证 W8A8 内核等价性，不衡量相对于 FP32 的模型质量。原始输出 SHA-256 为 `400ae5b6afe5b0e164d0331ba8e603503f80a8fdbb6b99cc84b1ebc8accf514e`。
 
-[原始计时](results.csv) · [汇总和逐位置核验脚本](compare.py)
+[原始计时](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/w8a8-simd/results.csv) · [汇总和逐位置核验脚本](compare.py)
 
 ```powershell
 $d='docs/benchmarks/w8a8-simd'

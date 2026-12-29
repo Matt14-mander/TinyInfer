@@ -1,7 +1,0 @@
-mode,instances,metric,total_MiB
-copy,1,pss,209.35
-copy,2,pss,417.626
-copy,4,pss,833.684
-map,1,pss,212.928
-map,2,pss,218.84
-map,4,pss,230.332

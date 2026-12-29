@@ -46,7 +46,7 @@ CPU 为 i9-13980HX，Ubuntu WSL2，Release 原生指令集。所有对照均在�
 
 ## 冷启动结果
 
-[启动汇总](linux/summary.csv) 中时间单位为 ms，各列独立取统计值。
+[启动汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/summary.csv) 中时间单位为 ms，各列独立取统计值。
 
 | 策略 | TTFT 中位数 | P95 | P99 | 峰值 RSS MiB | 前台等待中位数 |
 |---|---:|---:|---:|---:|---:|
@@ -62,11 +62,11 @@ CPU 为 i9-13980HX，Ubuntu WSL2，Release 原生指令集。所有对照均在�
 
 成本策略每轮计入 30 层，层计算及校验总时间中位数分别为 140.48 和 173.60 ms。
 每轮平均目标窗口的中位数为 2.03，峰值为 2、3、4、6 的轮次分别为 45、56、1、2。
-最慢的三轮峰值均为 2，窗口扩大不足以解释尾延迟。完整记录见 [startup.csv](linux/startup.csv)。
+最慢的三轮峰值均为 2，窗口扩大不足以解释尾延迟。完整记录见 [startup.csv](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/startup.csv)。
 
 ## 持续 Decode 结果
 
-[分组汇总](linux/steady.csv) 中延迟按每 token 的 ms 计。
+[分组汇总](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/steady.csv) 中延迟按每 token 的 ms 计。
 
 | 调度 | 策略 | 中位数 | P95 | P99 | token/s |
 |---|---|---:|---:|---:|---:|
@@ -82,7 +82,7 @@ CPU 为 i9-13980HX，Ubuntu WSL2，Release 原生指令集。所有对照均在�
 
 ### 回退定位
 
-1. [分段结果](linux/blocks.csv) 显示固定窗口相对全量预取的吞吐在自由调度时高
+1. [分段结果](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/blocks.csv) 显示固定窗口相对全量预取的吞吐在自由调度时高
    6.6%，绑核后低 2.7%。模型首轮预热后工作线程退出，非零位置不会再做层校验或
    成本采样。轮换映射后，未复现固定窗口稳定慢于全量预取的现象。
 2. 第一进程两个提示词首次运行分别有 226、148 次主缺页，落在全量预取和成本组。
@@ -91,7 +91,7 @@ CPU 为 i9-13980HX，Ubuntu WSL2，Release 原生指令集。所有对照均在�
    18.41 token/s，成本组与固定组的差距缩至 2.5%。主表保留全部样本。
    三个自由调度进程的综合吞吐从 14.22 到 21.02，绑核从 15.91 到 32.33。
    进程时段与映射轮次同时变化，不能据此断言某一映射位置或绑核造成差异。
-3. [额外派发对照](linux/dispatch.csv) 固定在同一个已预热的 AsyncFixed 上下文，
+3. [额外派发对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/dispatch.csv) 固定在同一个已预热的 AsyncFixed 上下文，
    使用同一份 32+64 输入和相同 Prefill。单线程、原 16 线程池、启用派发采样的
    16 线程池按全部六种排列运行。各组 384 步，吞吐分别为 74.34、48.01、48.19
    token/s。单线程六轮均较快。每 token 有 121 次并行派发，最后一个工作线程
@@ -103,8 +103,8 @@ CPU 为 i9-13980HX，Ubuntu WSL2，Release 原生指令集。所有对照均在�
 
 ## 一致性
 
-416 次首 token 全为 284。四策略各 [975 个参考位置](linux/logits.csv) 的 logits
-均与复制路径逐字节一致。两种调度下的 [9,216 步记录](linux/decode.csv) 每段与
+416 次首 token 全为 284。四策略各 [975 个参考位置](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/logits.csv) 的 logits
+均与复制路径逐字节一致。两种调度下的 [9,216 步记录](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/benchmarks/cost-int4/linux/decode.csv) 每段与
 同进程同输入的首个策略比较，额外派发对照的 1,152 步也与同一参考一致。
 
 ## 复现

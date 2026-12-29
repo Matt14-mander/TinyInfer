@@ -147,7 +147,7 @@ Prepared Metal Model/context、常量一次上传、独立设备激活 arena、�
 冻结目标的 p50 加速比为 1.027/1.029，未达到 1.2；第二轮 p95 比为 1.070，超过 1.05。
 Phase 5.3 保持未验收状态；下一步调查输入/输出传输成本及 p95 波动，随后按相同门槛复测。
 详见 [开发与测量协议](phase5.3.md)、[Mac 性能报告](../benchmarks/mac-metal-phase5.3.md)
-及 [验收状态](../acceptance/phase5.3-verification.json)。本轮不宣称 GPU 端到端加速达标。
+及 [验收状态](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/docs/acceptance/phase5.3-verification.json)。本轮不宣称 GPU 端到端加速达标。
 
 ### Phase 5.3 传输优化复测（2026-10-13）
 

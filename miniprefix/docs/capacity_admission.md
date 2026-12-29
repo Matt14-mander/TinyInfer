@@ -71,8 +71,8 @@ CPU CTest 54/54，CUDA CTest 62/62（要求实际设备）。真实模型容量�
 独立 Transformers FP32/eager 回归通过：54 次 logits 对照、2,654,208 个值、9 次 CUDA 常驻检查。
 `git diff --check` 通过。本次未重新测量性能，也未运行新的 Compute Sanitizer 验收。
 
-证据：[CPU](acceptance/capacity-cpu-tests.log)、[CUDA](acceptance/capacity-cuda-tests.log)、
-[真实容量专项](acceptance/capacity-admission.json)、[独立数值对照](acceptance/capacity-real-model.json)。
+证据：[CPU](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/capacity-cpu-tests.log)、[CUDA](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/capacity-cuda-tests.log)、
+[真实容量专项](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/capacity-admission.json)、[独立数值对照](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/capacity-real-model.json)。
 JSON 保留模型和 worker SHA256，历史验收文件未覆盖。
 
 ## 共享容量基础（第一步，尚未启用共享抵扣）
@@ -175,7 +175,7 @@ verify_capacity_admission.py 新增真实 CPU/CUDA 的冷/热缓存比较：5/7 
 CTest 65/65 通过；真实 SmolLM2-135M 的原容量专项及新增 8 个 CPU/CUDA 冷热案例全部通过。
 5/7 页池热缓存首轮 resident 数为 2，冷缓存为 1，输出与关闭缓存的大池参考一致，清理后
 live_sequences/kv_live_blocks 均归零。模型与最终 worker SHA256 及案例结果见
-[共享准入验收](acceptance/shared-capacity-admission.json)。尚未测量持续到达的性能收益。
+[共享准入验收](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/shared-capacity-admission.json)。尚未测量持续到达的性能收益。
 
 ## 第三步：压力与收益验收
 
