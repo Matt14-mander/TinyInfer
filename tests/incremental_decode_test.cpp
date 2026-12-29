@@ -4,6 +4,7 @@
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 
 #include <fstream>
+#include <iostream>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -1661,7 +1662,7 @@ void dynamic_int8(int group) {
     }
 }
 
-int main() {
+int main() try {
     prefill_vnni_tiles();
     prefill_projection_teams();
     batch_quantization();
@@ -1706,4 +1707,7 @@ int main() {
     stacked({4, 1, 4}, 8);
     check_model("graph_transformer");
     check_model("graph_transformer_h6");
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }

@@ -28,7 +28,8 @@ template <class Error, class F> void rejects(F call) {
 }
 
 void equal(const std::vector<float>& row, const tinyinfer::Tensor& ref) {
-    check(row.size() == ref.numel() && !std::memcmp(row.data(), ref.data(), ref.size_bytes()));
+    if (row.size() != ref.numel() || std::memcmp(row.data(), ref.data(), ref.size_bytes()))
+        throw std::runtime_error("W8A8 runner logits differ from the reference decoder");
 }
 
 class FailOnce final : public tinyinfer::Allocator {

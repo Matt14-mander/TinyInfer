@@ -81,6 +81,14 @@ endif()
 if(TINYINFER_ENABLE_NATIVE_ARCH)
     if(MSVC)
         target_compile_options(tinyinfer PRIVATE /arch:AVX2)
+        # VS 2019 can contract multiply/add under /fp:precise. Preserve the
+        # same rounding in scalar, SIMD, single-request and batched decoders.
+        if(MSVC_VERSION LESS 1930)
+            set_source_files_properties(
+                src/backend/cpu/matmul_kernel.cpp
+                src/backend/cpu/incremental_decode.cpp
+                PROPERTIES COMPILE_OPTIONS "/fp:strict")
+        endif()
         if(TINYINFER_MSVC_INT8_FMA)
             target_compile_definitions(tinyinfer PRIVATE TINYINFER_MSVC_INT8_FMA)
         endif()
