@@ -1036,6 +1036,38 @@ void generation_results(bool cuda) {
         assert(damaged->stats().forward_tokens == 0 && damaged->stats().kv_live_blocks == 0);
     }
 }
+#ifdef MINIPREFIX_ENABLE_CUDA
+void cuda_weight_binding() {
+    for (bool tied : {false, true}) {
+        auto model = weights();
+        if (tied) {
+            model->config.tied = true;
+            model->tensors.erase("lm_head.weight");
+            // The synthetic model normally reserves the last row for failure injection.
+            auto& embedding = model->tensors.at("model.embed_tokens.weight");
+            for (int i = 0; i < model->config.hidden; ++i)
+                embedding.at({15, i}) = 0.0F;
+        }
+        auto cpu = make_cpu_runner(model, 16, {4, 8, 0});
+        cpu->create("ref");
+        const auto prefill = cpu->append("ref", {1, 2, 3});
+        const auto decode = cpu->append("ref", {4});
+        cpu.reset();
+
+        std::weak_ptr<ModelWeights> host = model;
+        auto gpu = make_cuda_runner(std::move(model), 16, {4, 8, 0});
+        assert(host.expired());
+        const auto bytes = gpu->stats().weight_uploaded_bytes;
+        assert(bytes > 0 && bytes == gpu->stats().device_weight_bytes);
+        gpu->create("gpu");
+        same(gpu->append("gpu", {1, 2, 3}), prefill);
+        same(gpu->append("gpu", {4}), decode);
+        assert(gpu->stats().weight_uploaded_bytes == bytes);
+        gpu->release("gpu");
+    }
+}
+#endif
+
 void residual_norm_shapes(bool cuda) {
     for (int width : {8, 272, 576})
         for (int layers : {1, 3}) {
@@ -1167,6 +1199,7 @@ int main(int argc, char** argv) {
         int count = 0;
         if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0)
             return required ? 1 : 77;
+        cuda_weight_binding();
     }
 #else
     assert(!cuda);

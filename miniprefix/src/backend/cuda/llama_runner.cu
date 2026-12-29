@@ -8,8 +8,11 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <limits>
+#include <map>
 #include <math_constants.h>
+#include <optional>
 #include <type_traits>
+#include <vector>
 
 namespace miniprefix {
 namespace {
@@ -141,7 +144,7 @@ __global__ void greedy_kernel(const float* logits, int vocabulary, TokenId* ids)
         ids[blockIdx.x] = indices[0];
 }
 class CudaRunner final : public ModelRunner {
-    std::shared_ptr<ModelWeights> weights_;
+    const ModelConfig config_;
     RunnerStats stats_;
     KVManager kv_;
     CostStats costs_;
@@ -169,17 +172,21 @@ class CudaRunner final : public ModelRunner {
     std::size_t sampled_bytes_ = 0;
     Allocation keys_, values_;
     cuda_detail::StreamBlas execution_;
-    std::map<std::string, std::unique_ptr<Allocation>> parameters_;
+    // Resolve checkpoint names once. Each layer owns its device buffers for the runner lifetime.
+    struct LayerWeights {
+        Allocation input_norm, post_attention_norm;
+        Allocation q, k, v, o;
+        Allocation gate, up, down;
+    };
+    Allocation embedding_, final_norm_, lm_head_;
+    std::vector<LayerWeights> layers_;
     struct BlockTable : Allocation {
         bool dirty = false;
     };
     std::map<RequestId, std::unique_ptr<BlockTable>> block_tables_;
     cuda_detail::Workspace workspace_;
-    float* parameter(const std::string& name) {
-        return parameters_.at(name)->data;
-    }
     void linear(const Allocation& x,
-                const std::string& name,
+                const Allocation& weight,
                 Allocation& out,
                 int rows,
                 int inner,
@@ -192,7 +199,7 @@ class CudaRunner final : public ModelRunner {
                          rows,
                          inner,
                          &alpha,
-                         parameter(name),
+                         weight.data,
                          columns,
                          x.data,
                          inner,
@@ -208,47 +215,30 @@ class CudaRunner final : public ModelRunner {
             batch ? reinterpret_cast<const int* const*>(workspace_.tables.data) : nullptr;
         embedding_kernel<<<(n * c.hidden + 255) / 256, 256, 0, execution_.stream()>>>(
             workspace_.x.data,
-            parameter("model.embed_tokens.weight"),
+            embedding_.data,
             reinterpret_cast<int*>(workspace_.tokens.data),
             n,
             c.hidden);
         for (int l = 0; l < c.layers; ++l) {
-            auto p = "model.layers." + std::to_string(l) + ".";
+            const auto& layer = layers_[l];
             // MLP output from the previous layer is still in projection.
             if (l == 0)
-                rms_kernel<false>
-                    <<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
-                                                         parameter(p + "input_layernorm.weight"),
-                                                         workspace_.norm.data,
-                                                         c.hidden,
-                                                         c.rms_epsilon);
+                rms_kernel<false><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
+                                                                      layer.input_norm.data,
+                                                                      workspace_.norm.data,
+                                                                      c.hidden,
+                                                                      c.rms_epsilon);
             else
-                rms_kernel<true>
-                    <<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
-                                                         parameter(p + "input_layernorm.weight"),
-                                                         workspace_.norm.data,
-                                                         c.hidden,
-                                                         c.rms_epsilon,
-                                                         nullptr,
-                                                         workspace_.projection.data);
-            linear(workspace_.norm,
-                   p + "self_attn.q_proj.weight",
-                   workspace_.q,
-                   n,
-                   c.hidden,
-                   c.hidden);
-            linear(workspace_.norm,
-                   p + "self_attn.k_proj.weight",
-                   workspace_.k,
-                   n,
-                   c.hidden,
-                   c.kv_width());
-            linear(workspace_.norm,
-                   p + "self_attn.v_proj.weight",
-                   workspace_.v,
-                   n,
-                   c.hidden,
-                   c.kv_width());
+                rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
+                                                                     layer.input_norm.data,
+                                                                     workspace_.norm.data,
+                                                                     c.hidden,
+                                                                     c.rms_epsilon,
+                                                                     nullptr,
+                                                                     workspace_.projection.data);
+            linear(workspace_.norm, layer.q, workspace_.q, n, c.hidden, c.hidden);
+            linear(workspace_.norm, layer.k, workspace_.k, n, c.hidden, c.kv_width());
+            linear(workspace_.norm, layer.v, workspace_.v, n, c.hidden, c.kv_width());
             rope_kernel<<<(n * c.heads * c.head_dimension() / 2 + 255) / 256,
                           256,
                           0,
@@ -292,40 +282,19 @@ class CudaRunner final : public ModelRunner {
                                           kv_.config().block_tokens,
                                           positions,
                                           tables);
-            linear(workspace_.attention,
-                   p + "self_attn.o_proj.weight",
-                   workspace_.projection,
-                   n,
-                   c.hidden,
-                   c.hidden);
-            rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(
-                workspace_.x.data,
-                parameter(p + "post_attention_layernorm.weight"),
-                workspace_.norm.data,
-                c.hidden,
-                c.rms_epsilon,
-                nullptr,
-                workspace_.projection.data);
-            linear(workspace_.norm,
-                   p + "mlp.gate_proj.weight",
-                   workspace_.gate,
-                   n,
-                   c.hidden,
-                   c.intermediate);
-            linear(workspace_.norm,
-                   p + "mlp.up_proj.weight",
-                   workspace_.up,
-                   n,
-                   c.hidden,
-                   c.intermediate);
+            linear(workspace_.attention, layer.o, workspace_.projection, n, c.hidden, c.hidden);
+            rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
+                                                                 layer.post_attention_norm.data,
+                                                                 workspace_.norm.data,
+                                                                 c.hidden,
+                                                                 c.rms_epsilon,
+                                                                 nullptr,
+                                                                 workspace_.projection.data);
+            linear(workspace_.norm, layer.gate, workspace_.gate, n, c.hidden, c.intermediate);
+            linear(workspace_.norm, layer.up, workspace_.up, n, c.hidden, c.intermediate);
             swiglu_kernel<<<(n * c.intermediate + 255) / 256, 256, 0, execution_.stream()>>>(
                 workspace_.gate.data, workspace_.up.data, n * c.intermediate);
-            linear(workspace_.gate,
-                   p + "mlp.down_proj.weight",
-                   workspace_.projection,
-                   n,
-                   c.intermediate,
-                   c.hidden);
+            linear(workspace_.gate, layer.down, workspace_.projection, n, c.intermediate, c.hidden);
         }
         const int* last_rows = batch && outputs != n
                                    ? reinterpret_cast<const int*>(workspace_.last_rows.data)
@@ -335,14 +304,13 @@ class CudaRunner final : public ModelRunner {
         const auto offset = batch ? std::size_t(0) : std::size_t(n - 1) * c.hidden;
         rms_kernel<true>
             <<<outputs, 256, 0, execution_.stream()>>>(workspace_.x.data + offset,
-                                                       parameter("model.norm.weight"),
+                                                       final_norm_.data,
                                                        workspace_.norm.data,
                                                        c.hidden,
                                                        c.rms_epsilon,
                                                        last_rows,
                                                        workspace_.projection.data + offset);
-        linear(
-            workspace_.norm, "lm_head.weight", workspace_.logits, outputs, c.hidden, c.vocabulary);
+        linear(workspace_.norm, lm_head_, workspace_.logits, outputs, c.hidden, c.vocabulary);
         check(cudaGetLastError(), "model kernel launch");
     }
     // CUDA events bound the forward stream interval. Host submission overlaps
@@ -394,12 +362,13 @@ class CudaRunner final : public ModelRunner {
             execution_stats_.stream_forward_ns += static_cast<std::uint64_t>(elapsed * 1e6);
         }
     }
-    void upload_parameter(const std::string& name, const tinyinfer::Tensor& input) {
-        auto data = input;
-        data.contiguous();
-        auto memory = std::make_unique<Allocation>();
-        memory->ensure(data.size_bytes(), stats_);
-        check(cudaMemcpyAsync(memory->data,
+    void upload_parameter(Allocation& destination, const tinyinfer::Tensor& input) {
+        std::optional<tinyinfer::Tensor> packed;
+        if (!input.is_contiguous())
+            packed.emplace(input);
+        const auto& data = packed ? *packed : input;
+        destination.ensure(data.size_bytes(), stats_);
+        check(cudaMemcpyAsync(destination.data,
                               data.data<float>(),
                               data.size_bytes(),
                               cudaMemcpyHostToDevice,
@@ -408,39 +377,54 @@ class CudaRunner final : public ModelRunner {
         execution_.synchronize("weight upload completion");
         stats_.weight_uploaded_bytes += data.size_bytes();
         stats_.device_weight_bytes += data.size_bytes();
-        parameters_.emplace(name, std::move(memory));
+    }
+
+    void upload_weights(const ModelWeights& weights) {
+        const auto& embedding = weights.get("model.embed_tokens.weight");
+        upload_parameter(embedding_, embedding);
+        upload_parameter(final_norm_, weights.get("model.norm.weight"));
+        if (config_.tied) {
+            // Transpose a view so only the final upload layout needs materializing.
+            auto head = embedding.is_contiguous() ? embedding.view(embedding.shape())
+                                                  : tinyinfer::Tensor(embedding);
+            head.transpose(0, 1);
+            upload_parameter(lm_head_, head);
+        } else {
+            upload_parameter(lm_head_, weights.get("lm_head.weight"));
+        }
+        for (int l = 0; l < config_.layers; ++l) {
+            auto& layer = layers_[l];
+            const auto prefix = "model.layers." + std::to_string(l) + ".";
+            upload_parameter(layer.input_norm, weights.get(prefix + "input_layernorm.weight"));
+            upload_parameter(layer.post_attention_norm,
+                             weights.get(prefix + "post_attention_layernorm.weight"));
+            upload_parameter(layer.q, weights.get(prefix + "self_attn.q_proj.weight"));
+            upload_parameter(layer.k, weights.get(prefix + "self_attn.k_proj.weight"));
+            upload_parameter(layer.v, weights.get(prefix + "self_attn.v_proj.weight"));
+            upload_parameter(layer.o, weights.get(prefix + "self_attn.o_proj.weight"));
+            upload_parameter(layer.gate, weights.get(prefix + "mlp.gate_proj.weight"));
+            upload_parameter(layer.up, weights.get(prefix + "mlp.up_proj.weight"));
+            upload_parameter(layer.down, weights.get(prefix + "mlp.down_proj.weight"));
+        }
     }
 
 public:
-    CudaRunner(std::shared_ptr<ModelWeights> weights, int context, KvCacheConfig kv)
-        : weights_(std::move(weights)),
-          kv_(kv, config().layers, config().kv_width(), context, config().vocabulary) {
-        if (context < 1 || context > config().context)
+    CudaRunner(const ModelWeights& weights, int context, KvCacheConfig kv)
+        : config_(weights.config),
+          kv_(kv, config_.layers, config_.kv_width(), context, config_.vocabulary),
+          layers_(config_.layers) {
+        if (context < 1 || context > config_.context)
             throw std::invalid_argument("invalid runner context");
         execution_.initialize();
-        try {
-            for (const auto& p : weights_->tensors)
-                upload_parameter(p.first, p.second);
-            if (config().tied) {
-                auto head = weights_->get("model.embed_tokens.weight");
-                head.transpose(0, 1);
-                upload_parameter("lm_head.weight", head);
-            }
-            keys_.ensure(kv_.reserved_bytes() / 2, stats_);
-            values_.ensure(kv_.reserved_bytes() / 2, stats_);
-        } catch (...) {
-            execution_.reset();
-            throw;
-        }
+        upload_weights(weights);
+        keys_.ensure(kv_.reserved_bytes() / 2, stats_);
+        values_.ensure(kv_.reserved_bytes() / 2, stats_);
     }
     ~CudaRunner() override {
         execution_.synchronize_noexcept();
-        block_tables_.clear();
-        parameters_.clear();
-        execution_.reset();
     }
     const ModelConfig& config() const override {
-        return weights_->config;
+        return config_;
     }
     DecodeBatchStats decode_batch_stats() const override {
         return decode_stats_;
@@ -860,6 +844,8 @@ public:
 } // namespace
 std::unique_ptr<ModelRunner>
 make_cuda_runner(std::shared_ptr<ModelWeights> weights, int context, KvCacheConfig kv) {
-    return std::make_unique<CudaRunner>(std::move(weights), context, kv);
+    if (!weights)
+        throw std::invalid_argument("missing CUDA model weights");
+    return std::make_unique<CudaRunner>(*weights, context, kv);
 }
 } // namespace miniprefix
