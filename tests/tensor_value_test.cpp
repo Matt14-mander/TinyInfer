@@ -15,6 +15,23 @@ int main() {
     assert(original.at({0, 0}) == 1.0F);
     assert(copy.at({0, 0}) == 99.0F);
 
+    const auto row = original.narrow(0, 1, 1);
+    assert(row.is_contiguous());
+    auto row_copy = row;
+    assert(row_copy.data() != row.data());
+    assert(row_copy.at(0) == 3.5F && row_copy.at(1) == -4.0F);
+    row_copy.at(0) = 0.0F;
+    assert(row.at(0) == 3.5F);
+
+    const auto column = original.narrow(1, 1, 1);
+    assert(!column.is_contiguous());
+    const auto column_copy = column;
+    assert(column_copy.is_contiguous());
+    assert(column_copy.at(0) == 2.0F && column_copy.at(1) == -4.0F);
+    const auto empty = original.narrow(0, 2, 0);
+    const auto empty_copy = empty;
+    assert(empty_copy.shape() == empty.shape() && empty_copy.size_bytes() == 0);
+
     auto assigned = tinyinfer::Tensor::from_vector({1}, {-1.0F});
     assigned = original;
     assert(assigned.data() != original.data());
@@ -63,6 +80,8 @@ int main() {
     auto* float16_data = static_cast<std::uint16_t*>(float16_tensor.data());
     float16_data[0] = 0x3C00U;  // 1.0
     float16_data[1] = 0xC000U;  // -2.0
+    const auto half_copy = float16_tensor;
+    assert(half_copy.data<std::uint16_t>()[1] == 0xC000U);
     assert(float16_tensor.to_string() == "Tensor(shape=[2], dtype=float16, data=[1, -2])");
     return 0;
 }

@@ -88,19 +88,24 @@ Tensor::Tensor(const Tensor& other)
     const auto bytes = size_bytes();
     const auto allocator = other.storage_.valid() ? other.storage_.allocator() : default_allocator();
     storage_ = Storage(bytes, allocator);
-    if (bytes > 0) {
-        if (other.storage_.valid() && other.storage_.data()) {
-            const auto element_size = size_of(dtype_);
-            const auto* source = static_cast<const unsigned char*>(other.storage_.data());
-            auto* destination = static_cast<unsigned char*>(storage_.data());
-            for (std::size_t logical_index = 0; logical_index < numel(); ++logical_index) {
-                const auto source_offset = other.layout_.storage_offset(logical_index);
-                std::memcpy(destination + logical_index * element_size,
-                            source + source_offset * element_size, element_size);
-            }
-        } else {
-            std::memset(storage_.data(), 0, bytes);
-        }
+    if (bytes == 0) return;
+    if (!other.storage_.valid() || !other.storage_.data()) {
+        std::memset(storage_.data(), 0, bytes);
+        return;
+    }
+
+    // Storage::data() already includes the byte offset of a narrowed view.
+    const auto* source = static_cast<const unsigned char*>(other.storage_.data());
+    auto* destination = static_cast<unsigned char*>(storage_.data());
+    if (other.is_contiguous()) {
+        std::memcpy(destination, source, bytes);
+        return;
+    }
+
+    const auto element_size = size_of(dtype_);
+    for (std::size_t i = 0; i < numel(); ++i) {
+        const auto offset = other.layout_.storage_offset(i);
+        std::memcpy(destination + i * element_size, source + offset * element_size, element_size);
     }
 }
 
@@ -179,27 +184,8 @@ Tensor& Tensor::transpose(std::size_t dimension0, std::size_t dimension1) {
 
 Tensor& Tensor::contiguous() {
     if (is_contiguous()) return *this;
-
-    TensorLayout new_layout(shape());
-    Storage new_storage;
-    const auto bytes = size_bytes();
-    const auto element_size = size_of(dtype_);
-
-    if (bytes > 0) {
-        new_storage = Storage(bytes, allocator());
-        const auto* source = static_cast<const unsigned char*>(storage_.data());
-        auto* destination = static_cast<unsigned char*>(new_storage.data());
-
-        for (std::size_t logical_index = 0; logical_index < numel(); ++logical_index) {
-            const auto source_offset = layout_.storage_offset(logical_index);
-            std::memcpy(destination + logical_index * element_size,
-                        source + source_offset * element_size, element_size);
-        }
-    }
-
-    if (bytes == 0) new_storage = Storage(0, allocator());
-    storage_ = std::move(new_storage);
-    layout_ = std::move(new_layout);
+    Tensor compact(*this);
+    swap(compact);
     return *this;
 }
 
