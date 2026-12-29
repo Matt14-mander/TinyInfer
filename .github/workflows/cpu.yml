@@ -1,0 +1,36 @@
+name: CPU Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configure CPU and MiniPrefix
+        run: >-
+          cmake -S . -B build-ci -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DTINYINFER_BUILD_MINIPREFIX=ON
+          -DTINYINFER_BUILD_TESTS=ON
+          -DTINYINFER_BUILD_EXAMPLES=ON
+          -DTINYINFER_ENABLE_CUDA=OFF
+          -DTINYINFER_ENABLE_METAL=OFF
+      - name: Build
+        run: cmake --build build-ci --parallel 2
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure --no-tests=error
