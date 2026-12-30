@@ -104,5 +104,61 @@ std::size_t Workspace::bytes() const {
            gate.bytes + up.bytes + logits.bytes + tokens.bytes + positions.bytes + tables.bytes +
            last_rows.bytes;
 }
+
+DecodeGraphs::~DecodeGraphs() {
+    reset();
+}
+
+void DecodeGraphs::reset() noexcept {
+    for (auto& slot : slots_) {
+        if (slot.exec)
+            cudaGraphExecDestroy(slot.exec);
+        slot = {};
+    }
+}
+
+void DecodeGraphs::run(cudaStream_t stream,
+                       int rows,
+                       const Workspace& workspace,
+                       ExecutionStats& stats,
+                       const std::function<void()>& forward) {
+    // Workspace allocations only grow. Any pointer replacement strictly
+    // increases this total, even if a previous ensure() failed partway.
+    if (captured_bytes_ != workspace.bytes()) {
+        reset();
+        captured_bytes_ = workspace.bytes();
+    }
+    auto& slot = slots_.at(rows - 1);
+    if (!slot.warm) {
+        // Resolve lazy cuBLAS and kernel initialization outside capture.
+        forward();
+        slot.warm = true;
+        return;
+    }
+    if (!slot.exec) {
+        cudaGraph_t graph = nullptr;
+        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal),
+              "begin decode graph capture");
+        try {
+            forward();
+        } catch (...) {
+            // Even an invalidated capture must be ended before KV rollback
+            // synchronizes this stream. Preserve the original exception.
+            cudaStreamEndCapture(stream, &graph);
+            if (graph)
+                cudaGraphDestroy(graph);
+            throw;
+        }
+        check(cudaStreamEndCapture(stream, &graph), "end decode graph capture");
+        cudaGraphExec_t exec = nullptr;
+        const auto status = cudaGraphInstantiate(&exec, graph, 0);
+        cudaGraphDestroy(graph);
+        check(status, "instantiate decode graph");
+        slot.exec = exec;
+        ++stats.graph_captures;
+    }
+    check(cudaGraphLaunch(slot.exec, stream), "launch decode graph");
+    ++stats.graph_launches;
+}
 } // namespace cuda_detail
 } // namespace miniprefix

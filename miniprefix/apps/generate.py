@@ -16,6 +16,8 @@ def main():
                         choices=("cpu", "cpu-w8a8", "cpu-w8a8-paged", "cuda", "cuda-fp16", "cuda-bf16"),
                         help="cuda uses FP32. cuda-fp16 and cuda-bf16 use FP16 paged KV.")
     parser.add_argument("--prompt", required=True)
+    parser.add_argument("--cuda-graphs", action="store_true",
+                        help="Replay CUDA Graphs for repeated small decode batches")
     parser.add_argument("--raw", action="store_true", help="Do not apply model chat template")
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--context", type=int, default=512)
@@ -34,7 +36,8 @@ def main():
               tokenizer.apply_chat_template([{"role": "user", "content": args.prompt}], add_generation_prompt=True))
     with NativeEngine(args.worker, args.model_dir / "model.mpf", args.backend, args.context,
                       chunk_size=args.chunk_size, block_tokens=args.block_tokens, kv_blocks=args.kv_blocks,
-                      prefix_cache_blocks=args.prefix_cache_blocks, dense_kv_bytes=args.dense_kv_bytes) as engine:
+                      prefix_cache_blocks=args.prefix_cache_blocks, dense_kv_bytes=args.dense_kv_bytes,
+                      cuda_graphs=args.cuda_graphs) as engine:
         preparation_ms = (time.perf_counter_ns() - prepare) / 1e6
         start = time.perf_counter_ns()
         engine.submit("request", prompt, args.max_new_tokens)
@@ -60,6 +63,8 @@ def main():
                   "text": tokenizer.decode(output, skip_special_tokens=True), "finish_reason": finish,
                   "preparation_ms": preparation_ms, "elapsed_ms": elapsed, "token_times_ms": times,
                   "ttft_ms": times[0] if times else None, "stats": engine.stats()}
+        if args.cuda_graphs:
+            result["graph_stats"] = engine.graph_stats()
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         else:

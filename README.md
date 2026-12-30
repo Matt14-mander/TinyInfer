@@ -42,6 +42,7 @@ flowchart TB
 - **共享 CPU 线程池**允许多个独立的 `DecodeContext` 并发提交投影和 Attention 任务。提交线程计入池的并行上限，空闲线程可立即接手其他请求。支持 Linux 绑核与 macOS QoS 偏好。[调度机制与并发实测](docs/benchmarks/shared-thread-pool/README.md)
 - **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。生成时 GPU 直接选取 token，每个输出行只回传一个 ID。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
 - **CUDA 混合精度**在加载时转换权重，通过 `cublasGemmEx` 执行投影和输出头。残差、RoPE、在线 Softmax 与 logits 保留 FP32。两条半精度路径共用 FP16 分页 KV，页数相同时，KV 预留空间和等长尾页复制量都减半。[精度分工与 Tensor Core 验证](miniprefix/docs/cuda_precision.md)
+- **CUDA Graph Decode** 可按批量大小缓存并重放前向计算。每步更新 token、位置和页表地址，支持请求换序、跨页写入和共享尾页 COW。通过 `--cuda-graphs` 开启。[捕获边界与 CUPTI 实测](miniprefix/docs/cuda_decode_graphs.md)
 
 ## 关键量化指标
 
@@ -49,7 +50,7 @@ flowchart TB
 
 ### CUDA 混合精度的显存与首 token 延迟
 
-同一份 SmolLM2 权重，每页 16 个 token，共 128 页。4 个请求同时到达，每条输入 32 个 token、输出 16 个 token。关闭前缀缓存，每种精度预热 2 轮、交替测量 30 轮。延迟包含本地 IPC，排除加载与分词。[实验方法、单请求对照和 CUPTI 记录说明](miniprefix/docs/cuda_precision.md)
+以下基线使用默认的逐算子提交方式（Eager）。同一份 SmolLM2 权重，每页 16 个 token，共 128 页。4 个请求同时到达，每条输入 32 个 token、输出 16 个 token。关闭前缀缓存，每种精度预热 2 轮、交替测量 30 轮。延迟包含本地 IPC，排除加载与分词。[实验方法、单请求对照和 CUPTI 记录说明](miniprefix/docs/cuda_precision.md)
 
 | 后端 | 设备权重（MiB） | KV 池预留（MiB） | TTFT 中位数（ms） | TPOT 中位数（ms） | 输出吞吐中位数（tok/s） |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -58,6 +59,18 @@ flowchart TB
 | `cuda-bf16` | 310.57 | 45 | 8.96 | 8.48 | 469.72 |
 
 设备权重和 KV 池各缩小 **50%**，TTFT 中位数分别降低 **23.1% 和 23.6%**。吞吐波动较大，逐轮与 FP32 配对后，吞吐比中位数分别为 0.97× 和 0.99×，未观察到稳定加速。另用 48 个固定预测位置比较 logits，FP16 和 BF16 与 FP32 的 Top-1 分别一致 48 次和 47 次。
+
+### CUDA Graph 对 Decode 吞吐的影响
+
+保持上表的四请求负载，另做 30 轮六组配对实验，同轮重测 Eager 和 Graph。下表的 TPOT 和吞吐均为中位数，最后两列取逐轮吞吐比的中位数。
+
+| 精度 | Eager → Graph TPOT（ms） | Eager → Graph 输出吞吐（tok/s） | Graph / 同精度 Eager | Graph / FP32 Graph |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 | 7.98 → 5.32 | 499.87 → 718.63 | 1.44× | 1.00× |
+| FP16 | 7.96 → 4.28 | 506.13 → 896.51 | 1.74× | **1.25×** |
+| BF16 | 7.97 → 4.33 | 507.77 → 882.93 | 1.73× | **1.23×** |
+
+FP16 的主机前向提交时间从 6.33 降至 0.19 ms。独立 CUPTI 追踪中，每步仍执行 454 个 GPU 内核，流内核间间隙占比从 52.82% 降至 2.28%。结果支持发射与调度开销限制了小批量 Decode，实际显存带宽利用率仍待测量。Graph 默认关闭，首次捕获成本不计入稳态数据。[正确性、计时范围和复现方法](miniprefix/docs/cuda_decode_graphs.md)
 
 ### CPU 量化对吞吐与内存的影响
 

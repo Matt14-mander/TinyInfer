@@ -196,6 +196,7 @@ template <class Scalar> class CudaRunner final : public ModelRunner {
     };
     std::map<RequestId, std::unique_ptr<BlockTable>> block_tables_;
     cuda_detail::Workspace workspace_;
+    std::unique_ptr<cuda_detail::DecodeGraphs> graphs_;
     void linear(const Allocation& x,
                 const Allocation& weight,
                 Allocation& out,
@@ -360,8 +361,13 @@ template <class Scalar> class CudaRunner final : public ModelRunner {
     // CUDA events bound the forward stream interval. Host submission overlaps
     // it. The outer wall timer includes pageable logits D2H and completion.
     template <class T>
-    void forward_download(
-        int rows, int start, const int* table, bool batch, int outputs, std::vector<T>& host) {
+    void forward_download(int rows,
+                          int start,
+                          const int* table,
+                          bool batch,
+                          int outputs,
+                          bool decode,
+                          std::vector<T>& host) {
         using Clock = std::chrono::steady_clock;
         Clock::time_point begin, submitted;
         if (forward_events_) {
@@ -369,7 +375,14 @@ template <class Scalar> class CudaRunner final : public ModelRunner {
             check(cudaEventRecord(forward_events_->begin, execution_.stream()),
                   "forward timer begin");
         }
-        forward(rows, start, table, batch, outputs);
+        if (graphs_ && decode && rows <= cuda_detail::DecodeGraphs::max_rows) {
+            // Never capture a host position or a particular request's block table.
+            graphs_->run(execution_.stream(), rows, workspace_, execution_stats_, [&] {
+                forward(rows, 0, nullptr, true, rows);
+            });
+        } else {
+            forward(rows, start, table, batch, outputs);
+        }
         if (forward_events_) {
             submitted = Clock::now();
             check(cudaEventRecord(forward_events_->end, execution_.stream()), "forward timer end");
@@ -480,12 +493,14 @@ template <class Scalar> class CudaRunner final : public ModelRunner {
     }
 
 public:
-    CudaRunner(const ModelWeights& weights, int context, KvCacheConfig kv)
+    CudaRunner(const ModelWeights& weights, int context, KvCacheConfig kv, CudaDecodeMode decode)
         : config_(weights.config),
           kv_(kv, config_.layers, config_.kv_width(), context, config_.vocabulary, sizeof(Kv)),
           layers_(config_.layers) {
         if (context < 1 || context > config_.context)
             throw std::invalid_argument("invalid runner context");
+        if (decode == CudaDecodeMode::Graph)
+            graphs_ = std::make_unique<cuda_detail::DecodeGraphs>();
         execution_.initialize(mixed ? CUBLAS_DEFAULT_MATH : CUBLAS_PEDANTIC_MATH);
         upload_weights(weights);
         keys_.ensure(kv_.reserved_bytes() / 2, stats_);
@@ -628,6 +643,8 @@ public:
         std::vector<T> result(std::is_same_v<T, TokenId> ? 1 : c.vocabulary);
         const auto original_blocks = append.original_blocks();
         auto& table_state = *block_tables_.at(id);
+        const auto* table = reinterpret_cast<const int*>(table_state.data);
+        const bool indirect = graphs_ && n == 1;
         const bool timed = cost_timing_ && bool(append.tail_copy());
         if (append.tail_copy())
             ++costs_.cow_pages;
@@ -652,7 +669,21 @@ public:
                       "upload block table entries");
                 stats_.block_table_uploaded_bytes += bytes;
             }
-            workspace_.ensure(n, c, stats_, false, 1, mixed);
+            workspace_.ensure(n, c, stats_, indirect, 1, mixed);
+            if (indirect) {
+                check(cudaMemcpyAsync(workspace_.positions.data,
+                                      &state.used,
+                                      sizeof(int),
+                                      cudaMemcpyHostToDevice,
+                                      execution_.stream()),
+                      "upload decode position");
+                check(cudaMemcpyAsync(workspace_.tables.data,
+                                      &table,
+                                      sizeof(table),
+                                      cudaMemcpyHostToDevice,
+                                      execution_.stream()),
+                      "upload decode table pointer");
+            }
             check(cudaMemcpyAsync(workspace_.tokens.data,
                                   tokens.data(),
                                   tokens.size() * sizeof(TokenId),
@@ -660,8 +691,7 @@ public:
                                   execution_.stream()),
                   "upload input tokens");
             stats_.token_uploaded_bytes += tokens.size() * sizeof(TokenId);
-            forward_download(
-                n, state.used, reinterpret_cast<const int*>(table_state.data), false, 1, result);
+            forward_download(n, state.used, table, false, 1, indirect, result);
             if (timed) {
                 float milliseconds = 0;
                 check(cudaEventElapsedTime(&milliseconds, copy_events_->begin, copy_events_->end),
@@ -805,7 +835,7 @@ public:
                                       execution_.stream()),
                       "batch output indices");
             stats_.token_uploaded_bytes += rows * sizeof(int);
-            forward_download(static_cast<int>(rows), 0, nullptr, true, n, flat);
+            forward_download(static_cast<int>(rows), 0, nullptr, true, n, pure_decode, flat);
             for (const auto& t : timing)
                 if (t) {
                     float ms = 0;
@@ -875,11 +905,12 @@ public:
 std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights> weights,
                                               int context,
                                               KvCacheConfig kv,
-                                              CudaPrecision precision) {
+                                              CudaPrecision precision,
+                                              CudaDecodeMode decode) {
     if (!weights)
         throw std::invalid_argument("missing CUDA model weights");
     if (precision == CudaPrecision::FP32)
-        return std::make_unique<CudaRunner<float>>(*weights, context, kv);
+        return std::make_unique<CudaRunner<float>>(*weights, context, kv, decode);
     int device = 0, major = 0;
     check(cudaGetDevice(&device), "get CUDA device");
     check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device),
@@ -887,12 +918,12 @@ std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights> weig
     if (precision == CudaPrecision::FP16) {
         if (major < 7)
             throw std::invalid_argument("cuda-fp16 requires compute capability 7.0 or higher");
-        return std::make_unique<CudaRunner<__half>>(*weights, context, kv);
+        return std::make_unique<CudaRunner<__half>>(*weights, context, kv, decode);
     }
     if (precision == CudaPrecision::BF16) {
         if (major < 8)
             throw std::invalid_argument("cuda-bf16 requires compute capability 8.0 or higher");
-        return std::make_unique<CudaRunner<__nv_bfloat16>>(*weights, context, kv);
+        return std::make_unique<CudaRunner<__nv_bfloat16>>(*weights, context, kv, decode);
     }
     throw std::invalid_argument("unknown CUDA precision");
 }

@@ -183,10 +183,10 @@ void transcript() {
     std::getline(in, remaining);
     assert(remaining == "UNKNOWN");
     std::istringstream query(
-        "DECODE_STATS\nEXEC_TIMING 1\nEXEC_STATS\nEXEC_TIMING 0\nEXEC_TIMING 2\n");
+        "DECODE_STATS\nGRAPH_STATS\nEXEC_TIMING 1\nEXEC_STATS\nEXEC_TIMING 0\nEXEC_TIMING 2\n");
     std::ostringstream reply;
     protocol::serve(engine, query, reply);
-    assert(reply.str() == "OK 0 0 0\nOK\nOK 0 0 0 0 0\nOK\nERROR invalid timing flag\n");
+    assert(reply.str() == "OK 0 0 0\nOK 0 0\nOK\nOK 0 0 0 0 0\nOK\nERROR invalid timing flag\n");
 }
 void scheduling_stats_wire() {
     EngineConfig cfg{8, 8, 8, 16};

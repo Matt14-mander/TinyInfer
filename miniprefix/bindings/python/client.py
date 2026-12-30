@@ -8,7 +8,7 @@ from collections import deque
 class NativeEngine:
     def __init__(self, worker, model, backend="cpu", context=512, batch_size=2, token_budget=32, chunk_size=16,
                  block_tokens=16, kv_blocks=128, prefix_cache_blocks=0, max_waiting_requests=1024, max_event_slots=65536,
-                 history_capacity=4096, history_ttl_ms=300000, dense_kv_bytes=None):
+                 history_capacity=4096, history_ttl_ms=300000, dense_kv_bytes=None, cuda_graphs=False):
         limits=(max_waiting_requests,max_event_slots,history_capacity,history_ttl_ms)
         if any(type(n) is not int or n<0 or n>2147483647 for n in limits) or not all(limits[:2]):
             raise ValueError("invalid lifecycle limits")
@@ -17,6 +17,12 @@ class NativeEngine:
             if backend != "cpu-w8a8" or type(dense_kv_bytes) is not int or not 0 <= dense_kv_bytes < 2**64:
                 raise ValueError("dense_kv_bytes requires cpu-w8a8 and unsigned bytes")
             extra.append(str(dense_kv_bytes))
+        if type(cuda_graphs) is not bool:
+            raise ValueError("cuda_graphs must be bool")
+        if cuda_graphs:
+            if backend not in ("cuda", "cuda-fp16", "cuda-bf16"):
+                raise ValueError("cuda_graphs requires a CUDA backend")
+            extra.append("--cuda-graphs")
         self.history_capacity,self.history_ttl_ms=history_capacity,history_ttl_ms
         self.history=deque();self.next_handle=1
         self.process = subprocess.Popen([str(Path(worker).resolve()), str(Path(model).resolve()), backend,
@@ -159,6 +165,12 @@ class NativeEngine:
         if type(enabled) is not bool:
             raise ValueError("enabled must be bool")
         self._command(["EXEC_TIMING", int(enabled)])
+
+    def graph_stats(self):
+        values = self._command(["GRAPH_STATS"])
+        if len(values) != 2:
+            raise RuntimeError("invalid CUDA graph stats")
+        return dict(captures=values[0], launches=values[1])
 
     def execution_stats(self):
         fields = ("forwards", "forward_download_ns", "host_forward_ns", "stream_forward_ns", "admission_plan_ns")

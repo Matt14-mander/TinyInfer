@@ -80,14 +80,17 @@ uint64_t now() {
 int main(int argc, char** argv) {
     try {
         if (argc < 3)
-            throw std::invalid_argument(
-                "usage: launch_trace MODEL logits|greedy [--control] [--fp16|--bf16]");
+            throw std::invalid_argument("usage: launch_trace MODEL logits|greedy [--control] "
+                                        "[--fp16|--bf16] [--cuda-graphs]");
         bool trace = true;
         auto precision = CudaPrecision::FP32;
+        auto decode = CudaDecodeMode::Eager;
         for (int i = 3; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--control" && trace)
                 trace = false;
+            else if (arg == "--cuda-graphs" && decode == CudaDecodeMode::Eager)
+                decode = CudaDecodeMode::Graph;
             else if (arg == "--fp16" && precision == CudaPrecision::FP32)
                 precision = CudaPrecision::FP16;
             else if (arg == "--bf16" && precision == CudaPrecision::FP32)
@@ -98,7 +101,8 @@ int main(int argc, char** argv) {
         std::string mode = argv[2];
         if (mode != "logits" && mode != "greedy")
             throw std::invalid_argument("unknown output mode");
-        auto runner = make_cuda_runner(ModelWeights::load(argv[1]), 128, {16, 128, 0}, precision);
+        auto runner =
+            make_cuda_runner(ModelWeights::load(argv[1]), 128, {16, 128, 0}, precision, decode);
         std::vector<Range> ranges;
         if (trace)
             check(cuptiActivityRegisterCallbacks(allocate, collect));
@@ -117,12 +121,19 @@ int main(int argc, char** argv) {
                     chunks.push_back({std::to_string(row),
                                       std::vector<TokenId>(step ? 1 : 8, 10 + row),
                                       step != 0});
+                const auto before = runner->execution_stats();
                 const auto start = now();
                 const bool ok = mode == "greedy" ? bool(runner->append_generation_batch(chunks))
                                                  : bool(runner->append_batch(chunks));
                 const auto end = now();
                 if (!ok)
                     throw std::runtime_error("unexpected batch fallback");
+                if (repeat >= 0 && decode == CudaDecodeMode::Graph) {
+                    const auto after = runner->execution_stats();
+                    if (after.graph_launches - before.graph_launches != (step ? 1u : 0u) ||
+                        after.graph_captures != before.graph_captures)
+                        throw std::runtime_error("unexpected graph capture or replay count");
+                }
                 if (repeat >= 0)
                     ranges.push_back({step ? "decode4" : "prefill32", start, end});
             }

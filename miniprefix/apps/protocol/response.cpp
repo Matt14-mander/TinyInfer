@@ -40,6 +40,9 @@ void stats(std::ostream& out, const RunnerStats& s) {
         << s.kv_cached_blocks << ' ' << s.kv_cache_only_blocks << ' ' << s.prefix_hits << ' '
         << s.prefix_misses << ' ' << s.prefix_reused_tokens << ' ' << s.prefix_evictions << '\n';
 }
+void graph_stats(std::ostream& out, const ExecutionStats& s) {
+    out << "OK " << s.graph_captures << ' ' << s.graph_launches << '\n';
+}
 void execution_stats(std::ostream& out, const ExecutionStats& s) {
     out << "OK " << s.forwards << ' ' << s.forward_download_ns << ' ' << s.host_forward_ns << ' '
         << s.stream_forward_ns << ' ' << s.admission_plan_ns << '\n';

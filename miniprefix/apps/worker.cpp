@@ -31,12 +31,15 @@ std::optional<std::string> setting(const char* name) {
 
 int main(int argc, char** argv) {
     try {
+        const bool graphs = argc > 4 && std::string_view(argv[argc - 1]) == "--cuda-graphs";
+        if (graphs)
+            --argc;
         if (argc < 4 || argc > 15)
             throw std::invalid_argument(
                 "usage: miniprefix_worker MODEL "
                 "cpu|cpu-w8a8|cpu-w8a8-paged|cuda|cuda-fp16|cuda-bf16 CONTEXT [BATCH "
                 "TOKENS CHUNK BLOCK_TOKENS KV_BLOCKS PREFIX_BLOCKS MAX_WAITING EVENT_SLOTS "
-                "HISTORY_CAPACITY HISTORY_TTL_MS DENSE_KV_BYTES]");
+                "HISTORY_CAPACITY HISTORY_TTL_MS DENSE_KV_BYTES] [--cuda-graphs]");
         const int context = std::stoi(argv[3]);
         std::unique_ptr<ModelRunner> runner;
         KvCacheConfig kv;
@@ -47,6 +50,8 @@ int main(int argc, char** argv) {
         if (argc > 9)
             kv.prefix_cache_blocks = std::stoi(argv[9]);
         const std::string backend = argv[2];
+        if (graphs && backend != "cuda" && backend != "cuda-fp16" && backend != "cuda-bf16")
+            throw std::invalid_argument("--cuda-graphs requires a CUDA backend");
         DenseKvConfig dense;
         if (argc == 15) {
             std::string_view value(argv[14]);
@@ -84,7 +89,8 @@ int main(int argc, char** argv) {
             const auto precision = backend == "cuda-fp16"   ? CudaPrecision::FP16
                                    : backend == "cuda-bf16" ? CudaPrecision::BF16
                                                             : CudaPrecision::FP32;
-            runner = make_cuda_runner(ModelWeights::load(argv[1]), context, kv, precision);
+            const auto mode = graphs ? CudaDecodeMode::Graph : CudaDecodeMode::Eager;
+            runner = make_cuda_runner(ModelWeights::load(argv[1]), context, kv, precision, mode);
         }
 #endif
         else

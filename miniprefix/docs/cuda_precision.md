@@ -90,6 +90,8 @@ TTFT 从本轮首次提交前计至各请求首个 token 到达，TPOT 为各请
 
 四请求下，FP16 和 BF16 各有 27/30 轮的批内 TTFT 中位数低于同轮 FP32。吞吐比先在每轮内用混合精度吞吐除以 FP32 吞吐，再取分位数，和直接相除两列中位数有差异。两种负载的配对吞吐比四分位区间都跨过 1。当前证据支持节省显存和缩短首 token 等待时间，尚不能说明 Decode 吞吐稳定提升。
 
+以上数据使用逐算子提交。后续[CUDA Graph 配对实验](cuda_decode_graphs.md)在保持精度与编译选项不变的条件下，分别测量提交开销和半精度收益。
+
 ### Tensor Core 路径验证
 
 cuBLAS 根据矩阵形状、数据类型和设备选择内核，详见 [NVIDIA cuBLAS Tensor Core Usage](https://docs.nvidia.com/cuda/archive/12.5.1/cublas/index.html#tensor-core-usage)。

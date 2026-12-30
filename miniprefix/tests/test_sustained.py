@@ -51,6 +51,16 @@ class SustainedMeasurements(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             engine.execution_stats()
 
+    def test_graph_counters(self):
+        engine = NativeEngine.__new__(NativeEngine)
+        engine._command = lambda fields: [2, 30] if fields == ["GRAPH_STATS"] else []
+        self.assertEqual(engine.graph_stats(), dict(captures=2, launches=30))
+        engine._command = lambda _: [2]
+        with self.assertRaises(RuntimeError):
+            engine.graph_stats()
+        with self.assertRaises(ValueError):
+            NativeEngine("worker", "model", backend="cpu", cuda_graphs=True)
+
     def test_schedule_counters(self):
         engine = NativeEngine.__new__(NativeEngine)
         engine._command = lambda fields: list(range(18)) if fields == ["SCHEDULING_STATS"] else []

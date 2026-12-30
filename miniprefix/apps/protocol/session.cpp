@@ -64,6 +64,9 @@ int serve(Engine& engine, std::istream& in, std::ostream& out) {
             case Kind::ExecutionStats:
                 execution_stats(out, engine.execution_stats());
                 break;
+            case Kind::GraphStats:
+                graph_stats(out, engine.execution_stats());
+                break;
             case Kind::CostStats:
                 cost_stats(out, engine.runner().cost_stats());
                 break;

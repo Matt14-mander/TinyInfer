@@ -59,6 +59,34 @@ void allocation(bool sanitizer) {
                stats.device_allocations == 2);
     }
 }
+void interrupted_capture() {
+    StreamBlas engine;
+    engine.initialize();
+    RunnerStats stats;
+    Workspace work;
+    work.ensure(1, config(), stats, true);
+    ExecutionStats counts;
+    DecodeGraphs graphs;
+    const auto stream = engine.stream();
+    auto submit = [&] { check(cudaMemsetAsync(work.x.data, 0, work.x.bytes, stream), "zero"); };
+    graphs.run(stream, 1, work, counts, submit);
+    engine.synchronize("warmup");
+    bool caught = false;
+    try {
+        graphs.run(stream, 1, work, counts, [&] {
+            submit();
+            throw std::logic_error("interrupt capture");
+        });
+    } catch (const std::logic_error&) {
+        caught = true;
+    }
+    cudaStreamCaptureStatus status;
+    check(cudaStreamIsCapturing(stream, &status), "check capture");
+    assert(caught && status == cudaStreamCaptureStatusNone && !counts.graph_captures);
+    graphs.run(stream, 1, work, counts, submit);
+    engine.synchronize("retry capture");
+    assert(counts.graph_captures == 1 && counts.graph_launches == 1);
+}
 void workspace() {
     RunnerStats stats;
     Workspace work;
@@ -195,6 +223,7 @@ int main(int argc, char** argv) {
     try {
         allocation(sanitizer);
         workspace();
+        interrupted_capture();
         execution_resources();
         std::cout << "CUDA resource lifecycle and workspace tests passed" << std::endl;
         return 0;

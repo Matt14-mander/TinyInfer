@@ -10,6 +10,9 @@
 元素计数，设备分配和二维复制的 pitch、width 按实际类型换算为字节。
 详见[混合精度与实测](../../../docs/cuda_precision.md)。
 
+第五个参数 `CudaDecodeMode` 默认为 `Eager`。`Graph` 使用工作区里的设备位置和页表指针数组，
+让同一宽度的 Decode 复用一份执行图。图先于工作区和权重销毁。[重放边界与实测](../../../docs/cuda_decode_graphs.md)
+
 分页 KV 常驻 GPU。KVManager 管理序列、页池与前缀引用，后端负责设备页表和完成同步。
 完整页复用只需更新页号，写入共享尾页前执行[跨层合并复制](../../../docs/merged_cuda_cow.md)。
 追加异常时先同步再回滚，防止在途 kernel 使用已回收页面。
@@ -42,6 +45,4 @@ prefill、前缀共享、decode、release/退出经 Compute Sanitizer memcheck �
 table 的增量更新。设备资源与 completion 优先复用 TinyInfer::cuda；模型专用 kernel
 放在此处，通用设备能力扩展进入 TinyInfer backend。
 
-首批交付：与 ModelRunner 一致的设备执行边界和真实设备数值对照。M3 验收必须证明
-warm step 不再上传完整 KV pool。异步重叠/CUDA Graph 等在稳定基线后增加。
-构建服从 TINYINFER_ENABLE_CUDA；CPU-only 配置不读取 CUDA header 或要求 SDK。
+构建服从 `TINYINFER_ENABLE_CUDA`。CPU-only 配置不读取 CUDA header 或要求 SDK。

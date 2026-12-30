@@ -1109,6 +1109,88 @@ void cuda_mixed_overflow(CudaPrecision precision) {
     assert(retry && std::get<TokenId>(retry->at(0)) == 0 && std::get<TokenId>(retry->at(1)) == 0);
 }
 
+void cuda_decode_graphs() {
+    int device = 0;
+    cudaDeviceProp properties{};
+    assert(cudaGetDevice(&device) == cudaSuccess);
+    assert(cudaGetDeviceProperties(&properties, device) == cudaSuccess);
+    for (auto precision : {CudaPrecision::FP32, CudaPrecision::FP16, CudaPrecision::BF16}) {
+        if ((precision == CudaPrecision::FP16 && properties.major < 7) ||
+            (precision == CudaPrecision::BF16 && properties.major < 8))
+            continue;
+        auto model = weights();
+        if (precision != CudaPrecision::FP32)
+            for (int i = 0; i < model->config.hidden; ++i)
+                model->tensors.at("model.embed_tokens.weight").at({15, i}) = 0.0F;
+        auto eager = make_cuda_runner(model, 32, {4, 32, 16}, precision);
+        auto graph = make_cuda_runner(model, 32, {4, 32, 16}, precision, CudaDecodeMode::Graph);
+        for (auto* runner : {eager.get(), graph.get()}) {
+            runner->create("a");
+            runner->create("b");
+            runner->append("a", {1, 2, 3});
+            runner->append("b", {4, 5, 6, 7, 8});
+        }
+        assert(graph->execution_stats().graph_launches == 0);
+        // The two rows change order and cross page boundaries at different steps.
+        for (int step = 0; step < 5; ++step) {
+            std::vector<DecodeInput> inputs = {{"a", 3 + step}, {"b", 9 - step}};
+            if (step % 2)
+                std::reverse(inputs.begin(), inputs.end());
+            auto actual = graph->append_decode_batch(inputs);
+            auto expected = eager->append_decode_batch(inputs);
+            assert(actual && expected && *actual == *expected);
+        }
+        assert(graph->execution_stats().graph_captures == 1);
+        assert(graph->execution_stats().graph_launches == 4);
+        for (int i = 0; i < 3; ++i)
+            assert(graph->append("a", {i}) == eager->append("a", {i}));
+        assert(graph->execution_stats().graph_captures == 2);
+        for (auto* runner : {eager.get(), graph.get()}) {
+            runner->release("b");
+            runner->create("fork");
+            runner->fork_sequence("a", "fork");
+        }
+        if (precision == CudaPrecision::FP32) {
+            auto before = graph->stats();
+            rejects([&] { graph->append("fork", {15}); });
+            assert(graph->stats().forward_tokens == before.forward_tokens);
+            assert(graph->stats().kv_live_blocks == before.kv_live_blocks);
+        }
+        assert(graph->append_generation("fork", {6}) == eager->append_generation("fork", {6}));
+        assert(graph->append("a", {4}) == eager->append("a", {4}));
+        // Force workspace reallocation via a larger, uncaptured prefill.
+        const std::vector<TokenId> prompt(12, 7);
+        assert(graph->append("fork", prompt) == eager->append("fork", prompt));
+        assert(graph->execution_stats().graph_captures == 2);
+        for (int i = 0; i < 3; ++i)
+            assert(graph->append("fork", {i}) == eager->append("fork", {i}));
+        assert(graph->execution_stats().graph_captures == 3);
+        assert(eager->execution_stats().graph_launches == 0);
+        assert(graph->stats().forward_tokens == eager->stats().forward_tokens);
+
+        // Mixed chunks and teams above the graph limit must still batch eagerly.
+        const auto before = graph->execution_stats();
+        std::vector<DecodeInput> wide;
+        for (int i = 0; i < 9; ++i) {
+            const auto id = std::to_string(i);
+            wide.push_back({id, i});
+            for (auto* runner : {eager.get(), graph.get()}) {
+                runner->create(id);
+                runner->append(id, {1, 2});
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            const std::vector<BatchInput> mixed = {{"0", {1, 2}}, {"1", {3}, true}};
+            auto chunks = graph->append_batch(mixed);
+            assert(chunks && chunks == eager->append_batch(mixed));
+            auto rows = graph->append_decode_batch(wide);
+            assert(rows && rows == eager->append_decode_batch(wide));
+        }
+        assert(graph->execution_stats().graph_captures == before.graph_captures);
+        assert(graph->execution_stats().graph_launches == before.graph_launches);
+    }
+}
+
 void cuda_mixed_precision() {
     int device = 0;
     cudaDeviceProp properties{};
@@ -1317,6 +1399,7 @@ int main(int argc, char** argv) {
             return required ? 1 : 77;
         cuda_weight_binding();
         cuda_mixed_precision();
+        cuda_decode_graphs();
     }
 #else
     assert(!cuda);

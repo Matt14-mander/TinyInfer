@@ -73,6 +73,8 @@ Command parse(const std::string& line) {
         return {Kind::DecodeStats};
     if (op == "EXEC_STATS")
         return {Kind::ExecutionStats};
+    if (op == "GRAPH_STATS")
+        return {Kind::GraphStats};
     if (op == "COST_TIMING" || op == "EXEC_TIMING") {
         Command c{op == "COST_TIMING" ? Kind::CostTiming : Kind::ExecutionTiming};
         c.id = integer(in);

@@ -1,13 +1,16 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
+#include <functional>
 
 namespace tinyinfer::mpfx {
 struct ModelConfig;
 }
 namespace miniprefix {
 struct RunnerStats;
+struct ExecutionStats;
 using tinyinfer::mpfx::ModelConfig;
 namespace cuda_detail {
 void check(cudaError_t status, const char* what);
@@ -58,6 +61,31 @@ struct Workspace {
                 int output_rows = 0,
                 bool mixed = false);
     std::size_t bytes() const;
+};
+
+// One graph per small decode width. Captures reference only runner-owned
+// allocations; request-specific addresses are loaded from device memory.
+class DecodeGraphs {
+public:
+    static constexpr int max_rows = 8;
+    DecodeGraphs() = default;
+    DecodeGraphs(const DecodeGraphs&) = delete;
+    DecodeGraphs& operator=(const DecodeGraphs&) = delete;
+    ~DecodeGraphs();
+    void run(cudaStream_t stream,
+             int rows,
+             const Workspace& workspace,
+             ExecutionStats& stats,
+             const std::function<void()>& forward);
+
+private:
+    struct Slot {
+        cudaGraphExec_t exec = nullptr;
+        bool warm = false;
+    };
+    std::array<Slot, max_rows> slots_{};
+    std::size_t captured_bytes_ = 0;
+    void reset() noexcept;
 };
 } // namespace cuda_detail
 } // namespace miniprefix

@@ -16,6 +16,7 @@ enum class Kind {
     Stats,
     SampleBytes,
     ExecutionStats,
+    GraphStats,
     ExecutionTiming,
     CostStats,
     CostTiming,

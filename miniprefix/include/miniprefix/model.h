@@ -26,6 +26,8 @@ struct RunnerStats {
 struct ExecutionStats {
     std::uint64_t forwards = 0, forward_download_ns = 0, host_forward_ns = 0, stream_forward_ns = 0;
     std::uint64_t admission_plan_ns = 0; // Filled by Engine.
+    // Independent of event timing. Launches include the first run of each captured graph.
+    std::uint64_t graph_captures = 0, graph_launches = 0;
 };
 struct DecodeBatchStats {
     std::size_t batches = 0, rows = 0, fallbacks = 0;
@@ -149,9 +151,11 @@ make_cpu_runner(std::shared_ptr<ModelWeights>, int context, KvCacheConfig kv = {
 #ifdef MINIPREFIX_ENABLE_CUDA
 // Both mixed modes store paged K/V in FP16 and return FP32 logits.
 enum class CudaPrecision { FP32, FP16, BF16 };
+enum class CudaDecodeMode { Eager, Graph };
 std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights>,
                                               int context,
                                               KvCacheConfig kv = {},
-                                              CudaPrecision precision = CudaPrecision::FP32);
+                                              CudaPrecision precision = CudaPrecision::FP32,
+                                              CudaDecodeMode decode = CudaDecodeMode::Eager);
 #endif
 } // namespace miniprefix
