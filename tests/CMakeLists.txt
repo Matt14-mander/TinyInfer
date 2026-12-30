@@ -1,3 +1,7 @@
+add_test(NAME tinyinfer_project_version
+    COMMAND "${CMAKE_COMMAND}" "-DEXPECTED_VERSION=${PROJECT_VERSION}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/project_version_test.cmake")
+
 add_executable(tinyinfer_tests scaffold_test.cpp)
 target_link_libraries(tinyinfer_tests PRIVATE TinyInfer::tinyinfer)
 add_test(NAME tinyinfer_tests COMMAND tinyinfer_tests)

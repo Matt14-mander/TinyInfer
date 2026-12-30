@@ -41,7 +41,7 @@ class CpuRunner final : public ModelRunner {
     bool cost_timing_ = false;
     std::vector<float> keys_, values_;
     std::map<std::string, std::unique_ptr<tinyinfer::cpu::PackedMatMulRhs>> packed_;
-    RunnerStats stats_;
+
     Tensor linear(const Tensor& x, const std::string& name) {
         auto& packed = packed_[name];
         if (!packed) {
@@ -217,7 +217,8 @@ public:
         kv_.clear();
     }
     RunnerStats stats() const override {
-        auto result = stats_;
+        // KVManager counts forward_tokens once, when append.commit() succeeds.
+        RunnerStats result{};
         result.update_kv_stats(kv_.stats());
         return result;
     }

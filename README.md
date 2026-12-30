@@ -2,7 +2,7 @@
 
 TinyInfer 是一个用 C++17 实现的单机 **LLM 推理与 Serving 引擎**。**MiniPrefix** 负责多请求调度、分页 KV 管理与前缀复用，CPU 和 CUDA 后端执行模型计算。当前用 **SmolLM2-135M-Instruct** 验证从文本输入到逐 token 生成的完整路径。
 
-[系统架构](#系统架构) · [核心特性](#核心特性) · [关键量化指标](#关键量化指标) · [快速开始](#快速开始) · [源码与文档](#源码与文档)
+源码版本 [v0.5.0](CMakeLists.txt) · [系统架构](#系统架构) · [核心特性](#核心特性) · [关键量化指标](#关键量化指标) · [快速开始](#快速开始) · [源码与文档](#源码与文档)
 
 ## 系统架构
 
@@ -148,7 +148,10 @@ with NativeEngine(worker, model, backend="cpu-w8a8-paged", context=128,
             print(event["request_id"], event["token_id"], event["finish_reason"])
     stats = engine.stats()
     print(stats["prefix_hits"], stats["prefix_reused_tokens"])  # 1 38
+    print(stats["forward_tokens"])  # 44
 ```
+
+`forward_tokens` 累计实际完成前向计算并提交到 KV 的输入 token 数。第一次请求处理 41 个，第二次复用 38 个，只计算剩下的 3 个。两次请求都在采样后结束，生成的 token 没有再送入模型。
 
 </details>
 

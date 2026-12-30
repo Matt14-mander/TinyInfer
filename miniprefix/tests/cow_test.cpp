@@ -492,10 +492,12 @@ void runner([[maybe_unused]] bool cuda) {
             std::vector<TokenId> history(length);
             for (int i = 0; i < length; ++i)
                 history[i] = i + 1;
+            const auto prior_tokens = r->stats().forward_tokens;
             r->append("a", history);
             r->fork_sequence("a", "b");
             oracle->append("ref", history);
             const auto before = r->stats();
+            assert(before.forward_tokens == prior_tokens + history.size());
             if (fail) {
                 rejects([&] {
                     r->append("b",
@@ -533,12 +535,16 @@ void partial_cache([[maybe_unused]] bool cuda) {
     };
     auto r = make({4, 8, 8});
     auto oracle = make_cpu_runner(w, 16, {4, 8, 0});
+    std::size_t forwarded = 0;
+    assert(r->stats().forward_tokens == 0);
     for (int length : {1, 3, 4, 7, 8}) {
         std::vector<TokenId> history(length);
         for (int i = 0; i < length; ++i)
             history[i] = i + 1;
         r->create("source");
         r->append("source", history);
+        forwarded += history.size();
+        assert(r->stats().forward_tokens == forwarded);
         r->cache_prefix("source");
         // Match both a cached partial page and an interior prefix of a full page.
         for (int common : {1, length}) {
@@ -547,11 +553,14 @@ void partial_cache([[maybe_unused]] bool cuda) {
             r->create("target");
             assert(r->reuse_prefix("target", prompt) == std::size_t(common));
             const auto before = r->stats();
+            assert(before.forward_tokens == forwarded);
             rejects([&] { r->append("target", {15}); });
             assert(r->stats().forward_tokens == before.forward_tokens &&
                    r->stats().kv_live_blocks == before.kv_live_blocks);
             oracle->create("ref");
             same(r->append("target", {10}), oracle->append("ref", prompt));
+            ++forwarded;
+            assert(r->stats().forward_tokens == forwarded);
             r->release("target");
             oracle->clear();
         }
@@ -559,8 +568,10 @@ void partial_cache([[maybe_unused]] bool cuda) {
         assert(r->reuse_prefix("identical", history) == std::size_t(length - 1));
         oracle->create("ref");
         same(r->append("identical", {history.back()}), oracle->append("ref", history));
+        ++forwarded; // An exact hit still recomputes the last token for logits.
         r->clear();
         oracle->clear();
+        assert(r->stats().forward_tokens == forwarded);
         assert(r->stats().kv_live_blocks == 0 && r->stats().block_table_device_bytes == 0);
     }
     // All capacity is reserved. Cache-only sharing must become exclusive when

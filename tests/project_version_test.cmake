@@ -1,0 +1,6 @@
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../README.md" readme)
+set(version_link "[v${EXPECTED_VERSION}](CMakeLists.txt)")
+string(FIND "${readme}" "${version_link}" position)
+if(position EQUAL -1)
+    message(FATAL_ERROR "README.md must show the CMake project version as ${version_link}")
+endif()
