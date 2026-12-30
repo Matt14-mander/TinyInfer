@@ -1,4 +1,4 @@
-name: CPU Release
+name: CPU CI
 
 on:
   push:
@@ -13,42 +13,92 @@ concurrency:
   group: cpu-release-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CPU_OPTIONS: >-
+    -DTINYINFER_BUILD_MINIPREFIX=ON
+    -DTINYINFER_BUILD_TESTS=ON
+    -DTINYINFER_BUILD_EXAMPLES=ON
+    -DTINYINFER_ENABLE_CUDA=OFF
+    -DTINYINFER_ENABLE_METAL=OFF
+
 jobs:
   build-and-test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC Release
+            os: ubuntu-24.04
+            configure: -G Ninja -DCMAKE_BUILD_TYPE=Release
+          - name: macOS AppleClang Release
+            os: macos-latest
+            configure: -G Ninja -DCMAKE_BUILD_TYPE=Release
+          # Native AVX2 exercises the VS 2019 /fp:strict decoder path with v142.
+          - name: Windows MSVC v142 Release
+            os: windows-2022
+            configure: -G "Visual Studio 17 2022" -A x64 -T v142 -DTINYINFER_ENABLE_NATIVE_ARCH=ON
+          - name: Windows MSVC v143 Release
+            os: windows-2022
+            configure: -G "Visual Studio 17 2022" -A x64 -T v143 -DTINYINFER_ENABLE_NATIVE_ARCH=ON
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Configure CPU and MiniPrefix
-        run: >-
-          cmake -S . -B build-ci -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DTINYINFER_BUILD_MINIPREFIX=ON
-          -DTINYINFER_BUILD_TESTS=ON
-          -DTINYINFER_BUILD_EXAMPLES=ON
-          -DTINYINFER_ENABLE_CUDA=OFF
-          -DTINYINFER_ENABLE_METAL=OFF
+        run: cmake -S . -B build-ci ${{ matrix.configure }} ${{ env.CPU_OPTIONS }}
       - name: Build
-        run: cmake --build build-ci --parallel 2
-      - name: Test
-        run: ctest --test-dir build-ci --output-on-failure --no-tests=error
+        run: cmake --build build-ci --config Release --parallel 2
+      - name: Run all CPU and MiniPrefix tests
+        run: ctest --test-dir build-ci -C Release --output-on-failure --no-tests=error
 
-  macos-thread-pool:
-    runs-on: macos-latest
-    timeout-minutes: 15
+  sanitizers:
+    name: Linux ASan + UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Configure CPU tests
-        run: >-
-          cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release
-          -DTINYINFER_BUILD_TESTS=ON -DTINYINFER_BUILD_EXAMPLES=OFF
-      - name: Build thread pool tests
-        run: cmake --build build-ci --parallel 3 --target tinyinfer_thread_pool_tests
-      - name: Test shared decode and thread QoS
-        run: >-
-          ctest --test-dir build-ci -R '^tinyinfer_thread_pool_tests$'
-          --output-on-failure --no-tests=error
+      - name: Configure instrumented CPU and MiniPrefix build
+        env:
+          CXXFLAGS: -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
+        run: cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Debug ${{ env.CPU_OPTIONS }}
+      - name: Build
+        run: cmake --build build-ci --parallel 2
+      - name: Run all tests with leak detection and fatal sanitizer errors
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-ci --output-on-failure --no-tests=error
+
+  format:
+    name: clang-format 18
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check all MiniPrefix C++ and CUDA sources
+        shell: bash
+        run: |
+          clang-format-18 --version
+          git ls-files -z -- 'miniprefix/*.cpp' 'miniprefix/*.cc' 'miniprefix/*.cxx' \
+            'miniprefix/*.h' 'miniprefix/*.hpp' 'miniprefix/*.cu' 'miniprefix/*.cuh' |
+            xargs -0 clang-format-18 --dry-run --Werror
+      - name: Check changed lines in the rest of the repository
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          # A manual run or a new branch has no previous push SHA.
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA=HEAD^
+          fi
+          git-clang-format-18 --binary clang-format-18 --diff \
+            --extensions cpp,cc,cxx,h,hpp,cu,cuh,mm,inl \
+            "$BASE_SHA" HEAD -- . ':(exclude)miniprefix/**'

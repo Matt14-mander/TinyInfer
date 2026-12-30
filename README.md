@@ -170,6 +170,13 @@ with NativeEngine(worker, model, backend="cpu-w8a8-paged", context=128,
 
 </details>
 
+## 持续集成
+
+[CPU CI](.github/workflows/cpu.yml) 在每次向 `main` 推送或提交 PR 时运行，也支持手动触发。
+Linux GCC、macOS AppleClang 和 Windows MSVC v142 / v143 均构建 Release 并运行完整的 CPU 与 MiniPrefix 测试。Windows 开启 AVX2，覆盖 v142 的 `/fp:strict` 精度回归。
+
+Linux 另跑启用 ASan 和 UBSan 的 Debug 构建，检测到内存泄漏或未定义行为时测试失败。格式检查使用 clang-format 18，覆盖 `miniprefix/` 下的全部 C++ 和 CUDA 源文件及头文件，其他目录检查本次修改的代码行。GPU 执行路径仍需在对应硬件上单独验证。
+
 ## 源码与文档
 
 | 主题 | 入口 |
