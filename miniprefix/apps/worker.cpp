@@ -5,8 +5,30 @@
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 using namespace miniprefix;
+
+namespace {
+std::optional<std::string> setting(const char* name) {
+#ifdef _MSC_VER
+    char* buffer = nullptr;
+    if (_dupenv_s(&buffer, nullptr, name) != 0)
+        throw std::runtime_error(std::string("failed to read ") + name);
+    std::unique_ptr<char, decltype(&std::free)> value(buffer, std::free);
+    if (value)
+        return std::string(value.get());
+#else
+    if (const char* value = std::getenv(name))
+        return std::string(value);
+#endif
+    return std::nullopt;
+}
+} // namespace
+
 int main(int argc, char** argv) {
     try {
         if (argc < 4 || argc > 15)
@@ -42,8 +64,7 @@ int main(int argc, char** argv) {
             auto model =
                 load_mpfx_decoder(argv[1], context, WeightLayout::Int8Panel64, {64, false});
             model.plan.preinterleave_w8a8();
-            const auto* setting = std::getenv("MINIPREFIX_CPU_POLICY");
-            const std::string_view policy = setting ? setting : "blocking";
+            const auto policy = setting("MINIPREFIX_CPU_POLICY").value_or("blocking");
             if (policy != "blocking" && policy != "adaptive")
                 throw std::invalid_argument("MINIPREFIX_CPU_POLICY requires blocking or adaptive");
             auto pool =
@@ -90,23 +111,23 @@ int main(int argc, char** argv) {
             config.history_capacity = bound(12);
         if (argc > 13)
             config.history_ttl_ms = bound(13);
-        if (const auto* target = std::getenv("MINIPREFIX_DECODE_TARGET_US")) {
-            const auto end = target + std::string_view(target).size();
-            const auto parsed = std::from_chars(target, end, config.decode_target_us);
+        if (const auto target = setting("MINIPREFIX_DECODE_TARGET_US")) {
+            const auto end = target->data() + target->size();
+            const auto parsed = std::from_chars(target->data(), end, config.decode_target_us);
             if (parsed.ec != std::errc{} || parsed.ptr != end)
                 throw std::invalid_argument(
                     "MINIPREFIX_DECODE_TARGET_US requires unsigned microseconds");
         }
-        if (const auto* mode = std::getenv("MINIPREFIX_JOINT_LATENCY")) {
-            if (std::string_view(mode) == "1")
+        if (const auto mode = setting("MINIPREFIX_JOINT_LATENCY")) {
+            if (*mode == "1")
                 config.joint_latency = true;
-            else if (std::string_view(mode) != "0")
+            else if (*mode != "0")
                 throw std::invalid_argument("MINIPREFIX_JOINT_LATENCY requires 0 or 1");
         }
-        if (const auto* mode = std::getenv("MINIPREFIX_AUTO_LATENCY")) {
-            if (std::string_view(mode) == "1")
+        if (const auto mode = setting("MINIPREFIX_AUTO_LATENCY")) {
+            if (*mode == "1")
                 config.auto_latency = true;
-            else if (std::string_view(mode) != "0")
+            else if (*mode != "0")
                 throw std::invalid_argument("MINIPREFIX_AUTO_LATENCY requires 0 or 1");
         }
         Engine engine(std::move(runner), config);

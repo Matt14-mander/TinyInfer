@@ -244,8 +244,9 @@ void run(Session& s,
     std::vector<ThreadPool::DispatchSample> delays;
     for (int step = -1; step < steps; ++step) {
         auto before = engine.runner().decode_batch_stats();
-        auto initial = step >= 0 ? switches.sample() : std::optional<std::uint64_t>{};
+        std::optional<std::uint64_t> initial;
         if (step >= 0) {
+            initial = switches.sample();
             s.pool->begin_dispatch_profile(512);
             frequency.begin();
         }

@@ -26,8 +26,8 @@ enum class Kind {
 struct Command {
     Kind kind;
     int id = 0;
-    Request request;
-    std::vector<TokenId> input;
+    Request request{};
+    std::vector<TokenId> input{};
 };
 // Protocol v3 deliberately accepts trailing fields and preserves validation order.
 Command parse(const std::string& line);

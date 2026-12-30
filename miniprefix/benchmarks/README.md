@@ -1,5 +1,16 @@
 # 性能与前缀复用实验
 
+原生基准、压力测试和性能分析程序默认不构建。已有 MiniPrefix 构建目录可按下列命令开启并编译指定目标。
+
+```sh
+cmake -S . -B build-miniprefix -DTINYINFER_BUILD_MINIPREFIX=ON -DTINYINFER_BUILD_BENCHMARKS=ON
+cmake --build build-miniprefix --target miniprefix_stress miniprefix_prefix_index_bench
+```
+
+`miniprefix_attention_bench` 还需要 `TINYINFER_ENABLE_CUDA=ON`。
+`miniprefix_launch_trace` 另需设置 `MINIPREFIX_CUPTI_ROOT`。关闭基准时不会查找 CUPTI。
+Python 对照脚本若只调用 Worker，可单独构建 Worker。
+
 CPU W8A8 的跨版本比较使用 `prefill_acceptance.py` 交替运行两个构建。
 `cpu_sustained.py --track-prefill` 记录纯 Prefill、混合批次和回退次数，两个 Worker 都需要支持 PREFILL_STATS。
 见 [P11.7 复现命令与结果](../../docs/benchmarks/cpu-prefill-acceptance/README.md)。

@@ -93,7 +93,7 @@ TTFT 从本轮首次提交前计至各请求首个 token 到达，TPOT 为各请
 ### Tensor Core 路径验证
 
 cuBLAS 根据矩阵形状、数据类型和设备选择内核，详见 [NVIDIA cuBLAS Tensor Core Usage](https://docs.nvidia.com/cuda/archive/12.5.1/cublas/index.html#tensor-core-usage)。
-可选的 [CUPTI 追踪工具](../benchmarks/launch_trace.cpp)直接记录设备内核名。配置时追加 `-DMINIPREFIX_CUPTI_ROOT=<CUPTI 安装目录>`，确保动态库可加载。
+可选的 [CUPTI 追踪工具](../benchmarks/launch_trace.cpp)直接记录设备内核名。配置时追加 `-DTINYINFER_BUILD_BENCHMARKS=ON` 和 `-DMINIPREFIX_CUPTI_ROOT=<CUPTI 安装目录>`，确保动态库可加载。
 
 ```sh
 cmake --build build-mixed --target miniprefix_launch_trace

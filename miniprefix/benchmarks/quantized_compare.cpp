@@ -671,7 +671,7 @@ int main(int argc, char** argv) try {
     }
     const auto stats = runner->stats();
     if (texts != 3 || stats.live_sequences || stats.live_kv_bytes ||
-        stats.forward_tokens != 6 * length + (prefix ? 3 * (54 + 49) : 0))
+        stats.forward_tokens != 6 * std::size_t(length) + (prefix ? 3 * (54 + 49) : 0))
         throw std::runtime_error("missing inputs or wrong lifecycle counters");
     if (paged && (stats.kv_live_blocks || stats.kv_peak_blocks != 28))
         throw std::runtime_error("unexpected page use");

@@ -625,9 +625,9 @@ void parallel_prefill(const MpfxDecoder& model) {
     for (std::size_t i = 0; i < seed.size(); ++i)
         seed[i] = (i * 17) % 101;
     for (std::size_t i = 0; i < left.size(); ++i)
-        left[i] = i + 1;
+        left[i] = static_cast<TokenId>(i) + 1;
     for (std::size_t i = 0; i < right.size(); ++i)
-        right[i] = 91 - i;
+        right[i] = 91 - static_cast<TokenId>(i);
     // Compare one large Dense append against token-by-token evaluation.
     // A future key leaking into any earlier query changes the second layer.
     {

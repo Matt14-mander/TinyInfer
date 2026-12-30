@@ -47,7 +47,7 @@ Windows 每轮采集进程 PrivateUsage（私有提交量）及 WorkingSetSize�
 
 ## 构建与复现
 
-开启既有 `TINYINFER_BUILD_MINIPREFIX` 构建 `miniprefix_stress`；CUDA build 同时支持 cpu/cuda，
+同时开启 `TINYINFER_BUILD_MINIPREFIX` 和 `TINYINFER_BUILD_BENCHMARKS` 后可构建 `miniprefix_stress`。CUDA build 同时支持 cpu/cuda，
 CPU-only build 只支持 cpu。没有下载模型或新增运行时 Python 包。
 
 ```text

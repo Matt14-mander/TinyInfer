@@ -3,7 +3,7 @@ project(TinyInfer VERSION 0.3.0 LANGUAGES CXX)
 
 option(TINYINFER_BUILD_EXAMPLES "Build TinyInfer examples" ON)
 option(TINYINFER_BUILD_TESTS "Build TinyInfer tests" ON)
-option(TINYINFER_BUILD_BENCHMARKS "Build TinyInfer benchmarks" OFF)
+option(TINYINFER_BUILD_BENCHMARKS "Build TinyInfer and MiniPrefix benchmarks and profiling tools" OFF)
 option(TINYINFER_BUILD_MINIPREFIX "Build experimental MiniPrefix Llama engine and worker" OFF)
 option(TINYINFER_ENABLE_METAL "Build optional macOS Metal backend" OFF)
 option(TINYINFER_METAL_REQUIRE_DEVICE "Fail Metal tests if no GPU is visible" OFF)
@@ -11,6 +11,19 @@ option(TINYINFER_ENABLE_NATIVE_ARCH "Enable host-specific CPU instructions" OFF)
 option(TINYINFER_MSVC_INT8_FMA "Use fused W8A32 dot products on MSVC AVX2 (changes rounding)" OFF)
 option(TINYINFER_ENABLE_CUDA "Build native CUDA resources and toolchain probe" OFF)
 option(TINYINFER_CUDA_REQUIRE_DEVICE "Fail native CUDA tests without a device" OFF)
+
+# Link privately so project warnings and host CPU requirements stay out of
+# downstream targets. C++ flags must not be passed to the CUDA compiler.
+add_library(tinyinfer_build_options INTERFACE)
+if(MSVC)
+    target_compile_options(tinyinfer_build_options INTERFACE
+        "$<$<COMPILE_LANGUAGE:CXX>:/W4>"
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${TINYINFER_ENABLE_NATIVE_ARCH}>>:/arch:AVX2>")
+else()
+    target_compile_options(tinyinfer_build_options INTERFACE
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>"
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${TINYINFER_ENABLE_NATIVE_ARCH}>>:-march=native>")
+endif()
 
 add_library(tinyinfer
     src/core/memory/allocator.cpp
@@ -66,41 +79,30 @@ add_library(tinyinfer
     src/backend/cpu/thread_pool.cpp
 )
 find_package(Threads REQUIRED)
-target_link_libraries(tinyinfer PUBLIC Threads::Threads)
+target_link_libraries(tinyinfer PUBLIC Threads::Threads PRIVATE tinyinfer_build_options)
 add_library(TinyInfer::tinyinfer ALIAS tinyinfer)
 target_compile_features(tinyinfer PUBLIC cxx_std_17)
 target_include_directories(tinyinfer PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_include_directories(tinyinfer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-if(MSVC)
-    target_compile_options(tinyinfer PRIVATE /W4)
-else()
-    target_compile_options(tinyinfer PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-if(TINYINFER_ENABLE_NATIVE_ARCH)
-    if(MSVC)
-        target_compile_options(tinyinfer PRIVATE /arch:AVX2)
-        # VS 2019 can contract multiply/add under /fp:precise. Preserve the
-        # same rounding in scalar, SIMD, single-request and batched decoders.
-        if(MSVC_VERSION LESS 1930)
-            set_source_files_properties(
-                src/backend/cpu/matmul_kernel.cpp
-                src/backend/cpu/incremental_decode.cpp
-                PROPERTIES COMPILE_OPTIONS "/fp:strict")
-        endif()
-        if(TINYINFER_MSVC_INT8_FMA)
-            target_compile_definitions(tinyinfer PRIVATE TINYINFER_MSVC_INT8_FMA)
-        endif()
-    else()
-        target_compile_options(tinyinfer PRIVATE -march=native)
+if(MSVC AND TINYINFER_ENABLE_NATIVE_ARCH)
+    # VS 2019 can contract multiply/add under /fp:precise. Preserve the
+    # same rounding in scalar, SIMD, single-request and batched decoders.
+    if(MSVC_VERSION LESS 1930)
+        set_source_files_properties(
+            src/backend/cpu/matmul_kernel.cpp
+            src/backend/cpu/incremental_decode.cpp
+            PROPERTIES COMPILE_OPTIONS "/fp:strict")
+    endif()
+    if(TINYINFER_MSVC_INT8_FMA)
+        target_compile_definitions(tinyinfer PRIVATE TINYINFER_MSVC_INT8_FMA)
     endif()
 endif()
 
 # SDK-free preparation metadata; this is not an executable CUDA backend.
 add_library(tinyinfer_cuda_contract src/backend/cuda/operator_contract.cpp)
 add_library(TinyInfer::cuda_contract ALIAS tinyinfer_cuda_contract)
-target_link_libraries(tinyinfer_cuda_contract PUBLIC TinyInfer::tinyinfer)
+target_link_libraries(tinyinfer_cuda_contract PUBLIC TinyInfer::tinyinfer PRIVATE tinyinfer_build_options)
 target_compile_features(tinyinfer_cuda_contract PUBLIC cxx_std_17)
 
 if(TINYINFER_ENABLE_CUDA)
@@ -109,15 +111,10 @@ if(TINYINFER_ENABLE_CUDA)
     add_library(tinyinfer_cuda src/backend/cuda/cuda_runtime.cpp src/backend/cuda/kernels.cu
         src/backend/cuda/execution_plan.cpp)
     add_library(TinyInfer::cuda ALIAS tinyinfer_cuda)
-    target_link_libraries(tinyinfer_cuda PUBLIC TinyInfer::tinyinfer PRIVATE tinyinfer_cuda_contract CUDA::cudart CUDA::cublas)
+    target_link_libraries(tinyinfer_cuda PUBLIC TinyInfer::tinyinfer PRIVATE tinyinfer_build_options tinyinfer_cuda_contract CUDA::cudart CUDA::cublas)
     set_target_properties(tinyinfer_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES CUDA_RUNTIME_LIBRARY Shared)
     target_compile_options(tinyinfer_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
     target_compile_features(tinyinfer_cuda PUBLIC cxx_std_17)
-    if(MSVC)
-        target_compile_options(tinyinfer_cuda PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4>)
-    else()
-        target_compile_options(tinyinfer_cuda PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
-    endif()
 endif()
 
 if(TINYINFER_ENABLE_METAL)

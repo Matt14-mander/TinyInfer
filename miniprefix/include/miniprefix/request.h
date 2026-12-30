@@ -16,7 +16,7 @@ enum class FinishReason { Eos, Length, Cancelled, Error, Timeout };
 
 struct GenerationOptions {
     std::uint32_t max_new_tokens = 32;
-    std::optional<TokenId> eos_token_id;
+    std::optional<TokenId> eos_token_id = std::nullopt;
     // M1-M4 use greedy decoding. Sampling options belong here when supported.
 };
 

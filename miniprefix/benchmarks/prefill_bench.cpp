@@ -100,7 +100,7 @@ Sample run(const MpfxDecoder& model,
     auto mem = std::make_shared<Memory>();
     auto batch = profile ? std::make_shared<DecodeBatchProfile>() : nullptr;
     auto single = profile ? std::make_shared<DecodeProfile>() : nullptr;
-    const int blocks = (model.plan.context_limit() + 15) / 16;
+    const auto blocks = static_cast<int>((model.plan.context_limit() + 15) / 16);
     // Historical operator and attention comparisons must not include joint dispatch.
     const auto dispatch = compare ? PrefillDispatch::Separate : default_prefill_policy.dispatch;
     auto runner =

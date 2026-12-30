@@ -91,22 +91,22 @@ public:
 
     void
     begin_append(std::size_t committed, const std::int32_t* tokens, std::size_t count) override {
-        auto& manager = pool_.manager;
-        if (txn_ || std::size_t(manager.sequence(id_).used) != committed)
+        auto& kv = pool_.manager;
+        if (txn_ || std::size_t(kv.sequence(id_).used) != committed)
             throw std::logic_error("paged decoder length mismatch");
         // The manager snapshots real IDs and reserves all physical pages before
         // the first projection. Append's destructor rolls back on any exception.
         std::unique_ptr<KVManager::Append> pending;
         if (!pool_.prepared.empty()) {
             const auto& next = *pool_.prepared.back();
-            if (&next.sequence() != &manager.sequence(id_) || next.tokens().size() != count ||
+            if (&next.sequence() != &kv.sequence(id_) || next.tokens().size() != count ||
                 !std::equal(next.tokens().begin(), next.tokens().end(), tokens))
                 throw std::logic_error("out of order batch transaction");
             pending = std::move(pool_.prepared.back());
             pool_.prepared.pop_back();
         } else {
             pending.reset(new KVManager::Append(
-                manager.prepare_append(id_, std::vector<TokenId>(tokens, tokens + count))));
+                kv.prepare_append(id_, std::vector<TokenId>(tokens, tokens + count))));
         }
         if (pending->tail_copy()) {
             // The old lease stays pinned until commit. Copy only the valid rows

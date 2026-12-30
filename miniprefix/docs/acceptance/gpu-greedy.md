@@ -68,7 +68,7 @@ python miniprefix/benchmarks/sustained.py --worker NEW --reference-worker OLD --
 python miniprefix/benchmarks/sustained.py --summarize capacity.gz
 ```
 
-使用 CUDA 12.5 构建并将 CUPTI 的动态库目录加入运行时搜索路径。对 CUDA 构建目录指定 `-DMINIPREFIX_CUPTI_ROOT=<CUPTI 解压目录>`，构建 `miniprefix_launch_trace`。普通 worker 构建无需 CUPTI。
+使用 CUDA 12.5 构建并将 CUPTI 的动态库目录加入运行时搜索路径。对 CUDA 构建目录指定 `-DTINYINFER_BUILD_BENCHMARKS=ON` 和 `-DMINIPREFIX_CUPTI_ROOT=<CUPTI 解压目录>`，构建 `miniprefix_launch_trace`。普通 worker 构建无需 CUPTI。
 
 ```text
 miniprefix_launch_trace MODEL.mpf logits > logits.tsv

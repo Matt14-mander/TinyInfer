@@ -95,7 +95,7 @@ void metadata() {
 }
 // Fail after one layer's real K/V copy; the backend must finish outstanding
 // device work before the transaction releases either source or destination.
-void payload(bool cuda, bool merged = false) {
+void payload([[maybe_unused]] bool cuda, bool merged = false) {
     KVManager m({4, 4, 0}, 2, 3, 16, 100);
     m.create("a");
     m.create("b");
@@ -234,7 +234,7 @@ void payload(bool cuda, bool merged = false) {
     m.release("b");
     assert(m.stats().kv_live_blocks == 0);
 }
-void pressure_payload(bool cuda) {
+void pressure_payload([[maybe_unused]] bool cuda) {
     const bool merged = true;
     KVManager m({4, 4, 1}, 2, 3, 16, 100);
     m.create("a");
@@ -471,7 +471,7 @@ void same(const std::vector<float>& a, const std::vector<float>& b) {
     assert(std::max_element(a.begin(), a.end()) - a.begin() ==
            std::max_element(b.begin(), b.end()) - b.begin());
 }
-void runner(bool cuda) {
+void runner([[maybe_unused]] bool cuda) {
     auto w = weights();
     auto make = [&]() {
 #ifdef MINIPREFIX_ENABLE_CUDA
@@ -522,7 +522,7 @@ void runner(bool cuda) {
     r->clear();
     assert(r->stats().live_sequences == 0);
 }
-void partial_cache(bool cuda) {
+void partial_cache([[maybe_unused]] bool cuda) {
     auto w = weights();
     auto make = [&](KvCacheConfig config) {
 #ifdef MINIPREFIX_ENABLE_CUDA
@@ -580,7 +580,7 @@ void partial_cache(bool cuda) {
     assert(r->stats().kv_live_blocks == 0);
     oracle->clear();
 }
-void costs(bool cuda) {
+void costs([[maybe_unused]] bool cuda) {
     for (bool timed : {false, true}) {
         auto w = weights();
         auto r = make_cpu_runner(w, 16, {4, 8, 8});
@@ -627,7 +627,7 @@ void costs(bool cuda) {
         r->clear();
     }
 }
-void publication_snapshots(bool cuda) {
+void publication_snapshots([[maybe_unused]] bool cuda) {
     auto w = weights();
     auto r = make_cpu_runner(w, 16, {4, 16, 5});
 #ifdef MINIPREFIX_ENABLE_CUDA
@@ -1173,7 +1173,7 @@ void cuda_mixed_precision() {
 }
 #endif
 
-void residual_norm_shapes(bool cuda) {
+void residual_norm_shapes([[maybe_unused]] bool cuda) {
     for (int width : {8, 272, 576})
         for (int layers : {1, 3}) {
             auto w = weights(width, layers);
@@ -1253,7 +1253,7 @@ void adaptive_runner(bool cuda) {
     r->clear();
     assert(r->stats().kv_live_blocks == 0 && r->stats().block_table_device_bytes == 0);
 }
-void lifecycle_backend(bool cuda) {
+void lifecycle_backend([[maybe_unused]] bool cuda) {
     auto w = weights();
     auto runner = make_cpu_runner(w, 32, {2, 16, 8});
 #ifdef MINIPREFIX_ENABLE_CUDA

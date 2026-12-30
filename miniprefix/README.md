@@ -151,8 +151,13 @@ ctest --test-dir build-miniprefix --output-on-failure
 ```
 
 `TINYINFER_BUILD_MINIPREFIX` 默认 OFF。启用后提供 `MiniPrefix::contracts`、`MiniPrefix::kv`、
-`MiniPrefix::scheduler`、`MiniPrefix::engine`、`miniprefix_worker` 及基准程序。
+`MiniPrefix::scheduler`、`MiniPrefix::engine` 和 `miniprefix_worker`。
 在已配置 CUDA 工具链的环境中另加 `-DTINYINFER_ENABLE_CUDA=ON`，可构建 `miniprefix_cuda_worker`。
+
+`TINYINFER_ENABLE_NATIVE_ARCH=ON` 对 TinyInfer 和 MiniPrefix 的 C++ 编译单元启用本机指令集优化。
+默认关闭，适合构建需要在不同 CPU 上运行的程序。C++ 编译告警不受该开关影响。
+所有原生[基准和分析工具](benchmarks/README.md)都需要额外开启 `TINYINFER_BUILD_BENCHMARKS=ON`。
+关闭基准时仍可运行完整 CTest，包括启用 CUDA 时的 Attention 正确性测试。
 
 构建原生 worker 不需要下载模型或安装 Python 推理框架。文本 CLI
 `python -m miniprefix.apps.generate` 需要显式提供本地模型目录与 worker，准备命令见

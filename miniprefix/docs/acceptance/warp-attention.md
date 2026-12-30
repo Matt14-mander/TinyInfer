@@ -16,7 +16,8 @@
 
 ## 数值检查与微基线
 
-新增 `miniprefix_attention_bench --check`，纳入 CUDA CTest。矩阵共 144 个参数组合：
+当前 CUDA CTest 使用独立的 `miniprefix_cuda_attention_tests`。开启 `TINYINFER_BUILD_BENCHMARKS=ON` 后，
+也可运行 `miniprefix_attention_bench --check`。两者共享同一组 144 个参数组合。
 head dimension 4/32/34/64/128/256，上下文 1/7/33/128/512/2048，请求数 1/4，每请求 chunk 1/16（长度不足时裁剪）。
 包含 MHA/GQA、7/8-token 页、非连续物理页、跨请求共享首个整页、不同请求长度和三层池中非零层偏移。
 全部输出与原 FP32 kernel 对比，每例的首尾 query 行另用独立 dense FP64 softmax 验证。
