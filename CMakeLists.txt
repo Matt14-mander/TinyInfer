@@ -77,6 +77,7 @@ add_library(tinyinfer
     src/backend/cpu/operator_registry.cpp
     src/backend/cpu/matmul_kernel.cpp
     src/backend/cpu/thread_pool.cpp
+    src/backend/cpu/thread_affinity.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(tinyinfer PUBLIC Threads::Threads PRIVATE tinyinfer_build_options)

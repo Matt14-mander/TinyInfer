@@ -136,6 +136,11 @@ target_link_libraries(tinyinfer_incremental_decode_tests PRIVATE TinyInfer::tiny
 target_compile_definitions(tinyinfer_incremental_decode_tests PRIVATE TINYINFER_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME tinyinfer_incremental_decode_tests COMMAND tinyinfer_incremental_decode_tests)
 
+add_executable(tinyinfer_thread_pool_tests thread_pool_test.cpp)
+target_link_libraries(tinyinfer_thread_pool_tests PRIVATE TinyInfer::tinyinfer tinyinfer_build_options)
+add_test(NAME tinyinfer_thread_pool_tests COMMAND tinyinfer_thread_pool_tests)
+set_tests_properties(tinyinfer_thread_pool_tests PROPERTIES TIMEOUT 90)
+
 add_executable(tinyinfer_graph_transformer_tests graph_transformer_test.cpp)
 target_link_libraries(tinyinfer_graph_transformer_tests PRIVATE TinyInfer::tinyinfer)
 target_compile_definitions(tinyinfer_graph_transformer_tests PRIVATE TINYINFER_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

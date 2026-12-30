@@ -34,3 +34,21 @@ jobs:
         run: cmake --build build-ci --parallel 2
       - name: Test
         run: ctest --test-dir build-ci --output-on-failure --no-tests=error
+
+  macos-thread-pool:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configure CPU tests
+        run: >-
+          cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release
+          -DTINYINFER_BUILD_TESTS=ON -DTINYINFER_BUILD_EXAMPLES=OFF
+      - name: Build thread pool tests
+        run: cmake --build build-ci --parallel 3 --target tinyinfer_thread_pool_tests
+      - name: Test shared decode and thread QoS
+        run: >-
+          ctest --test-dir build-ci -R '^tinyinfer_thread_pool_tests$'
+          --output-on-failure --no-tests=error

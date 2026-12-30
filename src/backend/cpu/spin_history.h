@@ -12,7 +12,8 @@ struct DispatchPressure {
     unsigned mean_us = 0;
     bool high = false;
     void observe(std::uint64_t us) noexcept {
-        mean_us = (7 * mean_us + std::min<std::uint64_t>(us, 200) + 4) / 8;
+        const auto sample = static_cast<unsigned>(std::min<std::uint64_t>(us, 200));
+        mean_us = (7 * mean_us + sample + 4) / 8;
         if (mean_us >= 60) high = true;
         if (mean_us <= 30) high = false;
     }
@@ -21,7 +22,7 @@ struct DispatchPressure {
     }
 };
 
-// Owned by one worker (or the serialized submitter). Times are microseconds.
+// Owned by one worker or one caller lane. Times are microseconds.
 // Clip late samples so that a single preemption cannot suppress the next burst.
 class SpinHistory {
 public:

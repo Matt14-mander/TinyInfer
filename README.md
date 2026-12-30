@@ -39,6 +39,7 @@ flowchart TB
 - **分页 KV 管理器**按提示长度和最大生成长度预约容量。多个请求共享的完整页只计一次，部分尾页则为每个请求预留写时复制（COW）空间。追加失败时回滚页表并释放新页。[容量准入](miniprefix/docs/capacity_admission.md) · [COW 事务](miniprefix/docs/partial_page_cow.md)
 - **精确前缀缓存（Prefix Cache）**沿完整历史匹配最长公共前缀，命中可停在页内。已复用的 token 不占本轮计算预算。即使提示完全相同，也会保留最后一个 token 重算 logits。[匹配与淘汰](miniprefix/docs/partial_prefix_cache.md)
 - **CPU W8A8 算子**将多个请求的投影合并为逐层批量 GEMM，支持 AVX-VNNI 微内核。Attention 按请求和 GQA 查询头并行，每个请求保留独立的位置与历史。[批量 Decode](docs/benchmarks/cpu-batched-decode/README.md) · [分段 Attention](docs/benchmarks/segmented-attention/README.md)
+- **共享 CPU 线程池**允许多个独立的 `DecodeContext` 并发提交投影和 Attention 任务。提交线程计入池的并行上限，空闲线程可立即接手其他请求。支持 Linux 绑核与 macOS QoS 偏好。[调度机制与并发实测](docs/benchmarks/shared-thread-pool/README.md)
 - **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。生成时 GPU 直接选取 token，每个输出行只回传一个 ID。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
 - **CUDA 混合精度**在加载时转换权重，通过 `cublasGemmEx` 执行投影和输出头。残差、RoPE、在线 Softmax 与 logits 保留 FP32。两条半精度路径共用 FP16 分页 KV，页数相同时，KV 预留空间和等长尾页复制量都减半。[精度分工与 Tensor Core 验证](miniprefix/docs/cuda_precision.md)
 

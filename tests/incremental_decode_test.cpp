@@ -1017,7 +1017,8 @@ void hybrid_teams() {
     auto p = cpu::core_cpus(CoreAffinity::Performance);
     auto e = cpu::core_cpus(CoreAffinity::Efficiency);
     auto all = cpu::core_cpus(CoreAffinity::PerformanceFirst);
-    p.insert(p.end(), e.begin(), e.end());
+    // On uniform hosts both placement preferences select the same cores.
+    if (p != e) p.insert(p.end(), e.begin(), e.end());
     require(p == all, "hybrid core order");
     rejects<std::invalid_argument>([&] {
         ThreadPool too_many(all.size() + 1, ThreadPolicy::Hybrid, CoreAffinity::PerformanceFirst);

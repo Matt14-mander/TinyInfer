@@ -13,17 +13,22 @@ enum class ThreadPolicy { Fixed, Adaptive, Hybrid };
 enum class SpinPolicy { Fixed, Adaptive, LoadAware };
 enum class CoreAffinity { Unbound, Performance, Efficiency, PerformanceFirst };
 
-// One allowed logical CPU per physical core, without SMT siblings.
-// Empty if the OS does not expose distinct classes in a single group.
+// One allowed CPU per physical core when the topology is available on Linux
+// or Windows. On macOS the entries are QoS scheduling slots. The OS chooses
+// the actual cores.
+// If classes are indistinguishable, Linux/macOS expose the same set for both.
 std::vector<unsigned> core_cpus(CoreAffinity affinity);
 
-// A synchronous team including the submitting thread. Concurrent submissions
-// serialize. Nested calls execute inline. The callback must be thread-safe.
+namespace detail { class ThreadBinding; }
+
+// A bounded synchronous team including each submitting thread. Concurrent
+// submissions share idle lanes. Nested calls execute inline. Callbacks must
+// tolerate any nonempty contiguous partition up to the requested team size.
 class ThreadPool {
 public:
     explicit ThreadPool(std::size_t threads, ThreadPolicy policy = ThreadPolicy::Fixed);
-    // Explicit pinning requires enough distinct cores. The submitting
-    // thread's previous mask is restored before parallel_for returns.
+    // Explicit placement requires enough slots. A temporary affinity mask or
+    // QoS request on the submitting thread is restored before returning.
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity);
     // A zero budget keeps blocking waits. Spin only after work or before joining.
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us);
@@ -42,18 +47,19 @@ public:
     // Last worker entry overlaps useful work and is not additive wall time.
     struct DispatchProfile {
         std::size_t submissions = 0;
-        // Changes between successive task-entry samples on each participant.
+        // Changes between successive task-entry samples on each pool lane.
         std::size_t cpu_samples = 0, migrations = 0;
         std::uint64_t last_worker_ns = 0;
         // Sum of assigned budgets, not elapsed spin time. Excludes the caller.
         std::uint64_t worker_budget_us = 0, worker_tasks = 0;
     };
-    // Optionally retain the first trace_limit parallel submissions, in order.
+    // Optionally retain the first trace_limit parallel submissions in join order.
     // Single-participant tasks have no worker entry and produce no sample.
     struct DispatchSample { std::size_t team; std::uint64_t last_worker_ns; };
     void begin_dispatch_profile(std::size_t trace_limit = 0);
     DispatchProfile end_dispatch_profile(std::vector<DispatchSample>* trace = nullptr);
-    // Hold the caller on its assigned core across several submissions.
+    // Prefer the first slot between submissions. Concurrent dispatches may
+    // temporarily place this caller on another idle slot.
     // Construct and destroy on the same thread, in stack order.
     class CallerBinding {
     public:
@@ -62,7 +68,7 @@ public:
         CallerBinding(const CallerBinding&) = delete;
         CallerBinding& operator=(const CallerBinding&) = delete;
     private:
-        std::uintptr_t previous_ = 0, outer_ = 0;
+        std::unique_ptr<detail::ThreadBinding> binding_;
     };
     // One contiguous [begin,end) range per participant. Joins all ranges
     // before propagating an exception to the caller.
