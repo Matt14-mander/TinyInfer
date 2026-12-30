@@ -9,11 +9,11 @@ namespace miniprefix::cuda_detail {
 // Reduce the slices in the same high-to-low tree as the previous 256-lane
 // shared-memory reduction, then reduce within the warp. Keep online softmax's
 // token order, FP32 accumulators and paged addressing unchanged.
-template <int Elements>
+template <int Elements, class Kv, class Out>
 __global__ void warp_attention_kernel(const float* q,
-                                      const float* k,
-                                      const float* v,
-                                      float* out,
+                                      const Kv* k,
+                                      const Kv* v,
+                                      Out* out,
                                       const int* table,
                                       int heads,
                                       int kvheads,
@@ -48,7 +48,7 @@ __global__ void warp_attention_kernel(const float* q,
 #pragma unroll
         for (int i = 0; i < Elements; ++i) {
             const int d = lane + 32 * i;
-            products[i] = d < dim ? query[i] * k[offset + d] : 0;
+            products[i] = d < dim ? query[i] * static_cast<float>(k[offset + d]) : 0;
         }
 #pragma unroll
         for (int stride = Elements / 2; stride; stride /= 2) {
@@ -68,7 +68,7 @@ __global__ void warp_attention_kernel(const float* q,
         for (int i = 0; i < Elements; ++i) {
             const int d = lane + 32 * i;
             if (d < dim)
-                numerator[i] = numerator[i] * scale + weight * v[offset + d];
+                numerator[i] = numerator[i] * scale + weight * static_cast<float>(v[offset + d]);
         }
         maximum = next;
     }
@@ -76,16 +76,17 @@ __global__ void warp_attention_kernel(const float* q,
     for (int i = 0; i < Elements; ++i) {
         const int d = lane + 32 * i;
         if (d < dim)
-            out[(row * heads + head) * dim + d] = numerator[i] / denom;
+            out[(row * heads + head) * dim + d] = static_cast<Out>(numerator[i] / denom);
     }
 }
 
+template <class Kv, class Out>
 inline void launch_attention(int rows,
                              cudaStream_t stream,
                              const float* q,
-                             const float* k,
-                             const float* v,
-                             float* out,
+                             const Kv* k,
+                             const Kv* v,
+                             Out* out,
                              const int* table,
                              int heads,
                              int kvheads,

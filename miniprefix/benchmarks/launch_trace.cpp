@@ -79,13 +79,26 @@ uint64_t now() {
 // that KV setup and pageable copies between calls cannot be counted as launch gaps.
 int main(int argc, char** argv) {
     try {
-        if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--control"))
-            throw std::invalid_argument("usage: launch_trace MODEL logits|greedy [--control]");
-        const bool trace = argc == 3;
+        if (argc < 3)
+            throw std::invalid_argument(
+                "usage: launch_trace MODEL logits|greedy [--control] [--fp16|--bf16]");
+        bool trace = true;
+        auto precision = CudaPrecision::FP32;
+        for (int i = 3; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--control" && trace)
+                trace = false;
+            else if (arg == "--fp16" && precision == CudaPrecision::FP32)
+                precision = CudaPrecision::FP16;
+            else if (arg == "--bf16" && precision == CudaPrecision::FP32)
+                precision = CudaPrecision::BF16;
+            else
+                throw std::invalid_argument("unknown or conflicting trace option: " + arg);
+        }
         std::string mode = argv[2];
         if (mode != "logits" && mode != "greedy")
             throw std::invalid_argument("unknown output mode");
-        auto runner = make_cuda_runner(ModelWeights::load(argv[1]), 128, {16, 128, 0});
+        auto runner = make_cuda_runner(ModelWeights::load(argv[1]), 128, {16, 128, 0}, precision);
         std::vector<Range> ranges;
         if (trace)
             check(cuptiActivityRegisterCallbacks(allocate, collect));

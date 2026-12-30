@@ -23,6 +23,9 @@ struct Allocation {
     Allocation& operator=(const Allocation&) = delete;
     ~Allocation();
     void ensure(std::size_t size, RunnerStats& stats);
+    template <class T> T* as() const {
+        return reinterpret_cast<T*>(data);
+    }
 };
 
 // Explicit initialization keeps device creation after runner config validation.
@@ -36,7 +39,7 @@ public:
     StreamBlas(const StreamBlas&) = delete;
     StreamBlas& operator=(const StreamBlas&) = delete;
     ~StreamBlas();
-    void initialize();
+    void initialize(cublasMath_t math = CUBLAS_PEDANTIC_MATH);
     cudaStream_t stream() const;
     cublasHandle_t handle() const;
     void synchronize(const char* what) const;
@@ -52,7 +55,8 @@ struct Workspace {
                 const ModelConfig& config,
                 RunnerStats& stats,
                 bool batch = false,
-                int output_rows = 0);
+                int output_rows = 0,
+                bool mixed = false);
     std::size_t bytes() const;
 };
 } // namespace cuda_detail

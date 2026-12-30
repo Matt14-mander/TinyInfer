@@ -12,7 +12,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
-    parser.add_argument("--backend", choices=("cpu", "cpu-w8a8", "cpu-w8a8-paged", "cuda"), default="cpu")
+    parser.add_argument("--backend", default="cpu",
+                        choices=("cpu", "cpu-w8a8", "cpu-w8a8-paged", "cuda", "cuda-fp16", "cuda-bf16"),
+                        help="cuda uses FP32. cuda-fp16 and cuda-bf16 use FP16 paged KV.")
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--raw", action="store_true", help="Do not apply model chat template")
     parser.add_argument("--max-new-tokens", type=int, default=32)

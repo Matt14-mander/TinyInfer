@@ -3,9 +3,14 @@
 #include <set>
 
 namespace miniprefix {
-KVManager::KVManager(KvCacheConfig config, int layers, int width, int context, int vocabulary)
+KVManager::KVManager(KvCacheConfig config,
+                     int layers,
+                     int width,
+                     int context,
+                     int vocabulary,
+                     std::size_t element_bytes)
     : layers_(layers), width_(width), context_(context), vocabulary_(vocabulary),
-      pool_(config, layers, width), prefix_(pool_) {
+      pool_(config, layers, width, element_bytes), prefix_(pool_) {
     if (context < 1 || vocabulary < 1)
         throw std::invalid_argument("invalid KV manager context/vocabulary");
 }

@@ -13,7 +13,7 @@ flowchart TB
     engine <-->|负载与调度计划| scheduler["Scheduler<br/>准入 · Decode 优先 · 分块预算"]
     engine <-->|输入行与生成结果| runner["ModelRunner"]
     runner --> cpu["CPU<br/>FP32 参考 · W8A8 批量推理"]
-    runner --> gpu["CUDA<br/>FP32 批量推理 · GPU Greedy"]
+    runner --> gpu["CUDA<br/>FP32 / FP16 / BF16 · GPU Greedy"]
     runner -->|分页后端| kv["KVManager<br/>页池 · 序列页表 · 追加事务"]
     kv --> cache["ExactPrefixCache<br/>页级 Trie · LRU · 历史快照"]
 ```
@@ -27,7 +27,9 @@ flowchart TB
 | `cpu`（默认） | FP32 参考实现 | 分页 | 不支持 | 可选 |
 | `cpu-w8a8` | W8A8，分组大小 64 | 每请求独立连续分配 | 支持 | 不支持 |
 | `cpu-w8a8-paged` | W8A8，分组大小 64 | 分页，分段 Attention | 支持 | 可选 |
-| `cuda` | FP32，权重和 KV 常驻 GPU | 设备分页 | 支持 | 可选 |
+| `cuda` | FP32，cuBLAS SGEMM | FP32 设备分页 | 支持 | 可选 |
+| `cuda-fp16` | FP16 权重与矩阵输入，FP32 累加 | FP16 设备分页 | 支持 | 可选 |
+| `cuda-bf16` | BF16 权重与矩阵输入，FP32 累加 | FP16 设备分页 | 支持 | 可选 |
 
 表中的前缀缓存默认关闭。Serving 通过本地 Worker 和 Python IPC 提供，支持 Greedy 生成、EOS 与长度终止、取消和超时。当前限单机 CPU 或单 GPU，尚未提供 HTTP 服务、自动会话存储或抢占重算。
 
@@ -38,10 +40,23 @@ flowchart TB
 - **精确前缀缓存（Prefix Cache）**沿完整历史匹配最长公共前缀，命中可停在页内。已复用的 token 不占本轮计算预算。即使提示完全相同，也会保留最后一个 token 重算 logits。[匹配与淘汰](miniprefix/docs/partial_prefix_cache.md)
 - **CPU W8A8 算子**将多个请求的投影合并为逐层批量 GEMM，支持 AVX-VNNI 微内核。Attention 按请求和 GQA 查询头并行，每个请求保留独立的位置与历史。[批量 Decode](docs/benchmarks/cpu-batched-decode/README.md) · [分段 Attention](docs/benchmarks/segmented-attention/README.md)
 - **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。生成时 GPU 直接选取 token，每个输出行只回传一个 ID。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
+- **CUDA 混合精度**在加载时转换权重，通过 `cublasGemmEx` 执行投影和输出头。残差、RoPE、在线 Softmax 与 logits 保留 FP32。两条半精度路径共用 FP16 分页 KV，页数相同时，KV 预留空间和等长尾页复制量都减半。[精度分工与 Tensor Core 验证](miniprefix/docs/cuda_precision.md)
 
 ## 关键量化指标
 
-下表摘自仓库中不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。原始测量数据保存在 [GitHub 归档](docs/benchmarks/README.md#archived-measurements)中。
+以下为不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。历史数据见 [GitHub 归档](docs/benchmarks/README.md#archived-measurements)，混合精度实验可用仓库内的脚本复测。
+
+### CUDA 混合精度的显存与首 token 延迟
+
+同一份 SmolLM2 权重，每页 16 个 token，共 128 页。4 个请求同时到达，每条输入 32 个 token、输出 16 个 token。关闭前缀缓存，每种精度预热 2 轮、交替测量 30 轮。延迟包含本地 IPC，排除加载与分词。[实验方法、单请求对照和 CUPTI 记录说明](miniprefix/docs/cuda_precision.md)
+
+| 后端 | 设备权重（MiB） | KV 池预留（MiB） | TTFT 中位数（ms） | TPOT 中位数（ms） | 输出吞吐中位数（tok/s） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cuda` | 621.13 | 90 | 11.74 | 8.65 | 449.50 |
+| `cuda-fp16` | 310.57 | 45 | 9.02 | 8.44 | 472.56 |
+| `cuda-bf16` | 310.57 | 45 | 8.96 | 8.48 | 469.72 |
+
+设备权重和 KV 池各缩小 **50%**，TTFT 中位数分别降低 **23.1% 和 23.6%**。吞吐波动较大，逐轮与 FP32 配对后，吞吐比中位数分别为 0.97× 和 0.99×，未观察到稳定加速。另用 48 个固定预测位置比较 logits，FP16 和 BF16 与 FP32 的 Top-1 分别一致 48 次和 47 次。
 
 ### CPU 量化对吞吐与内存的影响
 
@@ -107,7 +122,11 @@ ctest --test-dir build-serve --output-on-failure
 python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cpu-w8a8-paged --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json
 ```
 
-输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON`，重新构建后将 Worker 换成 `miniprefix_cuda_worker`，后端换成 `--backend cuda`。
+输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON` 并重新构建。以下示例使用 FP16（计算能力 ≥ 7.0）。同一份模型可切换到 `cuda-bf16`（≥ 8.0）或 `cuda`（FP32）。
+
+```sh
+python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_cuda_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cuda-fp16 --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json
+```
 
 <details>
 <summary>在同一个 Worker 中验证跨请求前缀复用</summary>

@@ -29,12 +29,15 @@ struct PagedSequence {
 // outstanding device accesses before rolling back or returning any pages.
 class KvBlockPool {
     KvCacheConfig config_;
-    std::size_t block_elements_, live_ = 0, peak_ = 0;
+    std::size_t element_bytes_, block_elements_, live_ = 0, peak_ = 0;
     std::vector<int> free_;
     std::vector<std::size_t> references_;
 
 public:
-    KvBlockPool(KvCacheConfig config, int layers, int width);
+    KvBlockPool(KvCacheConfig config,
+                int layers,
+                int width,
+                std::size_t element_bytes = sizeof(float));
     const KvCacheConfig& config() const;
     std::size_t block_elements() const;
     std::size_t block_bytes() const;

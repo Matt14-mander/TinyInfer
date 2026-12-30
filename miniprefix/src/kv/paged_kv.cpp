@@ -4,11 +4,14 @@
 #include <utility>
 
 namespace miniprefix {
-KvBlockPool::KvBlockPool(KvCacheConfig config, int layers, int width) : config_(config) {
+KvBlockPool::KvBlockPool(KvCacheConfig config, int layers, int width, std::size_t element_bytes)
+    : config_(config), element_bytes_(element_bytes) {
+    if (element_bytes != sizeof(float) && element_bytes != sizeof(std::uint16_t))
+        throw std::invalid_argument("expected 16-bit or 32-bit KV elements");
     if (config.block_tokens < 1 || config.max_blocks < 1 || layers < 1 || width < 1 ||
         config.prefix_cache_blocks < 0 || config.prefix_cache_blocks > config.max_blocks)
         throw std::invalid_argument("invalid paged KV configuration");
-    const auto limit = std::numeric_limits<std::size_t>::max() / sizeof(float) / 2;
+    const auto limit = std::numeric_limits<std::size_t>::max() / element_bytes_ / 2;
     std::size_t size = static_cast<std::size_t>(layers);
     for (int factor : {config.block_tokens, width, config.max_blocks}) {
         if (size > limit / static_cast<std::size_t>(factor))
@@ -28,7 +31,7 @@ std::size_t KvBlockPool::block_elements() const {
     return block_elements_;
 }
 std::size_t KvBlockPool::block_bytes() const {
-    return block_elements_ * sizeof(float) * 2;
+    return block_elements_ * element_bytes_ * 2;
 }
 std::size_t KvBlockPool::reserved_bytes() const {
     return block_bytes() * config_.max_blocks;

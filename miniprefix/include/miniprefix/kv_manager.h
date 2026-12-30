@@ -87,7 +87,7 @@ public:
     struct TailCopy {
         int source, destination, valid_tokens;
     };
-    // Float-element offsets/pitch/width; rows are layers in a single K or V pool.
+    // Offsets, pitch and width count KV elements. Rows are layers in one K or V pool.
     struct TailCopyRegion {
         std::size_t destination, source, pitch, width, rows;
     };
@@ -127,7 +127,12 @@ public:
         void rollback() noexcept;
     };
 
-    KVManager(KvCacheConfig config, int layers, int width, int context, int vocabulary);
+    KVManager(KvCacheConfig config,
+              int layers,
+              int width,
+              int context,
+              int vocabulary,
+              std::size_t element_bytes = sizeof(float));
     KVManager(const KVManager&) = delete;
     KVManager& operator=(const KVManager&) = delete;
     ~KVManager();

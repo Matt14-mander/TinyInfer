@@ -5,14 +5,16 @@ KV 的物理布局是 `[block][layer][block_tokens][kv_width]`，K、V 各一个
 当前将层看作二维矩形的行，使用两次 cudaMemcpy2DAsync：
 
 - source/destination：对应物理页第 0 层的起始地址。
-- pitch：`block_tokens * kv_width * sizeof(float)`。
-- width：`valid_tokens * kv_width * sizeof(float)`。
+- pitch 为 `block_tokens * kv_width * sizeof(Kv)`。
+- width 为 `valid_tokens * kv_width * sizeof(Kv)`。
 - height：模型层数。
 
 每层只搬运有效 token，行尾未使用部分不复制。SmolLM2 的 30 层从 60 次提交减为 2 次，
 数据量不变；不将全部页复制后再把额外字节算作有效流量。
 
-KVManager 新增 copy_shared_tail_region，提供以 float 元素为单位的二维区域。
+KVManager 的 `copy_shared_tail_region` 提供以 KV 元素为单位的二维区域。
+在 `cuda` 后端每个元素占 4 字节，在 `cuda-fp16` 和 `cuda-bf16` 后端均为 FP16，
+每个元素占 2 字节。等长尾页的 `cow_bytes` 随之减半，提交次数保持两次。
 CPU 继续通过原逐层接口复制，该接口委托同一个事务完成检查。新回调抛异常时不允许 commit；
 CUDA runner 在已有异常路径先等待设备访问结束，再恢复旧页表并归还新页。事件计时、
 共享引用、容量预约、页表 dirty 修复和发布策略沿用已有行为。

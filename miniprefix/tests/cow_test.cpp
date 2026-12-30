@@ -1066,6 +1066,111 @@ void cuda_weight_binding() {
         gpu->release("gpu");
     }
 }
+
+void cuda_mixed_overflow(CudaPrecision precision) {
+    auto model = weights();
+    auto& embedding = model->tensors.at("model.embed_tokens.weight");
+    // Reject a finite FP32 weight that overflows FP16, or the fixture's NaN for BF16.
+    if (precision == CudaPrecision::FP16)
+        for (int i = 0; i < model->config.hidden; ++i)
+            embedding.at({15, i}) = 70000.0F;
+    rejects([&] { make_cuda_runner(model, 32, {4, 32, 16}, precision); });
+
+    // Finite weights, but token 15 produces a value outside the FP16 KV range.
+    // Token 1 produces zeros, so retrying it checks the rolled-back page.
+    for (int i = 0; i < model->config.hidden; ++i) {
+        embedding.at({15, i}) = 1.0F;
+        embedding.at({1, i}) = 0.0F;
+    }
+    auto& value = model->tensors.at("model.layers.0.self_attn.v_proj.weight");
+    value.at({0, 0}) = value.at({1, 0}) = 60000.0F;
+    auto gpu = make_cuda_runner(model, 32, {4, 32, 16}, precision);
+    gpu->create("a");
+    gpu->create("b");
+    gpu->append("a", {1, 1, 1});
+    gpu->fork_sequence("a", "b");
+    const auto before = gpu->stats();
+    rejects([&] { gpu->append_generation("a", {15}); });
+    assert(!gpu->append_generation_batch({{"a", {1}, true}, {"b", {15}, true}}));
+    assert(gpu->stats().forward_tokens == before.forward_tokens);
+    assert(gpu->stats().kv_live_blocks == before.kv_live_blocks);
+    auto retry = gpu->append_generation_batch({{"a", {1}, true}, {"b", {1}, true}});
+    assert(retry && std::get<TokenId>(retry->at(0)) == 0 && std::get<TokenId>(retry->at(1)) == 0);
+}
+
+void cuda_mixed_precision() {
+    int device = 0;
+    cudaDeviceProp properties{};
+    assert(cudaGetDevice(&device) == cudaSuccess);
+    assert(cudaGetDeviceProperties(&properties, device) == cudaSuccess);
+    for (auto precision : {CudaPrecision::FP16, CudaPrecision::BF16}) {
+        const bool fp16 = precision == CudaPrecision::FP16;
+        if (properties.major < (fp16 ? 7 : 8))
+            continue;
+        cuda_mixed_overflow(precision);
+
+        for (bool tied : {false, true}) {
+            auto model = weights();
+            auto& embedding = model->tensors.at("model.embed_tokens.weight");
+            for (int i = 0; i < model->config.hidden; ++i)
+                embedding.at({15, i}) = 0.0F;
+            if (tied) {
+                model->config.tied = true;
+                model->tensors.erase("lm_head.weight");
+            }
+            // The tied head is uploaded in transposed layout alongside the embedding.
+            std::size_t elements = tied ? embedding.numel() : 0;
+            for (const auto& entry : model->tensors)
+                elements += entry.second.numel();
+            auto cpu = make_cpu_runner(model, 32, {4, 32, 0});
+            auto gpu = make_cuda_runner(model, 32, {4, 32, 16}, precision);
+            const auto initial = gpu->stats();
+            const auto token_bytes =
+                2 * sizeof(std::uint16_t) * model->config.layers * model->config.kv_width();
+            assert(initial.device_weight_bytes == elements * sizeof(std::uint16_t));
+            assert(initial.weight_uploaded_bytes == initial.device_weight_bytes);
+            assert(initial.kv_reserved_bytes == 32 * 4 * token_bytes);
+
+            const std::vector<TokenId> prefix = {1, 2, 3, 4, 5, 6, 7};
+            gpu->create("seed");
+            gpu->append("seed", prefix);
+            gpu->cache_prefix("seed");
+            gpu->release("seed");
+            auto verify = [&](const RequestId& id,
+                              const std::vector<TokenId>& suffix,
+                              const std::vector<float>& actual) {
+                auto history = prefix;
+                history.insert(history.end(), suffix.begin(), suffix.end());
+                cpu->create(id);
+                auto reference = cpu->append(id, history);
+                assert(reference.size() == actual.size());
+                for (std::size_t i = 0; i < actual.size(); ++i)
+                    assert(std::abs(reference[i] - actual[i]) < (fp16 ? 0.005F : 0.02F));
+            };
+            for (const auto& id : {"a", "b", "c"}) {
+                gpu->create(id);
+                assert(gpu->reuse_prefix(id, {1, 2, 3, 4, 5, 6, 7, 8}) == prefix.size());
+            }
+            auto logits = gpu->append("a", {8});
+            verify("a", {8}, logits);
+            auto batch = gpu->append_batch({{"b", {9}, true}, {"c", {10, 11}, false}});
+            assert(batch && batch->size() == 2);
+            verify("b", {9}, batch->at(0));
+            verify("c", {10, 11}, batch->at(1));
+            const auto cost = gpu->cost_stats();
+            assert(cost.cow_pages == 3 && cost.cow_bytes == 3 * 3 * token_bytes);
+            const auto used = gpu->stats();
+            assert(used.live_kv_bytes == used.kv_live_blocks * 4 * token_bytes);
+            assert(used.peak_kv_bytes == used.kv_peak_blocks * 4 * token_bytes);
+            gpu->create("greedy");
+            const auto token = gpu->append_generation("greedy", {1, 2, 3, 4, 5, 6, 7, 8});
+            assert(std::get<TokenId>(token) ==
+                   std::max_element(logits.begin(), logits.end()) - logits.begin());
+            gpu->clear();
+            assert(gpu->stats().live_kv_bytes == 0 && gpu->stats().kv_live_blocks == 0);
+        }
+    }
+}
 #endif
 
 void residual_norm_shapes(bool cuda) {
@@ -1200,6 +1305,7 @@ int main(int argc, char** argv) {
         if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0)
             return required ? 1 : 77;
         cuda_weight_binding();
+        cuda_mixed_precision();
     }
 #else
     assert(!cuda);

@@ -1,5 +1,6 @@
 #include "resources.h"
 #include "miniprefix/model.h"
+#include <algorithm>
 
 namespace miniprefix {
 namespace cuda_detail {
@@ -34,14 +35,14 @@ void Allocation::ensure(std::size_t size, RunnerStats& stats) {
 StreamBlas::~StreamBlas() {
     reset();
 }
-void StreamBlas::initialize() {
+void StreamBlas::initialize(cublasMath_t math) {
     if (stream_ || handle_)
         throw std::logic_error("CUDA execution resources already initialized");
     check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "create model stream");
     try {
         blas(cublasCreate(&handle_));
         blas(cublasSetStream(handle_, stream_));
-        blas(cublasSetMathMode(handle_, CUBLAS_PEDANTIC_MATH));
+        blas(cublasSetMathMode(handle_, math));
         blas(cublasSetAtomicsMode(handle_, CUBLAS_ATOMICS_NOT_ALLOWED));
     } catch (...) {
         reset();
@@ -73,15 +74,17 @@ void StreamBlas::reset() noexcept {
     }
 }
 void Workspace::ensure(
-    int rows, const ModelConfig& c, RunnerStats& stats, bool batch, int output_rows) {
+    int rows, const ModelConfig& c, RunnerStats& stats, bool batch, int output_rows, bool mixed) {
     const auto hidden = std::size_t(rows) * c.hidden * 4, kv = std::size_t(rows) * c.kv_width() * 4,
                ff = std::size_t(rows) * c.intermediate * 4;
     x.ensure(hidden, stats);
-    norm.ensure(hidden, stats);
+    // After Gate and Up consume the normalized rows, the down projection
+    // reuses this allocation for its 16-bit SwiGLU input.
+    norm.ensure(mixed ? std::max(hidden, ff) / 2 : hidden, stats);
     q.ensure(hidden, stats);
     k.ensure(kv, stats);
     v.ensure(kv, stats);
-    attention.ensure(hidden, stats);
+    attention.ensure(mixed ? hidden / 2 : hidden, stats);
     projection.ensure(hidden, stats);
     gate.ensure(ff, stats);
     up.ensure(ff, stats);

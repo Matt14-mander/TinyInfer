@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <cublas_v2.h>
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <limits>
 #include <map>
@@ -19,16 +21,17 @@ namespace {
 using cuda_detail::Allocation;
 using cuda_detail::blas;
 using cuda_detail::check;
+template <class Scalar>
 __global__ void
-embedding_kernel(float* x, const float* weights, const int* tokens, int rows, int width) {
+embedding_kernel(float* x, const Scalar* weights, const int* tokens, int rows, int width) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < rows * width)
-        x[i] = weights[std::size_t(tokens[i / width]) * width + i % width];
+        x[i] = static_cast<float>(weights[std::size_t(tokens[i / width]) * width + i % width]);
 }
-template <bool AddResidual>
+template <bool AddResidual, class Scalar>
 __global__ void rms_kernel(float* x,
-                           const float* weight,
-                           float* out,
+                           const Scalar* weight,
+                           Scalar* out,
                            int width,
                            float eps,
                            const int* source_rows = nullptr,
@@ -55,7 +58,8 @@ __global__ void rms_kernel(float* x,
     }
     const float scale = 1.0F / sqrtf(sums[0] / width + eps);
     for (int d = lane; d < width; d += 256)
-        out[row * width + d] = source[d] * scale * weight[d];
+        out[row * width + d] =
+            static_cast<Scalar>(source[d] * scale * static_cast<float>(weight[d]));
 }
 __global__ void
 rope_kernel(float* x, int count, int heads, int dim, int start, float theta, const int* positions) {
@@ -70,10 +74,11 @@ rope_kernel(float* x, int count, int heads, int dim, int start, float theta, con
     x[a] = va * cs - vb * sn;
     x[b] = vb * cs + va * sn;
 }
+template <class Kv>
 __global__ void append_kernel(const float* k,
                               const float* v,
-                              float* keys,
-                              float* values,
+                              Kv* keys,
+                              Kv* values,
                               const int* table,
                               int n,
                               int width,
@@ -93,15 +98,16 @@ __global__ void append_kernel(const float* k,
              token % block_tokens) *
                 width +
             i % width;
-        keys[offset] = k[i];
-        values[offset] = v[i];
+        keys[offset] = static_cast<Kv>(k[i]);
+        values[offset] = static_cast<Kv>(v[i]);
     }
 }
-__global__ void swiglu_kernel(float* gate, const float* up, int count) {
+template <class Scalar>
+__global__ void swiglu_kernel(const float* gate, const float* up, Scalar* out, int count) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) {
         float v = gate[i];
-        gate[i] = (v / (1 + expf(-v))) * up[i];
+        out[i] = static_cast<Scalar>((v / (1 + expf(-v))) * up[i]);
     }
 }
 // One block per output row. Any nonfinite logit invalidates the whole row.
@@ -143,7 +149,12 @@ __global__ void greedy_kernel(const float* logits, int vocabulary, TokenId* ids)
     if (lane == 0)
         ids[blockIdx.x] = indices[0];
 }
-class CudaRunner final : public ModelRunner {
+
+// Matrix inputs and resident weights use Scalar. Keep the residual stream,
+// RoPE, attention reductions and GEMM outputs in FP32 in all three modes.
+template <class Scalar> class CudaRunner final : public ModelRunner {
+    static constexpr bool mixed = !std::is_same_v<Scalar, float>;
+    using Kv = std::conditional_t<mixed, __half, float>;
     const ModelConfig config_;
     RunnerStats stats_;
     KVManager kv_;
@@ -192,20 +203,44 @@ class CudaRunner final : public ModelRunner {
                 int inner,
                 int columns) {
         const float alpha = 1, beta = 0;
-        blas(cublasSgemm(execution_.handle(),
-                         CUBLAS_OP_N,
-                         CUBLAS_OP_N,
-                         columns,
-                         rows,
-                         inner,
-                         &alpha,
-                         weight.data,
-                         columns,
-                         x.data,
-                         inner,
-                         &beta,
-                         out.data,
-                         columns));
+        // Row-major X * W is column-major W^T * X^T. No per-projection cast kernels.
+        if constexpr (mixed) {
+            constexpr auto dtype = std::is_same_v<Scalar, __half> ? CUDA_R_16F : CUDA_R_16BF;
+            blas(cublasGemmEx(execution_.handle(),
+                              CUBLAS_OP_N,
+                              CUBLAS_OP_N,
+                              columns,
+                              rows,
+                              inner,
+                              &alpha,
+                              weight.data,
+                              dtype,
+                              columns,
+                              x.data,
+                              dtype,
+                              inner,
+                              &beta,
+                              out.data,
+                              CUDA_R_32F,
+                              columns,
+                              CUBLAS_COMPUTE_32F,
+                              CUBLAS_GEMM_DEFAULT));
+        } else {
+            blas(cublasSgemm(execution_.handle(),
+                             CUBLAS_OP_N,
+                             CUBLAS_OP_N,
+                             columns,
+                             rows,
+                             inner,
+                             &alpha,
+                             weight.data,
+                             columns,
+                             x.data,
+                             inner,
+                             &beta,
+                             out.data,
+                             columns));
+        }
     }
     void forward(int n, int start, const int* table, bool batch = false, int outputs = 1) {
         const auto& c = config();
@@ -215,7 +250,7 @@ class CudaRunner final : public ModelRunner {
             batch ? reinterpret_cast<const int* const*>(workspace_.tables.data) : nullptr;
         embedding_kernel<<<(n * c.hidden + 255) / 256, 256, 0, execution_.stream()>>>(
             workspace_.x.data,
-            embedding_.data,
+            embedding_.as<Scalar>(),
             reinterpret_cast<int*>(workspace_.tokens.data),
             n,
             c.hidden);
@@ -223,19 +258,21 @@ class CudaRunner final : public ModelRunner {
             const auto& layer = layers_[l];
             // MLP output from the previous layer is still in projection.
             if (l == 0)
-                rms_kernel<false><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
-                                                                      layer.input_norm.data,
-                                                                      workspace_.norm.data,
-                                                                      c.hidden,
-                                                                      c.rms_epsilon);
+                rms_kernel<false>
+                    <<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
+                                                         layer.input_norm.template as<Scalar>(),
+                                                         workspace_.norm.as<Scalar>(),
+                                                         c.hidden,
+                                                         c.rms_epsilon);
             else
-                rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
-                                                                     layer.input_norm.data,
-                                                                     workspace_.norm.data,
-                                                                     c.hidden,
-                                                                     c.rms_epsilon,
-                                                                     nullptr,
-                                                                     workspace_.projection.data);
+                rms_kernel<true>
+                    <<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
+                                                         layer.input_norm.template as<Scalar>(),
+                                                         workspace_.norm.as<Scalar>(),
+                                                         c.hidden,
+                                                         c.rms_epsilon,
+                                                         nullptr,
+                                                         workspace_.projection.data);
             linear(workspace_.norm, layer.q, workspace_.q, n, c.hidden, c.hidden);
             linear(workspace_.norm, layer.k, workspace_.k, n, c.hidden, c.kv_width());
             linear(workspace_.norm, layer.v, workspace_.v, n, c.hidden, c.kv_width());
@@ -255,8 +292,8 @@ class CudaRunner final : public ModelRunner {
             append_kernel<<<(n * c.kv_width() + 255) / 256, 256, 0, execution_.stream()>>>(
                 workspace_.k.data,
                 workspace_.v.data,
-                keys_.data,
-                values_.data,
+                keys_.as<Kv>(),
+                values_.as<Kv>(),
                 table,
                 n,
                 c.kv_width(),
@@ -269,9 +306,9 @@ class CudaRunner final : public ModelRunner {
             cuda_detail::launch_attention(n,
                                           execution_.stream(),
                                           workspace_.q.data,
-                                          keys_.data,
-                                          values_.data,
-                                          workspace_.attention.data,
+                                          keys_.as<Kv>(),
+                                          values_.as<Kv>(),
+                                          workspace_.attention.as<Scalar>(),
                                           table,
                                           c.heads,
                                           c.kv_heads,
@@ -283,18 +320,25 @@ class CudaRunner final : public ModelRunner {
                                           positions,
                                           tables);
             linear(workspace_.attention, layer.o, workspace_.projection, n, c.hidden, c.hidden);
-            rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(workspace_.x.data,
-                                                                 layer.post_attention_norm.data,
-                                                                 workspace_.norm.data,
-                                                                 c.hidden,
-                                                                 c.rms_epsilon,
-                                                                 nullptr,
-                                                                 workspace_.projection.data);
+            rms_kernel<true><<<n, 256, 0, execution_.stream()>>>(
+                workspace_.x.data,
+                layer.post_attention_norm.template as<Scalar>(),
+                workspace_.norm.as<Scalar>(),
+                c.hidden,
+                c.rms_epsilon,
+                nullptr,
+                workspace_.projection.data);
             linear(workspace_.norm, layer.gate, workspace_.gate, n, c.hidden, c.intermediate);
             linear(workspace_.norm, layer.up, workspace_.up, n, c.hidden, c.intermediate);
+            // norm is dead after the two projections. Half inputs cannot alias
+            // a float output in-place because different threads would overlap.
+            auto& down_input = mixed ? workspace_.norm : workspace_.gate;
             swiglu_kernel<<<(n * c.intermediate + 255) / 256, 256, 0, execution_.stream()>>>(
-                workspace_.gate.data, workspace_.up.data, n * c.intermediate);
-            linear(workspace_.gate, layer.down, workspace_.projection, n, c.intermediate, c.hidden);
+                workspace_.gate.data,
+                workspace_.up.data,
+                down_input.as<Scalar>(),
+                n * c.intermediate);
+            linear(down_input, layer.down, workspace_.projection, n, c.intermediate, c.hidden);
         }
         const int* last_rows = batch && outputs != n
                                    ? reinterpret_cast<const int*>(workspace_.last_rows.data)
@@ -304,8 +348,8 @@ class CudaRunner final : public ModelRunner {
         const auto offset = batch ? std::size_t(0) : std::size_t(n - 1) * c.hidden;
         rms_kernel<true>
             <<<outputs, 256, 0, execution_.stream()>>>(workspace_.x.data + offset,
-                                                       final_norm_.data,
-                                                       workspace_.norm.data,
+                                                       final_norm_.as<Scalar>(),
+                                                       workspace_.norm.as<Scalar>(),
                                                        c.hidden,
                                                        c.rms_epsilon,
                                                        last_rows,
@@ -362,21 +406,48 @@ class CudaRunner final : public ModelRunner {
             execution_stats_.stream_forward_ns += static_cast<std::uint64_t>(elapsed * 1e6);
         }
     }
+    void copy_tail(const KVManager::TailCopyRegion& region) {
+        const auto pitch = region.pitch * sizeof(Kv);
+        const auto width = region.width * sizeof(Kv);
+        for (auto* pool : {keys_.as<Kv>(), values_.as<Kv>()}) {
+            check(cudaMemcpy2DAsync(pool + region.destination,
+                                    pitch,
+                                    pool + region.source,
+                                    pitch,
+                                    width,
+                                    region.rows,
+                                    cudaMemcpyDeviceToDevice,
+                                    execution_.stream()),
+                  "COW KV");
+        }
+        costs_.cow_bytes += 2 * width * region.rows;
+    }
+
     void upload_parameter(Allocation& destination, const tinyinfer::Tensor& input) {
         std::optional<tinyinfer::Tensor> packed;
         if (!input.is_contiguous())
             packed.emplace(input);
         const auto& data = packed ? *packed : input;
-        destination.ensure(data.size_bytes(), stats_);
-        check(cudaMemcpyAsync(destination.data,
-                              data.data<float>(),
-                              data.size_bytes(),
-                              cudaMemcpyHostToDevice,
-                              execution_.stream()),
+        const auto bytes = data.numel() * sizeof(Scalar);
+        const float* source = data.data<float>();
+        const void* payload = source;
+        std::vector<Scalar> converted;
+        if constexpr (mixed) {
+            converted.resize(data.numel());
+            for (std::size_t i = 0; i < data.numel(); ++i) {
+                converted[i] = static_cast<Scalar>(source[i]);
+                if (!std::isfinite(static_cast<float>(converted[i])))
+                    throw std::invalid_argument("weight outside selected CUDA precision range");
+            }
+            payload = converted.data();
+        }
+        destination.ensure(bytes, stats_);
+        check(cudaMemcpyAsync(
+                  destination.data, payload, bytes, cudaMemcpyHostToDevice, execution_.stream()),
               "upload weights");
         execution_.synchronize("weight upload completion");
-        stats_.weight_uploaded_bytes += data.size_bytes();
-        stats_.device_weight_bytes += data.size_bytes();
+        stats_.weight_uploaded_bytes += bytes;
+        stats_.device_weight_bytes += bytes;
     }
 
     void upload_weights(const ModelWeights& weights) {
@@ -411,11 +482,11 @@ class CudaRunner final : public ModelRunner {
 public:
     CudaRunner(const ModelWeights& weights, int context, KvCacheConfig kv)
         : config_(weights.config),
-          kv_(kv, config_.layers, config_.kv_width(), context, config_.vocabulary),
+          kv_(kv, config_.layers, config_.kv_width(), context, config_.vocabulary, sizeof(Kv)),
           layers_(config_.layers) {
         if (context < 1 || context > config_.context)
             throw std::invalid_argument("invalid runner context");
-        execution_.initialize();
+        execution_.initialize(mixed ? CUBLAS_DEFAULT_MATH : CUBLAS_PEDANTIC_MATH);
         upload_weights(weights);
         keys_.ensure(kv_.reserved_bytes() / 2, stats_);
         values_.ensure(kv_.reserved_bytes() / 2, stats_);
@@ -564,29 +635,8 @@ public:
             if (timed)
                 check(cudaEventRecord(copy_events_->begin, execution_.stream()),
                       "COW timing begin");
-            append.copy_shared_tail_region([&](const KVManager::TailCopyRegion& region) {
-                const auto pitch = region.pitch * sizeof(float),
-                           width = region.width * sizeof(float);
-                check(cudaMemcpy2DAsync(keys_.data + region.destination,
-                                        pitch,
-                                        keys_.data + region.source,
-                                        pitch,
-                                        width,
-                                        region.rows,
-                                        cudaMemcpyDeviceToDevice,
-                                        execution_.stream()),
-                      "COW keys");
-                check(cudaMemcpy2DAsync(values_.data + region.destination,
-                                        pitch,
-                                        values_.data + region.source,
-                                        pitch,
-                                        width,
-                                        region.rows,
-                                        cudaMemcpyDeviceToDevice,
-                                        execution_.stream()),
-                      "COW values");
-                costs_.cow_bytes += 2 * width * region.rows;
-            });
+            append.copy_shared_tail_region(
+                [&](const KVManager::TailCopyRegion& region) { copy_tail(region); });
             if (timed)
                 check(cudaEventRecord(copy_events_->end, execution_.stream()), "COW timing end");
             const auto first = table_state.dirty
@@ -602,7 +652,7 @@ public:
                       "upload block table entries");
                 stats_.block_table_uploaded_bytes += bytes;
             }
-            workspace_.ensure(n, c, stats_);
+            workspace_.ensure(n, c, stats_, false, 1, mixed);
             check(cudaMemcpyAsync(workspace_.tokens.data,
                                   tokens.data(),
                                   tokens.size() * sizeof(TokenId),
@@ -691,7 +741,7 @@ public:
             }
         };
         try {
-            workspace_.ensure(static_cast<int>(rows), c, stats_, true, n);
+            workspace_.ensure(static_cast<int>(rows), c, stats_, true, n, mixed);
             for (int row = 0; row < n; ++row) {
                 auto& tx = *transactions[row];
                 const auto& state = tx.sequence();
@@ -711,28 +761,8 @@ public:
                               "batch COW begin");
                     }
                 }
-                tx.copy_shared_tail_region([&](const KVManager::TailCopyRegion& r) {
-                    const auto pitch = r.pitch * sizeof(float), width = r.width * sizeof(float);
-                    check(cudaMemcpy2DAsync(keys_.data + r.destination,
-                                            pitch,
-                                            keys_.data + r.source,
-                                            pitch,
-                                            width,
-                                            r.rows,
-                                            cudaMemcpyDeviceToDevice,
-                                            execution_.stream()),
-                          "batch COW keys");
-                    check(cudaMemcpy2DAsync(values_.data + r.destination,
-                                            pitch,
-                                            values_.data + r.source,
-                                            pitch,
-                                            width,
-                                            r.rows,
-                                            cudaMemcpyDeviceToDevice,
-                                            execution_.stream()),
-                          "batch COW values");
-                    costs_.cow_bytes += 2 * width * r.rows;
-                });
+                tx.copy_shared_tail_region(
+                    [&](const KVManager::TailCopyRegion& region) { copy_tail(region); });
                 if (timing[row])
                     check(cudaEventRecord(timing[row]->end, execution_.stream()), "batch COW end");
                 const auto first = table.dirty ? std::size_t(0)
@@ -842,10 +872,28 @@ public:
     }
 };
 } // namespace
-std::unique_ptr<ModelRunner>
-make_cuda_runner(std::shared_ptr<ModelWeights> weights, int context, KvCacheConfig kv) {
+std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights> weights,
+                                              int context,
+                                              KvCacheConfig kv,
+                                              CudaPrecision precision) {
     if (!weights)
         throw std::invalid_argument("missing CUDA model weights");
-    return std::make_unique<CudaRunner>(*weights, context, kv);
+    if (precision == CudaPrecision::FP32)
+        return std::make_unique<CudaRunner<float>>(*weights, context, kv);
+    int device = 0, major = 0;
+    check(cudaGetDevice(&device), "get CUDA device");
+    check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device),
+          "get CUDA compute capability");
+    if (precision == CudaPrecision::FP16) {
+        if (major < 7)
+            throw std::invalid_argument("cuda-fp16 requires compute capability 7.0 or higher");
+        return std::make_unique<CudaRunner<__half>>(*weights, context, kv);
+    }
+    if (precision == CudaPrecision::BF16) {
+        if (major < 8)
+            throw std::invalid_argument("cuda-bf16 requires compute capability 8.0 or higher");
+        return std::make_unique<CudaRunner<__nv_bfloat16>>(*weights, context, kv);
+    }
+    throw std::invalid_argument("unknown CUDA precision");
 }
 } // namespace miniprefix

@@ -88,11 +88,18 @@ void workspace() {
     work.ensure(2, c, stats, true);
     work.ensure(4, c, stats);
     assert(work.bytes() == batched && stats.device_allocations == allocations);
+    Workspace mixed;
+    mixed.ensure(4, c, stats, true, 2, true);
+    assert(mixed.norm.bytes == 4 * c.intermediate * sizeof(std::uint16_t));
+    assert(mixed.attention.bytes == 4 * c.hidden * sizeof(std::uint16_t));
+    assert(mixed.logits.bytes == 2 * c.vocabulary * sizeof(float));
+    assert(mixed.x.bytes == work.x.bytes && mixed.gate.bytes == work.gate.bytes);
 }
 void execution_resources() {
     StreamBlas execution;
     for (int iteration = 0; iteration < 3; ++iteration) {
-        execution.initialize();
+        const auto mode = iteration == 1 ? CUBLAS_DEFAULT_MATH : CUBLAS_PEDANTIC_MATH;
+        execution.initialize(mode);
         cudaStream_t bound = nullptr;
         blas(cublasGetStream(execution.handle(), &bound));
         assert(bound == execution.stream());
@@ -101,7 +108,7 @@ void execution_resources() {
         assert(flags == cudaStreamNonBlocking);
         cublasMath_t math;
         blas(cublasGetMathMode(execution.handle(), &math));
-        assert(math == CUBLAS_PEDANTIC_MATH);
+        assert(math == mode);
         cublasAtomicsMode_t atomics;
         blas(cublasGetAtomicsMode(execution.handle(), &atomics));
         assert(atomics == CUBLAS_ATOMICS_NOT_ALLOWED);

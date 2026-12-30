@@ -11,7 +11,8 @@ int main(int argc, char** argv) {
     try {
         if (argc < 4 || argc > 15)
             throw std::invalid_argument(
-                "usage: miniprefix_worker MODEL cpu|cpu-w8a8|cpu-w8a8-paged|cuda CONTEXT [BATCH "
+                "usage: miniprefix_worker MODEL "
+                "cpu|cpu-w8a8|cpu-w8a8-paged|cuda|cuda-fp16|cuda-bf16 CONTEXT [BATCH "
                 "TOKENS CHUNK BLOCK_TOKENS KV_BLOCKS PREFIX_BLOCKS MAX_WAITING EVENT_SLOTS "
                 "HISTORY_CAPACITY HISTORY_TTL_MS DENSE_KV_BYTES]");
         const int context = std::stoi(argv[3]);
@@ -58,8 +59,12 @@ int main(int argc, char** argv) {
         } else if (backend == "cpu")
             runner = make_cpu_runner(ModelWeights::load(argv[1]), context, kv);
 #ifdef MINIPREFIX_ENABLE_CUDA
-        else if (backend == "cuda")
-            runner = make_cuda_runner(ModelWeights::load(argv[1]), context, kv);
+        else if (backend == "cuda" || backend == "cuda-fp16" || backend == "cuda-bf16") {
+            const auto precision = backend == "cuda-fp16"   ? CudaPrecision::FP16
+                                   : backend == "cuda-bf16" ? CudaPrecision::BF16
+                                                            : CudaPrecision::FP32;
+            runner = make_cuda_runner(ModelWeights::load(argv[1]), context, kv, precision);
+        }
 #endif
         else
             throw std::invalid_argument("backend unavailable in this build");

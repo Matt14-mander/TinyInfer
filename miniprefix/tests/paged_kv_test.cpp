@@ -6,6 +6,16 @@
 using namespace miniprefix;
 int main() {
     KvBlockPool pool({3, 5}, 2, 4);
+    KvBlockPool half_pool({3, 5}, 2, 4, sizeof(std::uint16_t));
+    assert(half_pool.block_elements() == pool.block_elements());
+    assert(2 * half_pool.reserved_bytes() == pool.reserved_bytes());
+    bool invalid_width = false;
+    try {
+        KvBlockPool bad({3, 5}, 2, 4, 1);
+    } catch (const std::invalid_argument&) {
+        invalid_width = true;
+    }
+    assert(invalid_width);
     PagedSequence a, b, c;
     assert(pool.reserved_bytes() == 5 * 3 * 2 * 4 * 8);
     pool.reserve(a, 3);

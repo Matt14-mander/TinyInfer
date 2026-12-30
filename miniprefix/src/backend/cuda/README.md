@@ -5,6 +5,11 @@
 模型在上传时准备转置的输出头。构造完成后，Runner 只保留配置和设备权重，
 `forward()` 直接按层索引访问参数，调用方可释放主机上的检查点。
 
+`make_cuda_runner` 第四个参数为 `CudaPrecision`，默认 `FP32`。选择 `FP16` 或 `BF16`
+时，Runner 按相应类型上传权重，投影使用 GemmEx，KV 池统一为 FP16。页偏移以
+元素计数，设备分配和二维复制的 pitch、width 按实际类型换算为字节。
+详见[混合精度与实测](../../../docs/cuda_precision.md)。
+
 分页 KV 常驻 GPU。KVManager 管理序列、页池与前缀引用，后端负责设备页表和完成同步。
 完整页复用只需更新页号，写入共享尾页前执行[跨层合并复制](../../../docs/merged_cuda_cow.md)。
 追加异常时先同步再回滚，防止在途 kernel 使用已回收页面。
@@ -13,8 +18,8 @@
 
 - `Allocation`：唯一所有权、按需扩容、不缩容；扩容不保留旧内容。成功扩容才计入
   device_allocations，申请失败保留旧指针和容量；调用方负责在释放/扩容前结束设备访问。
-- `StreamBlas`：管理 nonblocking stream 与绑定的 cuBLAS handle，保持 PEDANTIC math
-  和禁止 atomics 的设置。显式 initialize 在 runner 参数校验后执行；初始化失败回收
+- `StreamBlas` 管理 nonblocking stream 与绑定的 cuBLAS handle。FP32 使用 PEDANTIC math，
+  混合精度使用 DEFAULT math。两者均禁止 atomics。显式 initialize 在 runner 参数校验后执行，初始化失败回收
   已有资源。checked synchronize 与析构/reset 的 best-effort 清理分开。
 - `Workspace` 管理模型临时缓冲区，保留分配顺序和高水位容量。`bytes()`
   只统计 workspace，不包括权重、KV 和 block table。

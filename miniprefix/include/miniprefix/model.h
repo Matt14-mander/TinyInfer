@@ -145,7 +145,11 @@ public:
 std::unique_ptr<ModelRunner>
 make_cpu_runner(std::shared_ptr<ModelWeights>, int context, KvCacheConfig kv = {});
 #ifdef MINIPREFIX_ENABLE_CUDA
-std::unique_ptr<ModelRunner>
-make_cuda_runner(std::shared_ptr<ModelWeights>, int context, KvCacheConfig kv = {});
+// Both mixed modes store paged K/V in FP16 and return FP32 logits.
+enum class CudaPrecision { FP32, FP16, BF16 };
+std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights>,
+                                              int context,
+                                              KvCacheConfig kv = {},
+                                              CudaPrecision precision = CudaPrecision::FP32);
 #endif
 } // namespace miniprefix
