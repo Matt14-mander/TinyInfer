@@ -1,4 +1,5 @@
 #include "miniprefix/engine.h"
+#include "tinyinfer/backend/cpu/thread_pool.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -470,6 +471,19 @@ void same(const std::vector<float>& a, const std::vector<float>& b) {
         assert(std::isfinite(a[i]) && std::abs(a[i] - b[i]) < 2e-5F);
     assert(std::max_element(a.begin(), a.end()) - a.begin() ==
            std::max_element(b.begin(), b.end()) - b.begin());
+}
+void threaded_cpu_runner() {
+    // Large enough for the FP32 projection kernel to split across two lanes.
+    const auto w = weights(384, 1);
+    auto pool = std::make_shared<tinyinfer::cpu::ThreadPool>(2);
+    auto serial = make_cpu_runner(w, 16, {4, 4, 0});
+    auto parallel = make_cpu_runner(w, 16, {4, 4, 0}, pool);
+    serial->create("id");
+    parallel->create("id");
+    pool->begin_dispatch_profile();
+    same(serial->append("id", {1, 2, 3}), parallel->append("id", {1, 2, 3}));
+    same(serial->append("id", {4}), parallel->append("id", {4}));
+    assert(pool->end_dispatch_profile().worker_tasks > 0);
 }
 void runner([[maybe_unused]] bool cuda) {
     auto w = weights();
@@ -1413,6 +1427,8 @@ int main(int argc, char** argv) {
     payload(cuda);
     payload(cuda, true);
     std::cout << "COW payload passed" << std::endl;
+    if (!cuda)
+        threaded_cpu_runner();
     runner(cuda);
     std::cout << "COW copy, capacity, rollback, retry and release passed" << std::endl;
     partial_cache(cuda);

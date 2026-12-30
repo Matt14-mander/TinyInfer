@@ -4,40 +4,53 @@ import json
 from pathlib import Path
 import sys
 import time
-from miniprefix.bindings.python.client import NativeEngine
+from miniprefix.bindings.python.client import AFFINITIES, CPU_POLICIES, LATENCY_POLICIES, NativeEngine
 
 
-def main():
-    from transformers import AutoTokenizer
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True)
     parser.add_argument("--model-dir", type=Path, required=True)
-    parser.add_argument("--backend", default="cpu",
-                        choices=("cpu", "cpu-w8a8", "cpu-w8a8-paged", "cuda", "cuda-fp16", "cuda-bf16"),
-                        help="cuda uses FP32. cuda-fp16 and cuda-bf16 use FP16 paged KV.")
     parser.add_argument("--prompt", required=True)
-    parser.add_argument("--cuda-graphs", action="store_true",
-                        help="Replay CUDA Graphs for repeated small decode batches")
     parser.add_argument("--raw", action="store_true", help="Do not apply model chat template")
     parser.add_argument("--max-new-tokens", type=int, default=32)
-    parser.add_argument("--context", type=int, default=512)
-    parser.add_argument("--chunk-size", type=int, default=16)
-    parser.add_argument("--block-tokens", type=int, default=16)
-    parser.add_argument("--kv-blocks", type=int, default=128)
-    parser.add_argument("--prefix-cache-blocks", type=int, default=0)
-    parser.add_argument("--dense-kv-bytes", type=int, help="cpu-w8a8 dense KV budget in bytes")
     parser.add_argument("--json", action="store_true")
-    args = parser.parse_args()
+
+    # Forward only explicit options. NativeEngine owns the Python defaults.
+    group = parser.add_argument_group("Native worker options")
+    keys = []
+
+    def option(name, **kwargs):
+        action = group.add_argument(name, default=argparse.SUPPRESS, **kwargs)
+        keys.append(action.dest)
+
+    option("--backend", choices=("cpu", "cpu-w8a8", "cpu-w8a8-paged", "cuda", "cuda-fp16", "cuda-bf16"),
+           help="cuda uses FP32. cuda-fp16 and cuda-bf16 use FP16 paged KV.")
+    option("--cuda-graphs", action="store_true", help="Replay CUDA Graphs for small decode batches")
+    option("--threads", type=int, help="CPU team including caller (cpu: 1, W8A8: 4)")
+    option("--affinity", choices=AFFINITIES, help="CPU placement or macOS QoS preference")
+    option("--cpu-policy", choices=CPU_POLICIES, help="Thread pool waiting policy")
+    option("--latency-policy", choices=LATENCY_POLICIES)
+    option("--decode-target-us", type=int, help="Positive target for dynamic, joint and auto")
+    option("--dense-kv-bytes", type=int, help="cpu-w8a8 dense KV budget in bytes")
+    for name in ("--context", "--batch-size", "--token-budget", "--chunk-size", "--block-tokens",
+                 "--kv-blocks", "--prefix-cache-blocks", "--max-waiting-requests",
+                 "--max-event-slots", "--history-capacity", "--history-ttl-ms"):
+        option(name, type=int)
+    args = parser.parse_args(argv)
+    return args, {key: getattr(args, key) for key in keys if hasattr(args, key)}
+
+
+def main():
+    args, options = parse_args()
+    from transformers import AutoTokenizer
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     prepare = time.perf_counter_ns()
     tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
     prompt = (tokenizer.encode(args.prompt, add_special_tokens=False) if args.raw else
               tokenizer.apply_chat_template([{"role": "user", "content": args.prompt}], add_generation_prompt=True))
-    with NativeEngine(args.worker, args.model_dir / "model.mpf", args.backend, args.context,
-                      chunk_size=args.chunk_size, block_tokens=args.block_tokens, kv_blocks=args.kv_blocks,
-                      prefix_cache_blocks=args.prefix_cache_blocks, dense_kv_bytes=args.dense_kv_bytes,
-                      cuda_graphs=args.cuda_graphs) as engine:
+    with NativeEngine(args.worker, args.model_dir / "model.mpf", **options) as engine:
         preparation_ms = (time.perf_counter_ns() - prepare) / 1e6
         start = time.perf_counter_ns()
         engine.submit("request", prompt, args.max_new_tokens)
@@ -59,11 +72,11 @@ def main():
         elapsed = (time.perf_counter_ns() - start) / 1e6
         if finish == "error":
             raise RuntimeError("native generation failed")
-        result = {"backend": args.backend, "prompt_tokens": len(prompt), "output_tokens": output,
+        result = {"backend": engine.backend, "prompt_tokens": len(prompt), "output_tokens": output,
                   "text": tokenizer.decode(output, skip_special_tokens=True), "finish_reason": finish,
                   "preparation_ms": preparation_ms, "elapsed_ms": elapsed, "token_times_ms": times,
                   "ttft_ms": times[0] if times else None, "stats": engine.stats()}
-        if args.cuda_graphs:
+        if options.get("cuda_graphs"):
             result["graph_stats"] = engine.graph_stats()
         if args.json:
             print(json.dumps(result, ensure_ascii=False))

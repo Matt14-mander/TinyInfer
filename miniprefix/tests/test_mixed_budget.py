@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from miniprefix.benchmarks.mixed_budget import (
-    AUTO, JOINT, LENGTHS, POLICIES, PREFIX, TARGET, fairness, policy_order, policy_summary, prompts,
+    LENGTHS, POLICIES, PREFIX, fairness, policy_order, policy_summary, prompts,
     saturation, saturation_window, summarize, worker,
 )
 
@@ -25,10 +25,15 @@ class MixedBudgetTests(unittest.TestCase):
         self.assertEqual(len({pair for r in rounds for pair in zip(r, r[1:])}), 12)
 
     def test_worker_policy_isolation(self):
+        TARGET = "MINIPREFIX_DECODE_TARGET_US"
+        JOINT = "MINIPREFIX_JOINT_LATENCY"
+        AUTO = "MINIPREFIX_AUTO_LATENCY"
+
         def fail(*args, **kwargs):
-            self.assertEqual(os.environ[JOINT], "1")
-            self.assertEqual(os.environ[AUTO], "0")
-            self.assertEqual(os.environ[TARGET], "65000")
+            self.assertEqual(kwargs, {"latency_policy": "joint", "decode_target_us": 65000})
+            self.assertNotIn(JOINT, os.environ)
+            self.assertEqual(os.environ[AUTO], "1")
+            self.assertEqual(os.environ[TARGET], "42")
             raise RuntimeError("startup failed")
 
         with patch.dict(os.environ, {TARGET: "42", AUTO: "1"}):

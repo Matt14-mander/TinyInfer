@@ -6,6 +6,10 @@
 #include <memory>
 #include <variant>
 
+namespace tinyinfer::cpu {
+class ThreadPool;
+}
+
 namespace miniprefix {
 using tinyinfer::mpfx::ModelConfig;
 using tinyinfer::mpfx::ModelWeights;
@@ -146,8 +150,10 @@ public:
     }
     virtual void set_cost_timing(bool) {}
 };
-std::unique_ptr<ModelRunner>
-make_cpu_runner(std::shared_ptr<ModelWeights>, int context, KvCacheConfig kv = {});
+std::unique_ptr<ModelRunner> make_cpu_runner(std::shared_ptr<ModelWeights>,
+                                             int context,
+                                             KvCacheConfig kv = {},
+                                             std::shared_ptr<tinyinfer::cpu::ThreadPool> pool = {});
 #ifdef MINIPREFIX_ENABLE_CUDA
 // Both mixed modes store paged K/V in FP16 and return FP32 logits.
 enum class CudaPrecision { FP32, FP16, BF16 };

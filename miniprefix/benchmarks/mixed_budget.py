@@ -13,6 +13,7 @@ from miniprefix.benchmarks.baseline import measure, percentile
 from miniprefix.benchmarks.cpu_sustained import counters, verify
 from miniprefix.benchmarks.dense_recheck import NativeEngine, ROOT, pin
 from miniprefix.benchmarks.sustained import arrivals, metrics, window_metrics
+from miniprefix.bindings.python.client import LATENCY_POLICIES as POLICIES
 from miniprefix.tools.verify_real_model import sha256
 
 CONFIG = dict(context=160, batch_size=8, token_budget=256, chunk_size=96,
@@ -20,10 +21,6 @@ CONFIG = dict(context=160, batch_size=8, token_budget=256, chunk_size=96,
 LENGTHS = (24, 64, 128)
 PREFIX = 17
 OUTPUT = 12
-AUTO = "MINIPREFIX_AUTO_LATENCY"
-POLICIES = ("fixed", "dynamic", "joint", "auto")
-JOINT = "MINIPREFIX_JOINT_LATENCY"
-TARGET = "MINIPREFIX_DECODE_TARGET_US"
 
 
 def prompts(count):
@@ -45,19 +42,11 @@ def prompts(count):
 
 @contextmanager
 def worker(exe, args, target, backend, joint=False, auto=False, **config):
-    previous = {k: os.environ.get(k) for k in (TARGET, JOINT, AUTO)}
-    os.environ[AUTO] = str(int(auto))
-    os.environ[JOINT] = str(int(joint))
-    os.environ[TARGET] = str(target)
-    try:
-        engine = NativeEngine(exe, args.model, backend, **config)
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-    with engine:
+    if joint and auto:
+        raise ValueError("choose either joint or auto scheduling")
+    policy = "joint" if joint else "auto" if auto else "dynamic" if target else "fixed"
+    with NativeEngine(exe, args.model, backend, latency_policy=policy,
+                      decode_target_us=target, **config) as engine:
         pin(engine.process, args.mask)
         yield engine
 

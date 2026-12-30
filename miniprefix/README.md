@@ -23,9 +23,9 @@ Dense 与分页 W8A8 均支持 [多请求 Decode 批量事务](../docs/benchmark
 两种后端也支持[变长 Prefill 与混合批次](../docs/benchmarks/cpu-ragged-prefill/README.md)。
 只计算各请求本次追加的 Token，可用 `NativeEngine.prefill_batch_stats()` 查看纯 Prefill、混合批次和回退计数。
 开启前缀缓存的分页 W8A8 后端会[检查前缀依赖并安全组批](../docs/benchmarks/cpu-prefix-batching/README.md)。
-可用 `MINIPREFIX_DECODE_TARGET_US=65000` 试用[动态分块和 Decode 延迟保护](../docs/benchmarks/cpu-dynamic-budget/README.md)，默认关闭。
-额外设置 `MINIPREFIX_JOINT_LATENCY=1` 可启用[等待时间感知调度和 Prefill 最小服务保障](../docs/benchmarks/cpu-joint-latency/README.md)。
-也可以在正数目标下单独设置 `MINIPREFIX_AUTO_LATENCY=1`，按负载切换策略。两个开关互斥。
+设置 `--decode-target-us 65000` 可试用[动态分块和 Decode 延迟保护](../docs/benchmarks/cpu-dynamic-budget/README.md)，默认关闭。
+在正数目标下，追加 `--latency-policy joint` 可启用[等待时间感知调度和 Prefill 最小服务保障](../docs/benchmarks/cpu-joint-latency/README.md)，
+选择 `--latency-policy auto` 可按负载切换策略。
 默认仍使用固定预算。[P11.8 验收](../docs/benchmarks/cpu-scheduling-acceptance/README.md)汇总四种配置，
 [调度器说明](src/scheduler/README.md)列出回退规则和 `NativeEngine.scheduling_stats()` 字段。
 前序发布可能改变匹配、需要淘汰或页空间不足时，仍先完成前序请求的本次追加和发布。
@@ -46,7 +46,8 @@ RoPE 和 Attention 仍使用每个请求自己的位置与历史。可用 `Nativ
 W8A8 Decode 可在同一线程池内并行计算多个请求和 GQA 查询头。详见[并行 Attention 与上下文长度基准](../docs/benchmarks/cpu-batch-attention/README.md)。
 连续 FP32 激活使用 SwiGLU、RMSNorm 快速路径，Decode 按位置复用 RoPE。参见[算子耗时与长短提示对照](../docs/benchmarks/cpu-decoder-ops/README.md)。
 长提示 B=8 的逐步诊断、三种前缀缓存状态下的持续到达测试及复现方法见[CPU Decode 稳定性验收](../docs/benchmarks/cpu-decode-stability/README.md)。
-W8A8 Worker 启动前可设 `MINIPREFIX_CPU_POLICY=adaptive` 启用自适应等待与 Attention 线程调度。
+三个 CPU 后端都可用 [Worker 具名参数](apps/README.md) 设置线程数和绑核偏好。
+W8A8 Worker 可用 `--cpu-policy adaptive` 启用自适应等待与 Attention 线程调度。
 默认 `blocking`。适用范围和两版对照见[CPU 负载感知调度](../docs/benchmarks/cpu-load-aware/README.md)。
 
 ## 当前开发阶段

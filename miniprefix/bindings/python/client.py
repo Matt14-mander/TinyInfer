@@ -1,41 +1,118 @@
 """Local native engine client; Python does no model forward or scheduling."""
+import os
 from pathlib import Path
 import subprocess
 import time
 from collections import deque
 
 
+AFFINITIES = ("unbound", "performance", "efficiency", "performance-first")
+CPU_POLICIES = ("blocking", "adaptive")
+LATENCY_POLICIES = ("fixed", "dynamic", "joint", "auto")
+
+
+def _legacy_launch(worker, options, cuda_graphs):
+    """Translate named settings for paired benchmarks against older v3 workers."""
+    policy = options["cpu_policy"]
+    if (options["threads"] is not None or options["affinity"] is not None
+            or (policy and options["backend"] == "cpu")):
+        raise RuntimeError("this legacy worker does not support CPU pool options")
+    env = os.environ.copy()
+    if policy is not None:
+        env["MINIPREFIX_CPU_POLICY"] = policy
+    latency, target = options["latency_policy"], options["decode_target_us"]
+    if latency is not None or target is not None:
+        env["MINIPREFIX_DECODE_TARGET_US"] = str(target or 0)
+        env["MINIPREFIX_JOINT_LATENCY"] = "1" if latency == "joint" else "0"
+        env["MINIPREFIX_AUTO_LATENCY"] = "1" if latency == "auto" else "0"
+    positional = ("model", "backend", "context", "batch_size", "token_budget", "chunk_size",
+                  "block_tokens", "kv_blocks", "prefix_cache_blocks")
+    limits = tuple(options[k] for k in ("max_waiting_requests", "max_event_slots",
+                                       "history_capacity", "history_ttl_ms"))
+    argv = [worker, *(str(options[k]) for k in positional)]
+    if limits != (1024, 65536, 4096, 300000) or options["dense_kv_bytes"] is not None:
+        argv.extend(map(str, limits))
+    if options["dense_kv_bytes"] is not None:
+        argv.append(str(options["dense_kv_bytes"]))
+    if cuda_graphs:
+        argv.append("--cuda-graphs")
+    return argv, env
+
+
 class NativeEngine:
-    def __init__(self, worker, model, backend="cpu", context=512, batch_size=2, token_budget=32, chunk_size=16,
-                 block_tokens=16, kv_blocks=128, prefix_cache_blocks=0, max_waiting_requests=1024, max_event_slots=65536,
-                 history_capacity=4096, history_ttl_ms=300000, dense_kv_bytes=None, cuda_graphs=False):
-        limits=(max_waiting_requests,max_event_slots,history_capacity,history_ttl_ms)
-        if any(type(n) is not int or n<0 or n>2147483647 for n in limits) or not all(limits[:2]):
+    def __init__(self, worker, model, backend="cpu", context=512, batch_size=2, token_budget=32,
+                 chunk_size=16, block_tokens=16, kv_blocks=128, prefix_cache_blocks=0,
+                 max_waiting_requests=1024, max_event_slots=65536, history_capacity=4096,
+                 history_ttl_ms=300000, dense_kv_bytes=None, cuda_graphs=False, *,
+                 threads=None, affinity=None, cpu_policy=None, latency_policy=None,
+                 decode_target_us=None):
+        limits = (max_waiting_requests, max_event_slots, history_capacity, history_ttl_ms)
+        if any(type(n) is not int or not 0 <= n <= 2147483647 for n in limits) or not all(limits[:2]):
             raise ValueError("invalid lifecycle limits")
-        extra = list(map(str, limits)) if limits != (1024,65536,4096,300000) or dense_kv_bytes is not None else []
         if dense_kv_bytes is not None:
             if backend != "cpu-w8a8" or type(dense_kv_bytes) is not int or not 0 <= dense_kv_bytes < 2**64:
                 raise ValueError("dense_kv_bytes requires cpu-w8a8 and unsigned bytes")
-            extra.append(str(dense_kv_bytes))
         if type(cuda_graphs) is not bool:
             raise ValueError("cuda_graphs must be bool")
-        if cuda_graphs:
-            if backend not in ("cuda", "cuda-fp16", "cuda-bf16"):
-                raise ValueError("cuda_graphs requires a CUDA backend")
-            extra.append("--cuda-graphs")
-        self.history_capacity,self.history_ttl_ms=history_capacity,history_ttl_ms
-        self.history=deque();self.next_handle=1
-        self.process = subprocess.Popen([str(Path(worker).resolve()), str(Path(model).resolve()), backend,
-                                         str(context), str(batch_size), str(token_budget), str(chunk_size), str(block_tokens), str(kv_blocks), str(prefix_cache_blocks), *extra],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        text=True, bufsize=1)
+        if cuda_graphs and backend not in ("cuda", "cuda-fp16", "cuda-bf16"):
+            raise ValueError("cuda_graphs requires a CUDA backend")
+        if any(x is not None for x in (threads, affinity, cpu_policy)) and backend not in (
+                "cpu", "cpu-w8a8", "cpu-w8a8-paged"):
+            raise ValueError("CPU options require a CPU backend")
+        if threads is not None and (type(threads) is not int or not 1 <= threads <= 1024):
+            raise ValueError("threads must be an integer between 1 and 1024")
+        for name, value, choices in (("affinity", affinity, AFFINITIES),
+                                     ("cpu_policy", cpu_policy, CPU_POLICIES),
+                                     ("latency_policy", latency_policy, LATENCY_POLICIES)):
+            if value is not None and value not in choices:
+                raise ValueError(f"{name} must be one of {choices}")
+        if decode_target_us is not None and (
+                type(decode_target_us) is not int or not 0 <= decode_target_us < 2**32):
+            raise ValueError("decode_target_us must be an unsigned 32-bit integer")
+        if latency_policy == "fixed" and decode_target_us:
+            raise ValueError("fixed scheduling requires a zero target")
+        if latency_policy in ("dynamic", "joint", "auto") and not decode_target_us:
+            raise ValueError("dynamic, joint and auto require decode_target_us > 0")
+
+        self.history_capacity, self.history_ttl_ms = history_capacity, history_ttl_ms
+        self.history = deque()
+        self.next_handle = 1
         self.ids, self.diagnostics, self.pending = {}, {}, set()
+        worker, model = str(Path(worker).resolve()), str(Path(model).resolve())
+        options = dict(model=model, backend=backend, context=context, batch_size=batch_size,
+                       token_budget=token_budget, chunk_size=chunk_size, block_tokens=block_tokens,
+                       kv_blocks=kv_blocks, prefix_cache_blocks=prefix_cache_blocks,
+                       max_waiting_requests=max_waiting_requests, max_event_slots=max_event_slots,
+                       history_capacity=history_capacity, history_ttl_ms=history_ttl_ms,
+                       dense_kv_bytes=dense_kv_bytes, threads=threads, affinity=affinity,
+                       cpu_policy=cpu_policy, latency_policy=latency_policy,
+                       decode_target_us=decode_target_us)
+        argv = [worker]
+        for key, value in options.items():
+            if value is not None:
+                argv.extend(("--" + key.replace("_", "-"), str(value)))
+        if cuda_graphs:
+            argv.append("--cuda-graphs")
+        if self._start(argv):
+            return
+
+        # Paired benchmarks also launch historical v3 binaries. Retry only
+        # their positional usage error, never a model or configuration error.
+        if not self.last_stderr.startswith("usage: miniprefix_worker MODEL "):
+            raise RuntimeError("native worker failed to initialize: " + self.last_stderr)
+        if not self._start(*_legacy_launch(worker, options, cuda_graphs)):
+            raise RuntimeError("native worker failed to initialize: " + self.last_stderr)
+
+    def _start(self, argv, env=None):
+        self.process = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, bufsize=1)
         ready = self.process.stdout.readline().strip().split()
         if len(ready) != 7 or ready[:3] != ["READY", "MINIPREFIX", "3"]:
             self.close(force=True)
-            raise RuntimeError("native worker failed to initialize: " + getattr(self, "last_stderr", ""))
+            return False
         self.vocabulary, self.eos, self.context = map(int, ready[3:6])
         self.backend = ready[6]
+        return True
 
     def _command(self, fields, convert=int):
         if self.process.poll() is not None:

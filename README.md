@@ -136,7 +136,9 @@ ctest --test-dir build-serve --output-on-failure
 python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cpu-w8a8-paged --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json
 ```
 
-输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON` 并重新构建。以下示例使用 FP16（计算能力 ≥ 7.0）。同一份模型可切换到 `cuda-bf16`（≥ 8.0）或 `cuda`（FP32）。
+输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。CPU 示例可追加 `--threads 2 --affinity performance-first --cpu-policy adaptive`。线程数包含调用线程。FP32 默认 1 线程，W8A8 默认 4 线程，均默认不绑核。参见 [Worker 参数与 Python 配置](miniprefix/apps/README.md)。
+
+使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON` 并重新构建。以下示例使用 FP16（计算能力 ≥ 7.0）。同一份模型可切换到 `cuda-bf16`（≥ 8.0）或 `cuda`（FP32）。
 
 ```sh
 python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_cuda_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cuda-fp16 --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json

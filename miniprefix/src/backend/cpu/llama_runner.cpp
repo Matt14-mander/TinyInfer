@@ -1,5 +1,6 @@
 #include "miniprefix/model.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
+#include "tinyinfer/backend/cpu/thread_pool.h"
 #include "tinyinfer/ops/basic_ops.h"
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,7 @@ void rope(Tensor& x, int heads, int dim, int start, float theta) {
 }
 class CpuRunner final : public ModelRunner {
     std::shared_ptr<ModelWeights> weights_;
+    std::shared_ptr<tinyinfer::cpu::ThreadPool> pool_;
     KVManager kv_;
     CostStats costs_;
     bool cost_timing_ = false;
@@ -52,13 +54,16 @@ class CpuRunner final : public ModelRunner {
                 packed = std::make_unique<tinyinfer::cpu::PackedMatMulRhs>(weights_->get(name));
         }
         Tensor result({x.shape()[0], static_cast<std::int64_t>(packed->columns())});
-        tinyinfer::cpu::matmul_packed_simd(x, *packed, result);
+        tinyinfer::cpu::matmul_packed_simd(x, *packed, result, {}, pool_.get());
         return result;
     }
 
 public:
-    CpuRunner(std::shared_ptr<ModelWeights> w, int context, KvCacheConfig kv)
-        : weights_(std::move(w)),
+    CpuRunner(std::shared_ptr<ModelWeights> w,
+              int context,
+              KvCacheConfig kv,
+              std::shared_ptr<tinyinfer::cpu::ThreadPool> pool)
+        : weights_(std::move(w)), pool_(std::move(pool)),
           kv_(kv, config().layers, config().kv_width(), context, config().vocabulary) {
         if (context < 1 || context > config().context)
             throw std::invalid_argument("invalid runner context");
@@ -122,6 +127,7 @@ public:
         kv_.clear_prefix_cache();
     }
     std::vector<float> append(const RequestId& id, const std::vector<TokenId>& tokens) override {
+        tinyinfer::cpu::ThreadPool::CallerBinding caller(pool_.get());
         auto append = kv_.prepare_append(id, tokens);
         const auto& s = append.sequence();
         if (append.tail_copy())
@@ -224,8 +230,10 @@ public:
     }
 };
 } // namespace
-std::unique_ptr<ModelRunner>
-make_cpu_runner(std::shared_ptr<ModelWeights> weights, int context, KvCacheConfig kv) {
-    return std::make_unique<CpuRunner>(std::move(weights), context, kv);
+std::unique_ptr<ModelRunner> make_cpu_runner(std::shared_ptr<ModelWeights> weights,
+                                             int context,
+                                             KvCacheConfig kv,
+                                             std::shared_ptr<tinyinfer::cpu::ThreadPool> pool) {
+    return std::make_unique<CpuRunner>(std::move(weights), context, kv, std::move(pool));
 }
 } // namespace miniprefix

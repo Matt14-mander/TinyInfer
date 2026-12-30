@@ -22,7 +22,7 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
 
 ## 动态预算
 
-设置 `EngineConfig::decode_target_us` 或 Worker 环境变量 `MINIPREFIX_DECODE_TARGET_US`。
+设置 `EngineConfig::decode_target_us` 或 [Worker 参数](../../apps/README.md) `--decode-target-us T`。
 默认 0 保留固定预算。正数表示有 Decode 时每步的软目标（微秒）。
 每个 Engine 单独维护成本估计，初始单行 Decode 15 ms，Prefill 每 Token 1 ms。
 纯 Decode 以 `1 + 0.15 × (行数 - 1)` 折算批量开销。纯 Prefill 按实际计算行数更新，
@@ -39,8 +39,8 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
 
 ## 联合调度
 
-在正数目标 T 上启用 `EngineConfig::joint_latency` 或 `MINIPREFIX_JOINT_LATENCY=1`。
-默认关闭。Worker 只接受 0 或 1。开启时未指定正数目标会在启动时报告配置错误。
+在正数目标 T 上启用 `EngineConfig::joint_latency` 或 `--latency-policy joint`。
+默认关闭。开启时未指定正数目标会在启动时报告配置错误。
 
 1. 每个请求从 Engine 接收时开始计时。每步使用和超时检查相同的时钟快照，
    把已准入且尚未产生首 Token 的请求等待时间除以 4T，在 [0, 1] 内截断。
@@ -65,7 +65,7 @@ Scheduler 不持有请求、KV lease、设备地址，也不执行 kernel。计�
 
 ## P11.8.4 自动模式
 
-设置正数目标 T 和 `EngineConfig::auto_latency=true` 或 Worker 的 `MINIPREFIX_AUTO_LATENCY=1`。
+设置正数目标 T 和 `EngineConfig::auto_latency=true` 或 Worker 的 `--latency-policy auto`。
 不可同时指定联合模式。每次完成准入后从上至下选择首条满足的规则。
 
 |条件|策略|原因编号|
