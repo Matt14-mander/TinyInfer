@@ -1,6 +1,6 @@
 #pragma once
-#include <cstdint>
 #include "tinyinfer/backend/capability.h"
+#include <cstdint>
 
 namespace tinyinfer::cuda {
 // Portable preparation contracts only: success does not mean a CUDA runtime,

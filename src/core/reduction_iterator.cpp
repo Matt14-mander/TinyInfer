@@ -17,7 +17,8 @@ ReductionIterator::ReductionIterator(TensorLayout input_layout,
     reduced_.assign(input_layout_.rank(), false);
     axes_.reserve(axes.size());
     for (auto axis : axes) {
-        if (axis < 0) axis += static_cast<std::int64_t>(input_layout_.rank());
+        if (axis < 0)
+            axis += static_cast<std::int64_t>(input_layout_.rank());
         if (axis < 0 || axis >= static_cast<std::int64_t>(input_layout_.rank())) {
             throw std::out_of_range("reduction axis is out of range");
         }
@@ -32,7 +33,8 @@ ReductionIterator::ReductionIterator(TensorLayout input_layout,
 
     for (std::size_t dimension = 0; dimension < input_layout_.rank(); ++dimension) {
         if (reduced_[dimension]) {
-            if (keepdim_) output_shape_.push_back(1);
+            if (keepdim_)
+                output_shape_.push_back(1);
         } else {
             output_shape_.push_back(input_layout_.shape()[dimension]);
         }
@@ -57,21 +59,19 @@ ReductionIterator::ReductionIterator(TensorLayout input_layout,
     }
 }
 
-std::size_t ReductionIterator::input_offset(
-    std::size_t output_index, std::size_t reduction_index) const {
-    return offset_with_strides(input_layout_.strides(), output_index,
-                               reduction_index);
+std::size_t ReductionIterator::input_offset(std::size_t output_index,
+                                            std::size_t reduction_index) const {
+    return offset_with_strides(input_layout_.strides(), output_index, reduction_index);
 }
 
-std::size_t ReductionIterator::input_logical_index(
-    std::size_t output_index, std::size_t reduction_index) const {
-    return offset_with_strides(logical_strides_, output_index,
-                               reduction_index);
+std::size_t ReductionIterator::input_logical_index(std::size_t output_index,
+                                                   std::size_t reduction_index) const {
+    return offset_with_strides(logical_strides_, output_index, reduction_index);
 }
 
-std::size_t ReductionIterator::offset_with_strides(
-    const Strides& strides, std::size_t output_index,
-    std::size_t reduction_index) const {
+std::size_t ReductionIterator::offset_with_strides(const Strides& strides,
+                                                   std::size_t output_index,
+                                                   std::size_t reduction_index) const {
     if (output_index >= output_numel_) {
         throw std::out_of_range("reduction output index is out of range");
     }
@@ -83,12 +83,10 @@ std::size_t ReductionIterator::offset_with_strides(
     std::size_t output_dimension = output_shape_.size();
     for (std::size_t dimension = input_layout_.rank(); dimension > 0; --dimension) {
         const auto input_dimension = dimension - 1;
-        if (reduced_[input_dimension]) continue;
-        const auto mapped_output_dimension = keepdim_
-                                                 ? input_dimension
-                                                 : --output_dimension;
-        const auto extent = static_cast<std::size_t>(
-            output_shape_[mapped_output_dimension]);
+        if (reduced_[input_dimension])
+            continue;
+        const auto mapped_output_dimension = keepdim_ ? input_dimension : --output_dimension;
+        const auto extent = static_cast<std::size_t>(output_shape_[mapped_output_dimension]);
         const auto coordinate = output_index % extent;
         output_index /= extent;
         result += coordinate * static_cast<std::size_t>(strides[input_dimension]);
@@ -104,4 +102,4 @@ std::size_t ReductionIterator::offset_with_strides(
     return result;
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

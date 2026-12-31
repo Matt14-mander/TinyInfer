@@ -1,9 +1,9 @@
 #pragma once
+#include "tinyinfer/graph/node.h"
+#include "tinyinfer/runtime/device/device.h"
 #include <optional>
 #include <string>
 #include <vector>
-#include "tinyinfer/graph/node.h"
-#include "tinyinfer/runtime/device/device.h"
 
 namespace tinyinfer {
 struct TensorDescriptor {

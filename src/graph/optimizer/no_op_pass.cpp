@@ -16,8 +16,7 @@ OptimizationResult NoOpPass::run(const Model& model) const {
     statistics.values_before = model.graph().value_count();
     statistics.values_after = model.graph().value_count();
 
-    return OptimizationResult{model, std::move(mapping),
-                              {std::move(statistics)}};
+    return OptimizationResult{model, std::move(mapping), {std::move(statistics)}};
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

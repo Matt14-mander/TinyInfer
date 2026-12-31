@@ -3,10 +3,10 @@
 #include "tinyinfer/backend/cpu/thread_pool.h"
 
 #include <array>
-#include <cstdint>
 #include <chrono>
-#include <vector>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace tinyinfer::cpu {
 
@@ -41,12 +41,16 @@ public:
 
     struct Decisions {
         DecodeTeams separate{}, joint{};
-        void prefer_common_team(const Calibration& costs, const DecodeTeams& bytes,
+        void prefer_common_team(const Calibration& costs,
+                                const DecodeTeams& bytes,
                                 const DecodeTeams& tiles) noexcept;
         DecodeTeams resolve(const DecodeTeams& manual, bool combine) const noexcept;
         // W8A8 only. macs is K*N per input row, tiles is ceil(N/64).
-        DecodeTeams resolve_batch(const DecodeTeams& manual, bool combine, std::size_t rows,
-                                  std::size_t workers, const DecodeTeams& macs,
+        DecodeTeams resolve_batch(const DecodeTeams& manual,
+                                  bool combine,
+                                  std::size_t rows,
+                                  std::size_t workers,
+                                  const DecodeTeams& macs,
                                   const DecodeTeams& tiles) const noexcept;
     };
 
@@ -55,8 +59,12 @@ public:
     explicit ProjectionScheduler(std::shared_ptr<ThreadPool> pool,
                                  Policy policy = Policy::Measured,
                                  std::chrono::microseconds budget = std::chrono::milliseconds(10));
-    const std::shared_ptr<ThreadPool>& pool() const noexcept { return pool_; }
-    const Calibration& calibration() const noexcept { return calibration_; }
+    const std::shared_ptr<ThreadPool>& pool() const noexcept {
+        return pool_;
+    }
+    const Calibration& calibration() const noexcept {
+        return calibration_;
+    }
 
     // Per-layer packed bytes and output tile counts in Projection order.
     Decisions plan(const DecodeTeams& bytes, const DecodeTeams& tiles) const noexcept;
@@ -66,8 +74,10 @@ public:
     std::size_t team(std::size_t packed_bytes, std::size_t tiles) const noexcept;
     // Fraction of the tile range assigned to the busiest worker.
     static double busiest(std::size_t tiles, std::size_t team) noexcept;
-    static std::size_t select(const Calibration& costs, std::size_t packed_bytes,
-                              std::size_t tiles, std::size_t cap = SIZE_MAX,
+    static std::size_t select(const Calibration& costs,
+                              std::size_t packed_bytes,
+                              std::size_t tiles,
+                              std::size_t cap = SIZE_MAX,
                               const Profile* joint = nullptr) noexcept;
 
 private:

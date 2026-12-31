@@ -19,7 +19,9 @@ enum class CoreAffinity { Unbound, Performance, Efficiency, PerformanceFirst };
 // If classes are indistinguishable, Linux/macOS expose the same set for both.
 std::vector<unsigned> core_cpus(CoreAffinity affinity);
 
-namespace detail { class ThreadBinding; }
+namespace detail {
+class ThreadBinding;
+}
 
 // A bounded synchronous team including each submitting thread. Concurrent
 // submissions share idle lanes. Nested calls execute inline. Callbacks must
@@ -33,7 +35,10 @@ public:
     // A zero budget keeps blocking waits. Spin only after work or before joining.
     ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us);
     // Adaptive budgets never exceed spin_us. Zero still uses blocking waits.
-    ThreadPool(std::size_t threads, ThreadPolicy policy, CoreAffinity affinity, unsigned spin_us,
+    ThreadPool(std::size_t threads,
+               ThreadPolicy policy,
+               CoreAffinity affinity,
+               unsigned spin_us,
                SpinPolicy spin_policy);
     ~ThreadPool();
     ThreadPool(const ThreadPool&) = delete;
@@ -55,7 +60,10 @@ public:
     };
     // Optionally retain the first trace_limit parallel submissions in join order.
     // Single-participant tasks have no worker entry and produce no sample.
-    struct DispatchSample { std::size_t team; std::uint64_t last_worker_ns; };
+    struct DispatchSample {
+        std::size_t team;
+        std::uint64_t last_worker_ns;
+    };
     void begin_dispatch_profile(std::size_t trace_limit = 0);
     DispatchProfile end_dispatch_profile(std::vector<DispatchSample>* trace = nullptr);
     // Prefer the first slot between submissions. Concurrent dispatches may
@@ -67,6 +75,7 @@ public:
         ~CallerBinding();
         CallerBinding(const CallerBinding&) = delete;
         CallerBinding& operator=(const CallerBinding&) = delete;
+
     private:
         std::unique_ptr<detail::ThreadBinding> binding_;
     };
@@ -74,10 +83,10 @@ public:
     // before propagating an exception to the caller.
     void parallel_for(std::size_t count,
                       const std::function<void(std::size_t, std::size_t)>& task,
-                      std::size_t max_threads = 0);  // zero selects the whole pool
+                      std::size_t max_threads = 0); // zero selects the whole pool
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace tinyinfer::cpu
+} // namespace tinyinfer::cpu

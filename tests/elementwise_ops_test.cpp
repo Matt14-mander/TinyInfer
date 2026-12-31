@@ -11,8 +11,7 @@ bool close(float actual, float expected, float tolerance = 1e-5F) {
     return std::fabs(actual - expected) <= tolerance;
 }
 
-template <typename Exception, typename Function>
-void expect_throw(Function&& function) {
+template <typename Exception, typename Function> void expect_throw(Function&& function) {
     bool thrown = false;
     try {
         function();
@@ -22,17 +21,15 @@ void expect_throw(Function&& function) {
     assert(thrown);
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     using tinyinfer::Shape;
     using tinyinfer::Tensor;
     using namespace tinyinfer::ops;
 
-    const auto lhs = Tensor::from_vector(
-        {2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
-    const auto rhs = Tensor::from_vector(
-        {2, 3}, {6.0F, 5.0F, 4.0F, 3.0F, 2.0F, 1.0F});
+    const auto lhs = Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
+    const auto rhs = Tensor::from_vector({2, 3}, {6.0F, 5.0F, 4.0F, 3.0F, 2.0F, 1.0F});
 
     const auto difference = sub(lhs, rhs);
     assert(difference.shape() == Shape({2, 3}));
@@ -55,8 +52,7 @@ int main() {
     assert(strided_difference.at({0, 1}) == 1.0F);
     assert(strided_difference.at({2, 0}) == -1.0F);
 
-    const auto values = Tensor::from_vector(
-        {5}, {-2.0F, -1.0F, 0.0F, 1.0F, 2.0F});
+    const auto values = Tensor::from_vector({5}, {-2.0F, -1.0F, 0.0F, 1.0F, 2.0F});
     const auto activated = gelu(values);
     assert(close(activated.at(0), -0.0454023F));
     assert(close(activated.at(1), -0.158808F));

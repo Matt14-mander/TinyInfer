@@ -1,0 +1,45 @@
+add_executable(tinyinfer_serving_worker tinyinfer_worker.cpp)
+target_link_libraries(tinyinfer_serving_worker PRIVATE TinyInfer::tinyinfer)
+
+if(TINYINFER_ENABLE_CUDA)
+    add_library(tinyinfer_serving_paged_cuda native/cuda_paged_attention.cu)
+    target_link_libraries(tinyinfer_serving_paged_cuda PUBLIC TinyInfer::tinyinfer PRIVATE CUDA::cudart)
+    set_target_properties(tinyinfer_serving_paged_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES CUDA_RUNTIME_LIBRARY Shared)
+    target_compile_options(tinyinfer_serving_paged_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    add_executable(tinyinfer_serving_cuda_worker tinyinfer_worker.cpp)
+    target_compile_definitions(tinyinfer_serving_cuda_worker PRIVATE TINYINFER_SERVING_CUDA=1)
+    target_link_libraries(tinyinfer_serving_cuda_worker PRIVATE tinyinfer_serving_paged_cuda)
+endif()
+
+if(NOT TINYINFER_BUILD_TESTS)
+    return()
+endif()
+
+add_executable(tinyinfer_paged_attention_tests paged_attention_test.cpp)
+target_link_libraries(tinyinfer_paged_attention_tests PRIVATE TinyInfer::tinyinfer)
+add_test(NAME tinyinfer_paged_attention_tests COMMAND tinyinfer_paged_attention_tests)
+if(TARGET tinyinfer_serving_paged_cuda)
+    add_executable(tinyinfer_cuda_paged_attention_tests paged_attention_test.cpp)
+    target_compile_definitions(tinyinfer_cuda_paged_attention_tests PRIVATE TINYINFER_SERVING_CUDA=1)
+    target_link_libraries(tinyinfer_cuda_paged_attention_tests PRIVATE tinyinfer_serving_paged_cuda CUDA::cudart)
+    if(TINYINFER_CUDA_REQUIRE_DEVICE)
+        add_test(NAME tinyinfer_cuda_paged_attention_tests COMMAND tinyinfer_cuda_paged_attention_tests --require-device)
+    else()
+        add_test(NAME tinyinfer_cuda_paged_attention_tests COMMAND tinyinfer_cuda_paged_attention_tests)
+    endif()
+    set_tests_properties(tinyinfer_cuda_paged_attention_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
+find_package(Python3 3.7 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    set(TINYINFER_SERVING_CUDA_ENV)
+    if(TARGET tinyinfer_serving_cuda_worker)
+        list(APPEND TINYINFER_SERVING_CUDA_ENV "TINYINFER_SERVING_CUDA_WORKER=$<TARGET_FILE:tinyinfer_serving_cuda_worker>")
+    endif()
+    add_test(NAME tinyinfer_serving_scheduler_tests
+        COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            "TINYINFER_SERVING_WORKER=$<TARGET_FILE:tinyinfer_serving_worker>"
+            ${TINYINFER_SERVING_CUDA_ENV}
+            ${Python3_EXECUTABLE} -m unittest discover
+            -s ${CMAKE_CURRENT_SOURCE_DIR} -v)
+    set_tests_properties(tinyinfer_serving_scheduler_tests PROPERTIES TIMEOUT 180)
+endif()

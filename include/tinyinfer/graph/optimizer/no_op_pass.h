@@ -6,8 +6,10 @@ namespace tinyinfer::optimizer {
 
 class NoOpPass final : public GraphPass {
 public:
-    std::string_view name() const noexcept override { return "NoOpPass"; }
+    std::string_view name() const noexcept override {
+        return "NoOpPass";
+    }
     OptimizationResult run(const Model& model) const override;
 };
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

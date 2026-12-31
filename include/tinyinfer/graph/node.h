@@ -22,10 +22,10 @@ enum class OpType {
     Softmax,
     LayerNorm,
     Conv,
-    Count  // Sentinel: keep last so coverage tests enumerate every real OpType.
+    Count // Sentinel: keep last so coverage tests enumerate every real OpType.
 };
-using AttributeValue = std::variant<std::int64_t, float, bool, std::string,
-                                    std::vector<std::int64_t>>;
+using AttributeValue =
+    std::variant<std::int64_t, float, bool, std::string, std::vector<std::int64_t>>;
 using NodeAttributes = std::map<std::string, AttributeValue>;
 
 struct Node {
@@ -40,8 +40,7 @@ struct Node {
         return attributes.find(key) != attributes.end();
     }
 
-    template <typename T>
-    const T& attribute(const std::string& key) const {
+    template <typename T> const T& attribute(const std::string& key) const {
         const auto iterator = attributes.find(key);
         if (iterator == attributes.end()) {
             throw std::out_of_range("node attribute does not exist");
@@ -49,4 +48,4 @@ struct Node {
         return std::get<T>(iterator->second);
     }
 };
-}  // namespace tinyinfer
+} // namespace tinyinfer

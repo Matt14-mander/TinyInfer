@@ -14,22 +14,27 @@ namespace tinyinfer::cpu {
 // Only the furthest progressing context advances the shared window.
 class LayerWarmup {
 public:
-    LayerWarmup(const CheckedBlocks& blocks, std::shared_ptr<const unsigned char> mapping,
+    LayerWarmup(const CheckedBlocks& blocks,
+                std::shared_ptr<const unsigned char> mapping,
                 WeightLoading policy)
-        : blocks_(blocks), mapping_(std::move(mapping)), window_(policy == WeightLoading::AsyncAdaptive),
-          completed_(blocks.boundaries.size()-1, 0),
+        : blocks_(blocks), mapping_(std::move(mapping)),
+          window_(policy == WeightLoading::AsyncAdaptive),
+          completed_(blocks.boundaries.size() - 1, 0),
           checks_(policy == WeightLoading::AsyncCost ? completed_.size() : 0) {
         stats_.window = stats_.peak_window = std::min<std::size_t>(2, completed_.size());
         limit_ = stats_.window;
         try {
-            for (auto& worker : workers_) worker = std::thread([this] { run(); });
+            for (auto& worker : workers_)
+                worker = std::thread([this] { run(); });
         } catch (...) {
             stop();
             throw;
         }
     }
 
-    ~LayerWarmup() { stop(); }
+    ~LayerWarmup() {
+        stop();
+    }
 
     WarmupStats stats() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -37,21 +42,26 @@ public:
     }
 
     bool require(std::size_t group) {
-        const auto job = group ? group-1 : completed_.size()-1;
+        const auto job = group ? group - 1 : completed_.size() - 1;
         std::unique_lock<std::mutex> lock(mutex_);
-        if (job >= limit_) throw std::logic_error("out-of-order warmup request");
+        if (job >= limit_)
+            throw std::logic_error("out-of-order warmup request");
         const bool late = completed_[job] != 2;
         const auto start = Clock::now();
-        if (late) changed_.wait(lock, [&] { return completed_[job] == 2 || error_; });
-        if (error_) std::rethrow_exception(error_);
-        if (job < consumed_) return false;
+        if (late)
+            changed_.wait(lock, [&] { return completed_[job] == 2 || error_; });
+        if (error_)
+            std::rethrow_exception(error_);
+        if (job < consumed_)
+            return false;
         if (late) {
             ++stats_.waits;
-            stats_.wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Clock::now()-start).count();
+            stats_.wait_ns +=
+                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
         }
-        consumed_ = job+1;
-        if (consumed_ == completed_.size()) return false;
+        consumed_ = job + 1;
+        if (consumed_ == completed_.size())
+            return false;
         window_.observe(late, stats_);
         advance();
         return !checks_.empty();
@@ -59,14 +69,14 @@ public:
 
     void computed(std::size_t group, std::uint64_t ns) {
         std::lock_guard<std::mutex> lock(mutex_);
-        cost_.observe(ns, checks_.at(group-1), stats_);
+        cost_.observe(ns, checks_.at(group - 1), stats_);
         advance();
     }
 
 private:
     void advance() {
         // Shrinking never revokes outstanding jobs.
-        limit_ = std::max(limit_, std::min(completed_.size(), consumed_+stats_.window));
+        limit_ = std::max(limit_, std::min(completed_.size(), consumed_ + stats_.window));
         changed_.notify_all();
     }
 
@@ -78,36 +88,43 @@ private:
             stopping_ = true;
         }
         changed_.notify_all();
-        for (auto& worker : workers_) if (worker.joinable()) worker.join();
+        for (auto& worker : workers_)
+            if (worker.joinable())
+                worker.join();
     }
 
     void run() noexcept {
         try {
             for (;;) {
                 std::unique_lock<std::mutex> lock(mutex_);
-                changed_.wait(lock, [&] { return stopping_ || next_ < limit_ || next_ == completed_.size(); });
-                if (stopping_ || next_ == completed_.size()) return;
+                changed_.wait(lock, [&] {
+                    return stopping_ || next_ < limit_ || next_ == completed_.size();
+                });
+                if (stopping_ || next_ == completed_.size())
+                    return;
                 // Issue hints for the entire newly admitted range, even when
                 // both workers are about to spend time hashing earlier layers.
                 const bool hint = hinted_ < limit_;
                 const auto job = hint ? hinted_++ : next_++;
-                const auto group = (job+1) % completed_.size();
+                const auto group = (job + 1) % completed_.size();
                 const auto first = blocks_.boundaries[group];
-                const auto end = blocks_.boundaries[group+1];
+                const auto end = blocks_.boundaries[group + 1];
                 lock.unlock();
                 const bool measure = !hint && !checks_.empty();
                 const auto begin_check = measure ? Clock::now() : Clock::time_point{};
                 if (hint) {
                     const auto* begin = blocks_.blocks[first].data;
-                    const auto& last = blocks_.blocks[end-1];
+                    const auto& last = blocks_.blocks[end - 1];
                     prefetch_weights(begin, last.data + last.size - begin);
                 } else {
-                    for (auto i = first; i < end; ++i) blocks_.check(i);
+                    for (auto i = first; i < end; ++i)
+                        blocks_.check(i);
                 }
-                const auto elapsed = measure ? Clock::now()-begin_check : Clock::duration::zero();
+                const auto elapsed = measure ? Clock::now() - begin_check : Clock::duration::zero();
                 lock.lock();
-                if (measure) checks_[job] =
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+                if (measure)
+                    checks_[job] =
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
                 // The hint may still be in flight on the other worker. Never
                 // publish a group while either operation could still fail.
                 if (++completed_[job] == 2) {
@@ -117,7 +134,8 @@ private:
             }
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!error_) error_ = std::current_exception();
+            if (!error_)
+                error_ = std::current_exception();
             stopping_ = true;
             changed_.notify_all();
         }
@@ -148,8 +166,10 @@ WarmupStats CheckedBlocks::stats() const {
 }
 
 bool CheckedBlocks::group(std::size_t index) const {
-    if (warmup) return warmup->require(index);
-    for (auto i = boundaries.at(index); i < boundaries.at(index+1); ++i) check(i);
+    if (warmup)
+        return warmup->require(index);
+    for (auto i = boundaries.at(index); i < boundaries.at(index + 1); ++i)
+        check(i);
     return false;
 }
 

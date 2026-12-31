@@ -13,9 +13,9 @@ ValueId OptimizationResult::mapped_value(ValueId original) const {
 }
 
 bool OptimizationResult::changed() const noexcept {
-    return std::any_of(
-        pass_statistics.begin(), pass_statistics.end(),
-        [](const PassStatistics& statistics) { return statistics.changed; });
+    return std::any_of(pass_statistics.begin(),
+                       pass_statistics.end(),
+                       [](const PassStatistics& statistics) { return statistics.changed; });
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

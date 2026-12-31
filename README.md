@@ -175,7 +175,9 @@ with NativeEngine(worker, model, backend="cpu-w8a8-paged", context=128,
 [CPU CI](.github/workflows/cpu.yml) 在每次向 `main` 推送或提交 PR 时运行，也支持手动触发。
 Linux GCC、macOS AppleClang 和 Windows MSVC v142 / v143 均构建 Release 并运行完整的 CPU 与 MiniPrefix 测试。Windows 开启 AVX2，覆盖 v142 的 `/fp:strict` 精度回归。
 
-Linux 另跑启用 ASan 和 UBSan 的 Debug 构建，检测到内存泄漏或未定义行为时测试失败。格式检查使用 clang-format 18，覆盖 `miniprefix/` 下的全部 C++ 和 CUDA 源文件及头文件，其他目录检查本次修改的代码行。GPU 执行路径仍需在对应硬件上单独验证。
+Linux 另跑启用 ASan 和 UBSan 的 Debug 构建，检测到内存泄漏或未定义行为时测试失败。GPU 执行路径仍需在对应硬件上单独验证。
+
+每次 CI 都用 clang-format 18 和根目录的 [`.clang-format`](.clang-format) 检查全仓库中由 Git 跟踪的 C、C++、CUDA、Objective-C 和 Objective-C++ 源文件及头文件。任一文件未通过 `--dry-run --Werror` 检查都会使格式任务失败。
 
 ## 源码与文档
 
@@ -183,9 +185,13 @@ Linux 另跑启用 ASan 和 UBSan 的 Debug 构建，检测到内存泄漏或未
 | --- | --- |
 | 请求与调度 | [Python 客户端](miniprefix/bindings/python/client.py) · [Engine](miniprefix/src/engine/engine.cpp) · [Scheduler](miniprefix/src/scheduler/scheduler.cpp) |
 | KV 与缓存 | [KVManager](miniprefix/src/kv/kv_manager.cpp) · [ExactPrefixCache](miniprefix/src/kv/prefix_cache.cpp) |
-| 模型与算子 | [CPU Runner](miniprefix/src/backend/cpu/) · [增量 Decoder](src/backend/cpu/incremental_decode.cpp) · [CPU 量化指南](docs/cpu-quantized-inference.md) · [CUDA Runner 与内核](miniprefix/src/backend/cuda/) |
+| CPU 推理 | [Runner](miniprefix/src/backend/cpu/) · [权重与执行计划](src/backend/cpu/decoder_plan.cpp) · [增量解码与组批](src/backend/cpu/incremental_decode.cpp) · [逐层前向](src/backend/cpu/decoder_forward.cpp) · [Attention](src/backend/cpu/decoder_attention.cpp) |
+| CPU 投影 | [通用矩阵乘法](src/backend/cpu/matmul_kernel.cpp) · [分块 GEMV 与 Prefill](src/backend/cpu/matmul_panel.cpp) · [W8A8 与 W4A8](src/backend/cpu/w8a8_kernel.cpp) · [量化指南](docs/cpu-quantized-inference.md) |
+| CUDA 推理 | [请求、KV 与 Graph 回放](miniprefix/src/backend/cuda/llama_runner.cu) · [权重上传与前向](miniprefix/src/backend/cuda/llama_forward.cu) · [设备内核](miniprefix/src/backend/cuda/llama_kernels.cuh) · [分页 Attention](miniprefix/src/backend/cuda/attention.cuh) |
 | 正确性与压测 | [多轮 Transformers 对照](miniprefix/tools/verify_generation_history.py) · [原生引擎压测](miniprefix/docs/long_running_stress.md) · [持续到达实验](miniprefix/docs/acceptance/sustained-arrivals.md) |
 
 ### 底层基础设施与历史演进
+
+Serving 的开发入口是 [MiniPrefix](miniprefix/README.md)。[早期调度原型](legacy/serving_scheduler/README.md) 仅用于复现旧实验和验证抢占重算等算法，默认关闭。CI 通过 `-DTINYINFER_BUILD_LEGACY_SERVING=ON` 保留兼容性回归，普通示例构建不再生成旧 Worker。
 
 MiniPrefix 复用 TinyInfer 的 Tensor、内存管理和 CPU 算子，通过 ModelRunner 直接执行增量推理，无需先构造静态计算图。早期的 [Core Graph Runtime](docs/architecture/architecture.md)、[受限 ONNX 导入](docs/architecture/onnx_compatibility.md)、[静态图优化](docs/architecture/graph_optimizer.md)和[后端验收记录](docs/acceptance/)可从[文档索引](docs/README.md)继续查阅。

@@ -6,8 +6,7 @@
 
 int main() {
     auto tensor = tinyinfer::Tensor::from_vector(
-        {2, 6}, {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F,
-                 6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F});
+        {2, 6}, {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F});
 
     auto odd_columns = tensor.slice(1, 1, 6, 2);
     assert((odd_columns.shape() == tinyinfer::Shape{2, 3}));
@@ -26,8 +25,7 @@ int main() {
     assert((chained.strides() == tinyinfer::Strides{6, 2}));
     assert(chained.storage().buffer() == tensor.storage().buffer());
     assert(chained.storage().byte_offset() == 3 * sizeof(float));
-    assert(chained.to_string() ==
-           "Tensor(shape=[2, 2], dtype=float32, data=[[3, 5], [90, 11]])");
+    assert(chained.to_string() == "Tensor(shape=[2, 2], dtype=float32, data=[[3, 5], [90, 11]])");
 
     auto materialized = chained;
     assert(materialized.is_contiguous());
@@ -46,8 +44,7 @@ int main() {
     auto single = tensor.slice(1, 2, 3, 10);
     assert((single.shape() == tinyinfer::Shape{2, 1}));
     assert((single.strides() == tinyinfer::Strides{6, 10}));
-    assert(single.to_string() ==
-           "Tensor(shape=[2, 1], dtype=float32, data=[[2], [8]])");
+    assert(single.to_string() == "Tensor(shape=[2, 1], dtype=float32, data=[[2], [8]])");
 
     auto transposed = tensor.view({2, 6});
     transposed.transpose(0, 1);
@@ -65,8 +62,7 @@ int main() {
     assert((empty.shape() == tinyinfer::Shape{2, 0}));
     assert(empty.numel() == 0);
     assert(empty.storage().buffer() == tensor.storage().buffer());
-    assert(empty.to_string() ==
-           "Tensor(shape=[2, 0], dtype=float32, data=[[], []])");
+    assert(empty.to_string() == "Tensor(shape=[2, 0], dtype=float32, data=[[], []])");
 
     bool rejected_dimension = false;
     try {

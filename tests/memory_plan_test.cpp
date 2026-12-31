@@ -19,12 +19,11 @@ struct Fixture {
 Fixture make_fixture() {
     using namespace tinyinfer;
     Graph graph;
-    const auto input = graph.add_input(
-        "input", TensorSpec{{4}, DataType::Float32});
-    const auto bias = graph.add_constant(
-        "bias", Tensor::from_vector({4}, {1.0F, -2.0F, 3.0F, -4.0F}));
-    const auto scale = graph.add_constant(
-        "scale", Tensor::from_vector({4}, {2.0F, 2.0F, 2.0F, 2.0F}));
+    const auto input = graph.add_input("input", TensorSpec{{4}, DataType::Float32});
+    const auto bias =
+        graph.add_constant("bias", Tensor::from_vector({4}, {1.0F, -2.0F, 3.0F, -4.0F}));
+    const auto scale =
+        graph.add_constant("scale", Tensor::from_vector({4}, {2.0F, 2.0F, 2.0F, 2.0F}));
 
     const auto add = graph.add_node("add", OpType::Add, {input, bias});
     const auto first = graph.node(add).outputs.front();
@@ -39,14 +38,16 @@ Fixture make_fixture() {
     graph.mark_output(output);
 
     return {Model(std::move(graph), {{"input", input}}, {{"output", output}}),
-            first, second, third, output, dead};
+            first,
+            second,
+            third,
+            output,
+            dead};
 }
 
-void bind_input(tinyinfer::ExecutionContext& context,
-                const tinyinfer::Model& model) {
+void bind_input(tinyinfer::ExecutionContext& context, const tinyinfer::Model& model) {
     context.bind_input(model.input_id("input"),
-                       tinyinfer::Tensor::from_vector(
-                           {4}, {-2.0F, 5.0F, -1.0F, 8.0F}));
+                       tinyinfer::Tensor::from_vector({4}, {-2.0F, 5.0F, -1.0F, 8.0F}));
 }
 
 void expect_output(const tinyinfer::Tensor& output) {
@@ -56,7 +57,7 @@ void expect_output(const tinyinfer::Tensor& output) {
     }
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     using namespace tinyinfer;
@@ -105,13 +106,11 @@ int main() {
     assert(!planned.has_value(third));
     assert(planned.has_value(output_id));
 
-    const auto* first_run_buffer =
-        planned.output(output_id).storage().buffer().get();
+    const auto* first_run_buffer = planned.output(output_id).storage().buffer().get();
     bind_input(planned, optimized.model);
     executor.run(optimized.model.graph(), planned);
     expect_output(planned.output(output_id));
-    assert(planned.output(output_id).storage().buffer().get() ==
-           first_run_buffer);
+    assert(planned.output(output_id).storage().buffer().get() == first_run_buffer);
 
     bool threw = false;
     try {

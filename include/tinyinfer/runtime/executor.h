@@ -8,7 +8,8 @@ class Executor {
 public:
     explicit Executor(Backend& backend) : backend_(backend) {}
     void run(const Graph& graph, ExecutionContext& context);
+
 private:
     Backend& backend_;
 };
-}  // namespace tinyinfer
+} // namespace tinyinfer

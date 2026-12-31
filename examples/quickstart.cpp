@@ -1,5 +1,5 @@
-#include <iostream>
 #include "tinyinfer/tinyinfer.h"
+#include <iostream>
 
 int main() {
     tinyinfer::Tensor input({1, 4});

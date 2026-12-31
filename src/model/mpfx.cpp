@@ -10,20 +10,23 @@ void ModelConfig::validate() const {
     if (layers < 1 || layers > 128 || hidden < 2 || hidden > 8192 || intermediate < 1 ||
         intermediate > 65536 || heads < 1 || kv_heads < 1 || hidden % heads || heads % kv_heads ||
         (hidden / heads) % 2 || hidden / heads > 256 || vocabulary < 2 || vocabulary > 262144 ||
-        context < 1 || context > 131072 || eos < 0 || eos >= vocabulary || !std::isfinite(rms_epsilon) ||
-        rms_epsilon <= 0 || !std::isfinite(rope_theta) || rope_theta <= 1)
+        context < 1 || context > 131072 || eos < 0 || eos >= vocabulary ||
+        !std::isfinite(rms_epsilon) || rms_epsilon <= 0 || !std::isfinite(rope_theta) ||
+        rope_theta <= 1)
         throw std::invalid_argument("unsupported/invalid Llama configuration");
 }
-const tinyinfer::Tensor &ModelWeights::get(const std::string &name) const { return tensors.at(name); }
+const tinyinfer::Tensor& ModelWeights::get(const std::string& name) const {
+    return tensors.at(name);
+}
 namespace {
-template <class T> T read(std::ifstream &file) {
+template <class T> T read(std::ifstream& file) {
     T value{};
-    if (!file.read(reinterpret_cast<char *>(&value), sizeof(T)))
+    if (!file.read(reinterpret_cast<char*>(&value), sizeof(T)))
         throw std::runtime_error("truncated model");
     return value;
 }
 } // namespace
-std::shared_ptr<ModelWeights> ModelWeights::load(const std::string &path) {
+std::shared_ptr<ModelWeights> ModelWeights::load(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file)
         throw std::runtime_error("cannot open model: " + path);
@@ -31,10 +34,16 @@ std::shared_ptr<ModelWeights> ModelWeights::load(const std::string &path) {
     if (!file.read(magic, 8) || std::memcmp(magic, "MPFX0001", 8))
         throw std::runtime_error("invalid model format");
     auto model = std::make_shared<ModelWeights>();
-    auto &c = model->config;
-    int *fields[] = {&c.layers,   &c.hidden,     &c.intermediate, &c.heads,
-                     &c.kv_heads, &c.vocabulary, &c.context,      &c.eos};
-    for (auto *field : fields)
+    auto& c = model->config;
+    int* fields[] = {&c.layers,
+                     &c.hidden,
+                     &c.intermediate,
+                     &c.heads,
+                     &c.kv_heads,
+                     &c.vocabulary,
+                     &c.context,
+                     &c.eos};
+    for (auto* field : fields)
         *field = read<std::int32_t>(file);
     c.rms_epsilon = read<float>(file);
     c.rope_theta = read<float>(file);
@@ -90,7 +99,7 @@ std::shared_ptr<ModelWeights> ModelWeights::load(const std::string &path) {
         if (bytes != elements * sizeof(float) || offset > file_bytes || bytes > file_bytes - offset)
             throw std::runtime_error("invalid tensor bytes");
         tinyinfer::Tensor tensor(shape);
-        if (!file.read(reinterpret_cast<char *>(tensor.data<float>()),
+        if (!file.read(reinterpret_cast<char*>(tensor.data<float>()),
                        static_cast<std::streamsize>(bytes)))
             throw std::runtime_error("truncated tensor");
         for (std::size_t j = 0; j < tensor.numel(); ++j)

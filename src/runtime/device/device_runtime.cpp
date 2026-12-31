@@ -6,9 +6,12 @@
 namespace tinyinfer {
 std::string_view device_kind_name(DeviceKind kind) {
     switch (kind) {
-    case DeviceKind::Cpu: return "cpu";
-    case DeviceKind::Cuda: return "cuda";
-    case DeviceKind::Metal: return "metal";
+    case DeviceKind::Cpu:
+        return "cpu";
+    case DeviceKind::Cuda:
+        return "cuda";
+    case DeviceKind::Metal:
+        return "metal";
     }
     throw std::invalid_argument("unknown device kind");
 }
@@ -38,8 +41,12 @@ class CpuDeviceBuffer final : public DeviceBuffer {
 public:
     CpuDeviceBuffer(std::size_t bytes, std::size_t alignment, std::shared_ptr<Allocator> allocator)
         : DeviceBuffer({}, bytes, alignment), storage_(bytes, std::move(allocator), alignment) {}
+
 protected:
-    void* host_pointer() const noexcept override { return const_cast<void*>(storage_.data()); }
+    void* host_pointer() const noexcept override {
+        return const_cast<void*>(storage_.data());
+    }
+
 private:
     Buffer storage_;
 };
@@ -55,15 +62,19 @@ unsigned char* pointer(const DeviceSpan& span) {
 }
 } // namespace
 void DeviceSpan::validate() const {
-    if (!buffer) throw std::invalid_argument("device span requires a buffer");
+    if (!buffer)
+        throw std::invalid_argument("device span requires a buffer");
     range(buffer->size_bytes(), offset, bytes);
 }
 Completion::Completion(std::shared_ptr<CompletionState> state,
                        std::vector<std::shared_ptr<const void>> retained)
     : state_(std::move(state)), retained_(std::move(retained)) {
-    if (!state_) throw std::invalid_argument("pending completion requires state");
+    if (!state_)
+        throw std::invalid_argument("pending completion requires state");
 }
-Completion::~Completion() { drain_noexcept(); }
+Completion::~Completion() {
+    drain_noexcept();
+}
 Completion::Completion(Completion&& other) noexcept
     : state_(std::move(other.state_)), retained_(std::move(other.retained_)) {}
 Completion& Completion::operator=(Completion&& other) noexcept {
@@ -74,10 +85,13 @@ Completion& Completion::operator=(Completion&& other) noexcept {
     }
     return *this;
 }
-bool Completion::ready() const noexcept { return !state_ || state_->ready(); }
+bool Completion::ready() const noexcept {
+    return !state_ || state_->ready();
+}
 void Completion::wait() {
     try {
-        if (state_) state_->wait();
+        if (state_)
+            state_->wait();
     } catch (...) {
         retained_.clear(); // wait failure is terminal by the backend contract.
         throw;
@@ -85,11 +99,15 @@ void Completion::wait() {
     retained_.clear();
 }
 void Completion::drain_noexcept() noexcept {
-    try { wait(); } catch (...) {} // Destructors protect lifetimes, not error reporting.
+    try {
+        wait();
+    } catch (...) {
+    } // Destructors protect lifetimes, not error reporting.
 }
 CpuDeviceRuntime::CpuDeviceRuntime(std::shared_ptr<Allocator> allocator)
     : allocator_(std::move(allocator)) {
-    if (!allocator_) throw std::invalid_argument("device allocator must not be null");
+    if (!allocator_)
+        throw std::invalid_argument("device allocator must not be null");
 }
 std::shared_ptr<DeviceBuffer> CpuDeviceRuntime::allocate(std::size_t bytes, std::size_t alignment) {
     auto buffer = std::make_shared<CpuDeviceBuffer>(bytes, alignment, allocator_);
@@ -97,31 +115,45 @@ std::shared_ptr<DeviceBuffer> CpuDeviceRuntime::allocate(std::size_t bytes, std:
     statistics_.allocated_bytes += bytes;
     return buffer;
 }
-Completion CpuDeviceRuntime::upload(DeviceSpan destination, std::shared_ptr<const Buffer> source,
+Completion CpuDeviceRuntime::upload(DeviceSpan destination,
+                                    std::shared_ptr<const Buffer> source,
                                     std::size_t source_offset) {
     validate_cpu_span(destination);
-    if (!source) throw std::invalid_argument("upload requires owned host storage");
+    if (!source)
+        throw std::invalid_argument("upload requires owned host storage");
     range(source->size_bytes(), source_offset, destination.bytes);
-    if (destination.bytes) std::memmove(pointer(destination),
-        static_cast<const unsigned char*>(source->data()) + source_offset, destination.bytes);
-    ++statistics_.uploads; statistics_.uploaded_bytes += destination.bytes;
+    if (destination.bytes)
+        std::memmove(pointer(destination),
+                     static_cast<const unsigned char*>(source->data()) + source_offset,
+                     destination.bytes);
+    ++statistics_.uploads;
+    statistics_.uploaded_bytes += destination.bytes;
     return {};
 }
-Completion CpuDeviceRuntime::download(std::shared_ptr<Buffer> destination, DeviceSpan source,
+Completion CpuDeviceRuntime::download(std::shared_ptr<Buffer> destination,
+                                      DeviceSpan source,
                                       std::size_t destination_offset) {
     validate_cpu_span(source);
-    if (!destination) throw std::invalid_argument("download requires owned host storage");
+    if (!destination)
+        throw std::invalid_argument("download requires owned host storage");
     range(destination->size_bytes(), destination_offset, source.bytes);
-    if (source.bytes) std::memmove(static_cast<unsigned char*>(destination->data()) + destination_offset,
-                                 pointer(source), source.bytes);
-    ++statistics_.downloads; statistics_.downloaded_bytes += source.bytes;
+    if (source.bytes)
+        std::memmove(static_cast<unsigned char*>(destination->data()) + destination_offset,
+                     pointer(source),
+                     source.bytes);
+    ++statistics_.downloads;
+    statistics_.downloaded_bytes += source.bytes;
     return {};
 }
 Completion CpuDeviceRuntime::copy(DeviceSpan destination, DeviceSpan source) {
-    validate_cpu_span(destination); validate_cpu_span(source);
-    if (destination.bytes != source.bytes) throw std::invalid_argument("copy span sizes differ");
-    if (source.bytes) std::memmove(pointer(destination), pointer(source), source.bytes);
-    ++statistics_.copies; statistics_.copied_bytes += source.bytes;
+    validate_cpu_span(destination);
+    validate_cpu_span(source);
+    if (destination.bytes != source.bytes)
+        throw std::invalid_argument("copy span sizes differ");
+    if (source.bytes)
+        std::memmove(pointer(destination), pointer(source), source.bytes);
+    ++statistics_.copies;
+    statistics_.copied_bytes += source.bytes;
     return {};
 }
 } // namespace tinyinfer

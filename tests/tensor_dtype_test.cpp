@@ -34,8 +34,8 @@ int main() {
     assert(int32_tensor.data<std::int32_t>()[2] == -5);
     assert(int32_tensor.data<std::int32_t>()[3] == 40);
 
-    auto int8_tensor = tinyinfer::Tensor::from_vector<std::int8_t>(
-        {3}, std::vector<std::int8_t>{-3, 0, 127});
+    auto int8_tensor =
+        tinyinfer::Tensor::from_vector<std::int8_t>({3}, std::vector<std::int8_t>{-3, 0, 127});
     assert(int8_tensor.dtype() == tinyinfer::DataType::Int8);
     assert(int8_tensor.at<std::int8_t>({0}) == -3);
     assert(int8_tensor.at<std::int8_t>({2}) == 127);
@@ -45,8 +45,7 @@ int main() {
     assert(float16_tensor.dtype() == tinyinfer::DataType::Float16);
     assert(float16_tensor.at<std::uint16_t>({0}) == 0x3C00U);
     assert(float16_tensor.at<std::uint16_t>({1}) == 0xC000U);
-    assert(float16_tensor.to_string() ==
-           "Tensor(shape=[2], dtype=float16, data=[1, -2])");
+    assert(float16_tensor.to_string() == "Tensor(shape=[2], dtype=float16, data=[1, -2])");
 
     bool rejected_wrong_data_type = false;
     try {
@@ -66,8 +65,8 @@ int main() {
 
     bool rejected_bad_value_count = false;
     try {
-        (void)tinyinfer::Tensor::from_vector<std::int32_t>(
-            {2, 2}, std::vector<std::int32_t>{1, 2, 3});
+        (void)tinyinfer::Tensor::from_vector<std::int32_t>({2, 2},
+                                                           std::vector<std::int32_t>{1, 2, 3});
     } catch (const std::invalid_argument&) {
         rejected_bad_value_count = true;
     }

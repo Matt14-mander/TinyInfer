@@ -1,7 +1,7 @@
 #pragma once
-#include <string_view>
-#include "tinyinfer/graph/node.h"
 #include "tinyinfer/backend/capability.h"
+#include "tinyinfer/graph/node.h"
+#include <string_view>
 
 namespace tinyinfer {
 class ExecutionContext;
@@ -17,4 +17,4 @@ public:
     virtual NodeCapability query_capability(const CapabilityQuery& query) const;
     virtual void execute(const Node& node, ExecutionContext& context) = 0;
 };
-}  // namespace tinyinfer
+} // namespace tinyinfer

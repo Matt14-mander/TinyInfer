@@ -15,17 +15,15 @@ int main() {
     using tinyinfer::TensorSpec;
 
     Graph graph;
-    const auto a = graph.add_input(
-        "a", TensorSpec{{1, 2}, DataType::Float32});
+    const auto a = graph.add_input("a", TensorSpec{{1, 2}, DataType::Float32});
     const auto b = graph.add_constant(
-        "b", Tensor::from_vector({3, 2},
-                                  {1.0F, 1.0F, 0.0F, -1.0F, -1.0F, 1.0F}));
-    const auto c = graph.add_constant(
-        "c", Tensor::from_vector({3}, {1.0F, 2.0F, 3.0F}));
-    const auto gemm = graph.add_node(
-        "gemm", OpType::Gemm, {a, b, c},
-        {{"alpha", 2.0F}, {"beta", 0.5F},
-         {"transB", std::int64_t{1}}});
+        "b", Tensor::from_vector({3, 2}, {1.0F, 1.0F, 0.0F, -1.0F, -1.0F, 1.0F}));
+    const auto c = graph.add_constant("c", Tensor::from_vector({3}, {1.0F, 2.0F, 3.0F}));
+    const auto gemm =
+        graph.add_node("gemm",
+                       OpType::Gemm,
+                       {a, b, c},
+                       {{"alpha", 2.0F}, {"beta", 0.5F}, {"transB", std::int64_t{1}}});
     const auto output_id = graph.node(gemm).outputs.front();
     graph.mark_output(output_id);
 

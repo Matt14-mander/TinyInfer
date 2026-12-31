@@ -54,8 +54,7 @@ int main() {
     assert(move_assigned.data() == assignment_storage);
     assert(move_assigned.at({1}) == 6.0F);
 
-    assert(original.to_string() ==
-           "Tensor(shape=[2, 2], dtype=float32, data=[[1, 2], [3.5, -4]])");
+    assert(original.to_string() == "Tensor(shape=[2, 2], dtype=float32, data=[[1, 2], [3.5, -4]])");
     std::ostringstream output;
     output << original;
     assert(output.str() == original.to_string());
@@ -78,8 +77,8 @@ int main() {
 
     tinyinfer::Tensor float16_tensor({2}, tinyinfer::DataType::Float16);
     auto* float16_data = static_cast<std::uint16_t*>(float16_tensor.data());
-    float16_data[0] = 0x3C00U;  // 1.0
-    float16_data[1] = 0xC000U;  // -2.0
+    float16_data[0] = 0x3C00U; // 1.0
+    float16_data[1] = 0xC000U; // -2.0
     const auto half_copy = float16_tensor;
     assert(half_copy.data<std::uint16_t>()[1] == 0xC000U);
     assert(float16_tensor.to_string() == "Tensor(shape=[2], dtype=float16, data=[1, -2])");

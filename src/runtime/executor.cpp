@@ -12,9 +12,10 @@ void Executor::run(const Graph& graph, ExecutionContext& context) {
     for (std::size_t step = 0; step < order.size(); ++step) {
         const auto node_id = order[step];
         const auto& node = graph.node(node_id);
-        if (!backend_.supports(node.op)) throw std::runtime_error("operator is not supported by the selected backend");
+        if (!backend_.supports(node.op))
+            throw std::runtime_error("operator is not supported by the selected backend");
         backend_.execute(node, context);
         context.release_after_step(step);
     }
 }
-}  // namespace tinyinfer
+} // namespace tinyinfer

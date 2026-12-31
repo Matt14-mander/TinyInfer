@@ -6,9 +6,9 @@
 ## 运行
 
 ```python
-from examples.serving_scheduler.backend import Request
-from examples.serving_scheduler.tinyinfer_backend import TinyInferBackend
-from examples.serving_scheduler.realtime import serve
+from legacy.serving_scheduler.backend import Request
+from legacy.serving_scheduler.tinyinfer_backend import TinyInferBackend
+from legacy.serving_scheduler.realtime import serve
 
 # CPU: tinyinfer_serving_worker；CUDA: tinyinfer_serving_cuda_worker。
 with TinyInferBackend(worker, block_size=4, kv_layout="paged", kv_capacity_blocks=8,
@@ -135,7 +135,7 @@ cuda_kernel_launches = batch_steps   # CUDA attention 模式
 动态模式的基准比较 continuous_full/continuous_chunked，保守模式仍比较四配置。
 
 ```powershell
-python -m examples.serving_scheduler.real_benchmark --worker build-phase54-cuda/examples/tinyinfer_serving_cuda_worker.exe --runs 3 --kv-layout paged --attention-mode cuda --prefix-sharing --kv-allocation dynamic --kv-capacity-blocks 8 --output benchmark-results/serving-cuda-dynamic-shared.json
+python -m legacy.serving_scheduler.real_benchmark --worker build-phase54-cuda/legacy/serving_scheduler/tinyinfer_serving_cuda_worker.exe --runs 3 --kv-layout paged --attention-mode cuda --prefix-sharing --kv-allocation dynamic --kv-capacity-blocks 8 --output benchmark-results/serving-cuda-dynamic-shared.json
 ```
 
 ## 验收

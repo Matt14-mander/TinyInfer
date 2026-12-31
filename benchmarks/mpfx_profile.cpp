@@ -3,8 +3,8 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
-#include <string_view>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -28,8 +28,10 @@ void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int tri
         tinyinfer::Tensor a, b;
         auto call = [&](auto& context, auto& output, tinyinfer::cpu::DecodeProfile* profile) {
             const auto start = Clock::now();
-            output = step ? context.decode(tokens[prompt + step - 1], profile) : context.prefill(ids, profile);
-            return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+            output = step ? context.decode(tokens[prompt + step - 1], profile)
+                          : context.prefill(ids, profile);
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+                .count();
         };
         std::int64_t off, on;
         if (trial % 2 == 0) {
@@ -41,40 +43,51 @@ void run(const tinyinfer::cpu::DecoderPlan& plan, int vocab, int prompt, int tri
         }
         if (a.shape() != b.shape() || std::memcmp(a.data(), b.data(), a.size_bytes()) != 0)
             throw std::runtime_error("paired logits differ");
-        if (trial < 0) continue;
+        if (trial < 0)
+            continue;
         if (compare) {
             std::cout << prompt << ',' << trial << ',' << step << ',' << off << ',' << on << ','
                       << baseline.up_gate_ns + baseline.down_ns << ',' << p.up_gate_ns + p.down_ns;
             if (mode == Mode::Prefill || mode == Mode::Short)
-                std::cout << ',' << baseline.qkv_ns + baseline.output_ns << ',' << p.qkv_ns + p.output_ns << '\n';
-            else std::cout << ',' << baseline.head_ns << ',' << p.head_ns << '\n';
+                std::cout << ',' << baseline.qkv_ns + baseline.output_ns << ','
+                          << p.qkv_ns + p.output_ns << '\n';
+            else
+                std::cout << ',' << baseline.head_ns << ',' << p.head_ns << '\n';
             continue;
         }
         std::cout << prompt << ',' << trial << ',' << step << ',' << off << ',' << on << ','
                   << p.chunks << ',' << p.layer_batches << ',' << p.embedding_ns << ',' << p.norm_ns
-                  << ',' << p.qkv_ns << ',' << p.rope_ns << ',' << p.attention_ns << ',' << p.softmax_ns
-                  << ',' << p.output_ns << ',' << p.residual_ns << ',' << p.up_gate_ns << ','
-                  << p.activation_ns << ',' << p.down_ns << ',' << p.logits_alloc_ns << ','
-                  << p.head_ns << ',' << p.validate_ns << '\n';
+                  << ',' << p.qkv_ns << ',' << p.rope_ns << ',' << p.attention_ns << ','
+                  << p.softmax_ns << ',' << p.output_ns << ',' << p.residual_ns << ','
+                  << p.up_gate_ns << ',' << p.activation_ns << ',' << p.down_ns << ','
+                  << p.logits_alloc_ns << ',' << p.head_ns << ',' << p.validate_ns << '\n';
     }
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) try {
     Mode mode = Mode::Profile;
-    if (argc == 3 && std::string_view(argv[2]) == "--compare-gemv") mode = Mode::Gemv;
-    else if (argc == 3 && std::string_view(argv[2]) == "--compare-prefill") mode = Mode::Prefill;
-    else if (argc == 3 && std::string_view(argv[2]) == "--compare-short") mode = Mode::Short;
+    if (argc == 3 && std::string_view(argv[2]) == "--compare-gemv")
+        mode = Mode::Gemv;
+    else if (argc == 3 && std::string_view(argv[2]) == "--compare-prefill")
+        mode = Mode::Prefill;
+    else if (argc == 3 && std::string_view(argv[2]) == "--compare-short")
+        mode = Mode::Short;
     else if (argc != 2)
-        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf [--compare-gemv|--compare-prefill|--compare-short]");
+        throw std::invalid_argument("usage: tinyinfer_mpfx_profile model.mpf "
+                                    "[--compare-gemv|--compare-prefill|--compare-short]");
     auto model = tinyinfer::cpu::load_mpfx_decoder(argv[1], 72);
     if (mode == Mode::Prefill || mode == Mode::Short)
-        std::cout << "prompt,trial,step,old_ns,new_ns,ffn_old_ns,ffn_new_ns,attn_proj_old_ns,attn_proj_new_ns\n";
+        std::cout << "prompt,trial,step,old_ns,new_ns,ffn_old_ns,ffn_new_ns,attn_proj_old_ns,attn_"
+                     "proj_new_ns\n";
     else if (mode == Mode::Gemv)
-        std::cout << "prompt,trial,step,gemm_ns,gemv_ns,ffn_old_ns,ffn_new_ns,head_old_ns,head_new_ns\n";
-    else std::cout << "prompt,trial,step,off_ns,on_ns,chunks,layer_batches,embedding_ns,norm_ns,qkv_ns,"
-                 "rope_ns,attention_ns,softmax_ns,output_ns,residual_ns,up_gate_ns,activation_ns,"
-                 "down_ns,logits_alloc_ns,head_ns,validate_ns\n";
+        std::cout
+            << "prompt,trial,step,gemm_ns,gemv_ns,ffn_old_ns,ffn_new_ns,head_old_ns,head_new_ns\n";
+    else
+        std::cout
+            << "prompt,trial,step,off_ns,on_ns,chunks,layer_batches,embedding_ns,norm_ns,qkv_ns,"
+               "rope_ns,attention_ns,softmax_ns,output_ns,residual_ns,up_gate_ns,activation_ns,"
+               "down_ns,logits_alloc_ns,head_ns,validate_ns\n";
     const Tokens prompts = mode == Mode::Short ? Tokens{2, 3, 4, 36} : Tokens{1, 15, 64};
     for (int prompt : prompts)
         for (int trial = -1; trial < 4; ++trial)

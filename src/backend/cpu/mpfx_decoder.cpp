@@ -11,8 +11,8 @@ Int4Plan read_int4_plan(const std::string& path) {
     auto& group = plan.quantization.group_size;
     std::int64_t layers, budget;
     if (!(file >> group >> layers >> budget >> overrides.int8_head) ||
-        (group != 32 && group != 64 && group != 128) || layers < 1 || layers > 128 ||
-        budget <= 0 || static_cast<std::uint64_t>(budget) > SIZE_MAX)
+        (group != 32 && group != 64 && group != 128) || layers < 1 || layers > 128 || budget <= 0 ||
+        static_cast<std::uint64_t>(budget) > SIZE_MAX)
         throw std::invalid_argument("invalid mixed precision plan");
     overrides.int8_layers.resize(static_cast<std::size_t>(layers));
     overrides.max_packed_bytes = static_cast<std::size_t>(budget);
@@ -26,8 +26,11 @@ Int4Plan read_int4_plan(const std::string& path) {
     return plan;
 }
 
-MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_t> capacity,
-                              WeightLayout layout, Int8Options int8, Int4Overrides int4) {
+MpfxDecoder load_mpfx_decoder(const std::string& path,
+                              std::optional<std::int64_t> capacity,
+                              WeightLayout layout,
+                              Int8Options int8,
+                              Int4Overrides int4) {
     auto model = mpfx::ModelWeights::load(path);
     const auto& c = model->config;
     const auto limit = capacity.value_or(c.context);
@@ -61,8 +64,10 @@ MpfxDecoder load_mpfx_decoder(const std::string& path, std::optional<std::int64_
         bind(dst + "up_weight", src + "mlp.up_proj.weight");
         bind(dst + "down_weight", src + "mlp.down_proj.weight");
     }
-    return {c, DecoderPlan::llama(graph, {c.heads, c.layers, c.kv_heads},
-                                  {limit, c.rms_epsilon, c.rope_theta, layout, int8, int4})};
+    return {c,
+            DecoderPlan::llama(graph,
+                               {c.heads, c.layers, c.kv_heads},
+                               {limit, c.rms_epsilon, c.rope_theta, layout, int8, int4})};
 }
 
-}  // namespace tinyinfer::cpu
+} // namespace tinyinfer::cpu

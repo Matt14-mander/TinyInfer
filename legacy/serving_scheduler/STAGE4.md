@@ -31,12 +31,12 @@ cmake -S . -B build-serving -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-serving --target tinyinfer_serving_worker -j 4
 
 # 完整 Python 测试，必须提供真实 worker；未提供时 integration tests 会 skip
-TINYINFER_SERVING_WORKER=build-serving/examples/tinyinfer_serving_worker \
-  python3 -m unittest discover -s examples/serving_scheduler -v
+TINYINFER_SERVING_WORKER=build-serving/legacy/serving_scheduler/tinyinfer_serving_worker \
+  python3 -m unittest discover -s legacy/serving_scheduler -v
 
 # 三个独立 worker，每种配置 30 请求；含完整请求时间戳、原始 trace 与真实 KV 计数
-python3 -m examples.serving_scheduler.real_benchmark \
-  --worker build-serving/examples/tinyinfer_serving_worker --runs 3 \
+python3 -m legacy.serving_scheduler.real_benchmark \
+  --worker build-serving/legacy/serving_scheduler/tinyinfer_serving_worker --runs 3 \
   --output serving-real-results.json
 ```
 

@@ -30,4 +30,4 @@ struct OptimizationResult {
     bool changed() const noexcept;
 };
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

@@ -33,8 +33,8 @@ struct OperatorSchema {
 
 const OperatorSchema& operator_schema(OpType op);
 
-std::vector<TensorSpec> infer_output_specs(
-    OpType op, const std::vector<TensorSpec>& inputs,
-    const NodeAttributes& attributes = {});
+std::vector<TensorSpec> infer_output_specs(OpType op,
+                                           const std::vector<TensorSpec>& inputs,
+                                           const NodeAttributes& attributes = {});
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

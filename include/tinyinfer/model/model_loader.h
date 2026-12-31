@@ -12,4 +12,4 @@ public:
     virtual Model load(const std::filesystem::path& path) const = 0;
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

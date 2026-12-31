@@ -40,35 +40,40 @@ double nll(const Tensor& y, int target, int top) {
 void evaluate(Variant& variant, std::vector<Sample>& samples) {
     auto ctx = variant.model.plan.create_context();
     ctx.enable_w8a8(variant.w8a8);
-    if (variant.w8a8) std::cerr << "W8A8 workspace bytes: " << ctx.w8a8_workspace_bytes() << '\n';
+    if (variant.w8a8)
+        std::cerr << "W8A8 workspace bytes: " << ctx.w8a8_workspace_bytes() << '\n';
     const auto& c = variant.model.config;
     const auto packed = variant.model.plan.packed_weight_bytes();
-    const auto rest = sizeof(float) * c.hidden * (std::size_t(c.vocabulary) + 2*c.layers + 1);
+    const auto rest = sizeof(float) * c.hidden * (std::size_t(c.vocabulary) + 2 * c.layers + 1);
     std::cout << variant.name << " bytes " << packed << ' ' << packed + rest << '\n';
     for (auto& sample : samples) {
         ctx.reset();
         const auto& ids = sample.ids;
         for (auto id : ids)
-            if (id < 0 || id >= c.vocabulary) throw std::invalid_argument("token outside vocabulary");
+            if (id < 0 || id >= c.vocabulary)
+                throw std::invalid_argument("token outside vocabulary");
         std::cout << variant.name << ' ' << sample.kind << ' ' << sample.name;
         if (sample.kind == "text") {
             double loss = 0;
             int matches = 0;
             for (std::size_t i = 1; i < ids.size(); ++i) {
-                const auto y = i == 1 ? ctx.prefill({ids.front()}) : ctx.decode(ids[i-1]);
+                const auto y = i == 1 ? ctx.prefill({ids.front()}) : ctx.decode(ids[i - 1]);
                 const int top = best(y);
                 loss += nll(y, ids[i], top);
-                if (variant.name == "fp32") sample.reference.push_back(top);
-                matches += top == sample.reference.at(i-1);
+                if (variant.name == "fp32")
+                    sample.reference.push_back(top);
+                matches += top == sample.reference.at(i - 1);
             }
-            if (!std::isfinite(loss)) throw std::runtime_error("non-finite loss");
-            std::cout << ' ' << ids.size()-1 << ' ' << loss << ' ' << matches;
+            if (!std::isfinite(loss))
+                throw std::runtime_error("non-finite loss");
+            std::cout << ' ' << ids.size() - 1 << ' ' << loss << ' ' << matches;
         } else {
             auto y = ctx.prefill(ids);
             for (int i = 0; i < 32; ++i) {
                 const int token = best(y);
                 std::cout << ' ' << token;
-                if (token == c.eos || i == 31) break;
+                if (token == c.eos || i == 31)
+                    break;
                 y = ctx.decode(token);
             }
         }
@@ -79,30 +84,34 @@ void evaluate(Variant& variant, std::vector<Sample>& samples) {
 void time_forward(const Variant& v, const Tokens& ids, int trial) {
     auto ctx = v.model.plan.create_context();
     ctx.enable_w8a8(v.w8a8);
-    const Tokens prompt(ids.begin(), ids.begin()+32);
+    const Tokens prompt(ids.begin(), ids.begin() + 32);
     const auto start = Clock::now();
     auto y = ctx.prefill(prompt);
     const auto first = Clock::now();
-    for (int i = 32; i < 40; ++i) y = ctx.decode(ids[i]);
+    for (int i = 32; i < 40; ++i)
+        y = ctx.decode(ids[i]);
     const auto end = Clock::now();
     if (trial >= 0)
         std::cout << v.name << " time " << trial << ' '
-                  << std::chrono::duration<double, std::milli>(first-start).count() << ' '
-                  << std::chrono::duration<double, std::milli>(end-first).count()/8 << std::endl;
+                  << std::chrono::duration<double, std::milli>(first - start).count() << ' '
+                  << std::chrono::duration<double, std::milli>(end - first).count() / 8
+                  << std::endl;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) try {
     const bool dynamic = argc == 4 && std::string(argv[3]) == "--w8a8";
     if (argc != 3 && !dynamic)
-        throw std::invalid_argument("usage: tinyinfer_quality_bench model.mpf samples.txt [--w8a8]");
+        throw std::invalid_argument(
+            "usage: tinyinfer_quality_bench model.mpf samples.txt [--w8a8]");
     std::ifstream in(argv[2]);
     std::vector<Sample> samples;
     for (std::string line; std::getline(in, line);) {
         std::istringstream row(line);
         Sample sample;
         row >> sample.kind >> sample.name;
-        for (int id; row >> id;) sample.ids.push_back(id);
+        for (int id; row >> id;)
+            sample.ids.push_back(id);
         if (!row.eof() || (sample.kind != "text" && sample.kind != "chat") ||
             sample.ids.size() < 2 || sample.ids.size() > 224)
             throw std::invalid_argument("invalid quality sample");
@@ -120,13 +129,15 @@ int main(int argc, char** argv) try {
     } else {
         for (std::size_t group : {32, 64, 128})
             for (bool mixed : {false, true})
-                variants.push_back({"g" + std::to_string(group) + (mixed ? "_fp" : "_i8"),
-                    load_mpfx_decoder(argv[1], 256, WeightLayout::Int8Panel64, {group, mixed})});
+                variants.push_back(
+                    {"g" + std::to_string(group) + (mixed ? "_fp" : "_i8"),
+                     load_mpfx_decoder(argv[1], 256, WeightLayout::Int8Panel64, {group, mixed})});
     }
-    for (auto& variant : variants) evaluate(variant, samples);
+    for (auto& variant : variants)
+        evaluate(variant, samples);
     // Rotate through each slot equally. Keep construction and scoring out of timing.
     const int count = static_cast<int>(variants.size());
-    for (int trial = -1; trial < (dynamic ? 2*count : count); ++trial)
+    for (int trial = -1; trial < (dynamic ? 2 * count : count); ++trial)
         for (int slot = 0; slot < count; ++slot)
             time_forward(variants[(slot + trial + count) % count], samples.front().ids, trial);
     return 0;

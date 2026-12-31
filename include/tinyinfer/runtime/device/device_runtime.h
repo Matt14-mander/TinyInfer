@@ -1,8 +1,8 @@
 #pragma once
+#include "tinyinfer/core/memory/buffer.h"
+#include "tinyinfer/runtime/device/device.h"
 #include <memory>
 #include <vector>
-#include "tinyinfer/runtime/device/device.h"
-#include "tinyinfer/core/memory/buffer.h"
 
 namespace tinyinfer {
 // Separate from Tensor/Storage: native GPU handles belong to backend subclasses.
@@ -14,14 +14,24 @@ public:
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
     DeviceBuffer(DeviceBuffer&&) = delete;
     DeviceBuffer& operator=(DeviceBuffer&&) = delete;
-    DeviceId device() const noexcept { return device_; }
-    std::size_t size_bytes() const noexcept { return bytes_; }
-    std::size_t alignment() const noexcept { return alignment_; }
+    DeviceId device() const noexcept {
+        return device_;
+    }
+    std::size_t size_bytes() const noexcept {
+        return bytes_;
+    }
+    std::size_t alignment() const noexcept {
+        return alignment_;
+    }
     // Only CPU resources can expose a host pointer; GPU resources always return null.
     void* host_data() noexcept;
     const void* host_data() const noexcept;
+
 protected:
-    virtual void* host_pointer() const noexcept { return nullptr; }
+    virtual void* host_pointer() const noexcept {
+        return nullptr;
+    }
+
 private:
     DeviceId device_;
     std::size_t bytes_, alignment_;
@@ -75,11 +85,13 @@ public:
     DeviceRuntime(const DeviceRuntime&) = delete;
     DeviceRuntime& operator=(const DeviceRuntime&) = delete;
     virtual DeviceId device() const noexcept = 0;
-    virtual std::shared_ptr<DeviceBuffer> allocate(std::size_t bytes,
-        std::size_t alignment = kDefaultBufferAlignment) = 0;
-    virtual Completion upload(DeviceSpan destination, std::shared_ptr<const Buffer> source,
+    virtual std::shared_ptr<DeviceBuffer>
+    allocate(std::size_t bytes, std::size_t alignment = kDefaultBufferAlignment) = 0;
+    virtual Completion upload(DeviceSpan destination,
+                              std::shared_ptr<const Buffer> source,
                               std::size_t source_offset = 0) = 0;
-    virtual Completion download(std::shared_ptr<Buffer> destination, DeviceSpan source,
+    virtual Completion download(std::shared_ptr<Buffer> destination,
+                                DeviceSpan source,
                                 std::size_t destination_offset = 0) = 0;
     virtual Completion copy(DeviceSpan destination, DeviceSpan source) = 0;
     virtual void synchronize() = 0;
@@ -88,14 +100,19 @@ public:
 class CpuDeviceRuntime final : public DeviceRuntime {
 public:
     explicit CpuDeviceRuntime(std::shared_ptr<Allocator> allocator = default_allocator());
-    DeviceId device() const noexcept override { return {}; }
-    std::shared_ptr<DeviceBuffer> allocate(std::size_t bytes,
-        std::size_t alignment = kDefaultBufferAlignment) override;
+    DeviceId device() const noexcept override {
+        return {};
+    }
+    std::shared_ptr<DeviceBuffer>
+    allocate(std::size_t bytes, std::size_t alignment = kDefaultBufferAlignment) override;
     Completion upload(DeviceSpan, std::shared_ptr<const Buffer>, std::size_t = 0) override;
     Completion download(std::shared_ptr<Buffer>, DeviceSpan, std::size_t = 0) override;
     Completion copy(DeviceSpan, DeviceSpan) override;
     void synchronize() override {} // Copies execute inline.
-    DeviceRuntimeStatistics statistics() const noexcept override { return statistics_; }
+    DeviceRuntimeStatistics statistics() const noexcept override {
+        return statistics_;
+    }
+
 private:
     std::shared_ptr<Allocator> allocator_;
     DeviceRuntimeStatistics statistics_;

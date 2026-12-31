@@ -17,42 +17,34 @@ tinyinfer::Model make_model() {
     using tinyinfer::TensorSpec;
 
     Graph graph;
-    const auto input = graph.add_input(
-        "observation", TensorSpec{{1, 2}, DataType::Float32});
-    const auto weight = graph.add_constant(
-        "weight", Tensor::from_vector(
-                      {2, 2}, {1.0F, -1.0F, 0.5F, 2.0F}));
-    const auto bias = graph.add_constant(
-        "bias", Tensor::from_vector({2}, {0.25F, -0.5F}));
-    const auto gemm = graph.add_node(
-        "policy", OpType::Gemm, {input, weight, bias});
-    const auto relu = graph.add_node(
-        "activation", OpType::ReLU,
-        {graph.node(gemm).outputs.front()});
-    const auto softmax = graph.add_node(
-        "probabilities", OpType::Softmax,
-        {graph.node(relu).outputs.front()},
-        {{"axis", std::int64_t{-1}}});
+    const auto input = graph.add_input("observation", TensorSpec{{1, 2}, DataType::Float32});
+    const auto weight =
+        graph.add_constant("weight", Tensor::from_vector({2, 2}, {1.0F, -1.0F, 0.5F, 2.0F}));
+    const auto bias = graph.add_constant("bias", Tensor::from_vector({2}, {0.25F, -0.5F}));
+    const auto gemm = graph.add_node("policy", OpType::Gemm, {input, weight, bias});
+    const auto relu =
+        graph.add_node("activation", OpType::ReLU, {graph.node(gemm).outputs.front()});
+    const auto softmax = graph.add_node("probabilities",
+                                        OpType::Softmax,
+                                        {graph.node(relu).outputs.front()},
+                                        {{"axis", std::int64_t{-1}}});
     const auto output = graph.node(softmax).outputs.front();
     graph.mark_output(output);
 
-    return Model(std::move(graph), {{"observation", input}},
-                 {{"probabilities", output}});
+    return Model(std::move(graph), {{"observation", input}}, {{"probabilities", output}});
 }
 
 tinyinfer::Tensor execute(const tinyinfer::Model& model) {
     tinyinfer::ExecutionContext context(model.graph());
-    context.bind_input(
-        model.input_id("observation"),
-        tinyinfer::Tensor::from_vector({1, 2}, {1.0F, -2.0F}));
+    context.bind_input(model.input_id("observation"),
+                       tinyinfer::Tensor::from_vector({1, 2}, {1.0F, -2.0F}));
     tinyinfer::CpuBackend backend;
     tinyinfer::Executor executor(backend);
     executor.run(model.graph(), context);
     return context.output(model.output_id("probabilities"));
 }
 
-void expect_close(const tinyinfer::Tensor& lhs,
-                  const tinyinfer::Tensor& rhs) {
+void expect_close(const tinyinfer::Tensor& lhs, const tinyinfer::Tensor& rhs) {
     assert(lhs.shape() == rhs.shape());
     assert(lhs.dtype() == rhs.dtype());
     for (std::size_t index = 0; index < lhs.numel(); ++index) {
@@ -60,8 +52,7 @@ void expect_close(const tinyinfer::Tensor& lhs,
     }
 }
 
-template <typename Exception, typename Function>
-void expect_throw(Function&& function) {
+template <typename Exception, typename Function> void expect_throw(Function&& function) {
     bool thrown = false;
     try {
         std::forward<Function>(function)();
@@ -71,7 +62,7 @@ void expect_throw(Function&& function) {
     assert(thrown);
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     using tinyinfer::kInvalidValueId;
@@ -101,13 +92,10 @@ int main() {
 
     assert(optimized.model.inputs() == model.inputs());
     assert(optimized.model.outputs() == model.outputs());
-    assert(optimized.model.input_id("observation") ==
-           model.input_id("observation"));
-    assert(optimized.model.output_id("probabilities") ==
-           model.output_id("probabilities"));
+    assert(optimized.model.input_id("observation") == model.input_id("observation"));
+    assert(optimized.model.output_id("probabilities") == model.output_id("probabilities"));
     assert(optimized.model.graph().size() == model.graph().size());
-    assert(optimized.model.graph().value_count() ==
-           model.graph().value_count());
+    assert(optimized.model.graph().value_count() == model.graph().value_count());
 
     for (tinyinfer::ValueId id = 0; id < model.graph().value_count(); ++id) {
         assert(optimized.mapped_value(id) == id);
@@ -136,10 +124,8 @@ int main() {
            model.graph().constant(weight).storage().buffer());
     expect_close(execute(optimized.model), expected);
 
-    expect_throw<std::out_of_range>([&] {
-        static_cast<void>(optimized.mapped_value(
-            optimized.value_mapping.size()));
-    });
+    expect_throw<std::out_of_range>(
+        [&] { static_cast<void>(optimized.mapped_value(optimized.value_mapping.size())); });
     assert(kInvalidValueId != optimized.mapped_value(0));
 
     PassManager empty_manager;

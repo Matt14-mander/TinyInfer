@@ -12,11 +12,14 @@ public:
     ~CudaPagedAttention();
     CudaPagedAttention(const CudaPagedAttention&) = delete;
     CudaPagedAttention& operator=(const CudaPagedAttention&) = delete;
-    tinyinfer::Tensor run(const PagedKVCache&, const tinyinfer::Tensor& queries,
-                         const std::vector<int>& ids, const std::vector<int>& lengths);
+    tinyinfer::Tensor run(const PagedKVCache&,
+                          const tinyinfer::Tensor& queries,
+                          const std::vector<int>& ids,
+                          const std::vector<int>& lengths);
     std::size_t launches() const;
     std::size_t uploaded_bytes() const;
     void reset_statistics();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

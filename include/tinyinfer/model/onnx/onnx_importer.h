@@ -18,17 +18,18 @@ public:
 
 class OnnxImporter final : public ModelLoader {
 public:
-    explicit OnnxImporter(
-        std::shared_ptr<const ModelParser> parser = nullptr);
+    explicit OnnxImporter(std::shared_ptr<const ModelParser> parser = nullptr);
 
     Model load(const std::filesystem::path& path) const override;
     Model import_model(const ModelProto& model) const;
 
-    const OperatorRegistry& operators() const noexcept { return operators_; }
+    const OperatorRegistry& operators() const noexcept {
+        return operators_;
+    }
 
 private:
     std::shared_ptr<const ModelParser> parser_;
     OperatorRegistry operators_;
 };
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

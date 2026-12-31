@@ -4,7 +4,8 @@ project(TinyInfer VERSION 0.5.0 LANGUAGES CXX)
 option(TINYINFER_BUILD_EXAMPLES "Build TinyInfer examples" ON)
 option(TINYINFER_BUILD_TESTS "Build TinyInfer tests" ON)
 option(TINYINFER_BUILD_BENCHMARKS "Build TinyInfer and MiniPrefix benchmarks and profiling tools" OFF)
-option(TINYINFER_BUILD_MINIPREFIX "Build experimental MiniPrefix Llama engine and worker" OFF)
+option(TINYINFER_BUILD_MINIPREFIX "Build the MiniPrefix Llama engine and worker" OFF)
+option(TINYINFER_BUILD_LEGACY_SERVING "Build the historical scheduler prototype and its regression tests" OFF)
 option(TINYINFER_ENABLE_METAL "Build optional macOS Metal backend" OFF)
 option(TINYINFER_METAL_REQUIRE_DEVICE "Fail Metal tests if no GPU is visible" OFF)
 option(TINYINFER_ENABLE_NATIVE_ARCH "Enable host-specific CPU instructions" OFF)
@@ -24,6 +25,17 @@ else()
         "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>"
         "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${TINYINFER_ENABLE_NATIVE_ARCH}>>:-march=native>")
 endif()
+
+# Keep all decoder and projection translation units on the same FP contract.
+set(tinyinfer_decoder_sources
+    src/backend/cpu/decoder_plan.cpp
+    src/backend/cpu/decoder_attention.cpp
+    src/backend/cpu/decoder_forward.cpp
+    src/backend/cpu/incremental_decode.cpp
+    src/backend/cpu/matmul_kernel.cpp
+    src/backend/cpu/matmul_panel.cpp
+    src/backend/cpu/w8a8_kernel.cpp
+)
 
 add_library(tinyinfer
     src/core/memory/allocator.cpp
@@ -71,11 +83,10 @@ add_library(tinyinfer
     src/backend/cpu/cpu_backend.cpp
     src/backend/cpu/execution_plan.cpp
     src/backend/cpu/decoder_kv.cpp
-    src/backend/cpu/incremental_decode.cpp
+    ${tinyinfer_decoder_sources}
     src/backend/cpu/projection_scheduler.cpp
     src/backend/cpu/gemm_epilogue.cpp
     src/backend/cpu/operator_registry.cpp
-    src/backend/cpu/matmul_kernel.cpp
     src/backend/cpu/thread_pool.cpp
     src/backend/cpu/thread_affinity.cpp
 )
@@ -90,10 +101,7 @@ if(MSVC AND TINYINFER_ENABLE_NATIVE_ARCH)
     # VS 2019 can contract multiply/add under /fp:precise. Preserve the
     # same rounding in scalar, SIMD, single-request and batched decoders.
     if(MSVC_VERSION LESS 1930)
-        set_source_files_properties(
-            src/backend/cpu/matmul_kernel.cpp
-            src/backend/cpu/incremental_decode.cpp
-            PROPERTIES COMPILE_OPTIONS "/fp:strict")
+        set_source_files_properties(${tinyinfer_decoder_sources} PROPERTIES COMPILE_OPTIONS "/fp:strict")
     endif()
     if(TINYINFER_MSVC_INT8_FMA)
         target_compile_definitions(tinyinfer PRIVATE TINYINFER_MSVC_INT8_FMA)
@@ -142,6 +150,9 @@ if(TINYINFER_BUILD_TESTS)
     include(CTest)
     enable_testing()
     add_subdirectory(tests)
+endif()
+if(TINYINFER_BUILD_LEGACY_SERVING)
+    add_subdirectory(legacy/serving_scheduler)
 endif()
 if(TINYINFER_BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)

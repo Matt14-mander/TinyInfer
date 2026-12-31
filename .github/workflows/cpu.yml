@@ -18,6 +18,7 @@ env:
     -DTINYINFER_BUILD_MINIPREFIX=ON
     -DTINYINFER_BUILD_TESTS=ON
     -DTINYINFER_BUILD_EXAMPLES=ON
+    -DTINYINFER_BUILD_LEGACY_SERVING=ON
     -DTINYINFER_ENABLE_CUDA=OFF
     -DTINYINFER_ENABLE_METAL=OFF
 
@@ -82,23 +83,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Check all MiniPrefix C++ and CUDA sources
+      - name: Check all tracked C, C++, CUDA and Objective-C sources and headers
         shell: bash
         run: |
           clang-format-18 --version
-          git ls-files -z -- 'miniprefix/*.cpp' 'miniprefix/*.cc' 'miniprefix/*.cxx' \
-            'miniprefix/*.h' 'miniprefix/*.hpp' 'miniprefix/*.cu' 'miniprefix/*.cuh' |
-            xargs -0 clang-format-18 --dry-run --Werror
-      - name: Check changed lines in the rest of the repository
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        shell: bash
-        run: |
-          # A manual run or a new branch has no previous push SHA.
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
-            BASE_SHA=HEAD^
-          fi
-          git-clang-format-18 --binary clang-format-18 --diff \
-            --extensions cpp,cc,cxx,h,hpp,cu,cuh,mm,inl \
-            "$BASE_SHA" HEAD -- . ':(exclude)miniprefix/**'
+          git ls-files -z -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.m' '*.mm' \
+            '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.cu' '*.cuh' |
+            xargs -0 clang-format-18 --dry-run --Werror --

@@ -12,7 +12,9 @@ using namespace tinyinfer;
 namespace {
 struct Counter final : Allocator {
     std::size_t calls = 0, bytes = 0;
-    std::string_view name() const noexcept override { return "decode-bench"; }
+    std::string_view name() const noexcept override {
+        return "decode-bench";
+    }
     void* allocate(std::size_t n, std::size_t alignment) override {
         ++calls;
         bytes += n;
@@ -46,15 +48,14 @@ cpu::DecoderPlan make_plan(int h, int capacity, cpu::DecoderConfig config, bool 
         add(prefix + "key_weight", {h, kv_width});
         add(prefix + "value_weight", {h, kv_width});
         add(prefix + "out_weight", {h, h});
-        add(prefix + "up_weight", {h, 4*h});
-        add(prefix + "down_weight", {4*h, h});
+        add(prefix + "up_weight", {h, 4 * h});
+        add(prefix + "down_weight", {4 * h, h});
     }
     add("lm_head", {h, 256});
     return stacked ? cpu::DecoderPlan(graph, config) : cpu::DecoderPlan(graph);
 }
 
-template<class F>
-double timed(F&& work) {
+template <class F> double timed(F&& work) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     work();
@@ -63,7 +64,7 @@ double timed(F&& work) {
 
 double median(std::vector<double>& values) {
     std::sort(values.begin(), values.end());
-    return values[values.size()/2];
+    return values[values.size() / 2];
 }
 
 void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = false) {
@@ -79,7 +80,8 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
     if (scratch != (12 * h * chunk + 2 * (length + steps)) * sizeof(float))
         throw std::runtime_error("unexpected workspace size");
     std::vector<std::int32_t> prompt(length);
-    for (int i = 0; i < length; ++i) prompt[i] = i % 256;
+    for (int i = 0; i < length; ++i)
+        prompt[i] = i % 256;
     std::vector<double> prefill, decode, recompute;
     std::vector<Tensor> expected;
     if (stacked) {
@@ -91,10 +93,12 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
                 prefix.push_back(200 + i);
                 replay.reset();
                 Tensor result;
-                total += timed([&]{ result = replay.prefill(prefix); });
-                if (trial == -1) expected.push_back(std::move(result));
+                total += timed([&] { result = replay.prefill(prefix); });
+                if (trial == -1)
+                    expected.push_back(std::move(result));
             }
-            if (trial >= 0) recompute.push_back(total / steps);
+            if (trial >= 0)
+                recompute.push_back(total / steps);
         }
     }
     for (int trial = -2; trial < 11; ++trial) {
@@ -102,42 +106,54 @@ void run(int h, int length, cpu::DecoderConfig config = {1, 1}, bool stacked = f
         auto prefix = prompt;
         const auto rows = ctx.projected_rows();
         const auto calls = count->calls;
-        const double p = timed([&]{ ctx.prefill(prompt); });
+        const double p = timed([&] { ctx.prefill(prompt); });
         double d = 0, r = 0;
         for (int i = 0; i < steps; ++i) {
             prefix.push_back(200 + i);
-            if (!stacked) replay.reset();
+            if (!stacked)
+                replay.reset();
             Tensor actual, result;
-            d += timed([&]{ actual = ctx.decode(prefix.back()); });
-            if (!stacked) r += timed([&]{ result = replay.prefill(prefix); });
+            d += timed([&] { actual = ctx.decode(prefix.back()); });
+            if (!stacked)
+                r += timed([&] { result = replay.prefill(prefix); });
             const auto& reference = stacked ? expected[i] : result;
             for (std::size_t j = 0; j < actual.numel(); ++j)
-                if (std::abs(actual.at(j) - reference.at(j)) > 1e-5f * (1 + std::abs(reference.at(j))))
+                if (std::abs(actual.at(j) - reference.at(j)) >
+                    1e-5f * (1 + std::abs(reference.at(j))))
                     throw std::runtime_error("replay mismatch");
         }
-        if (ctx.projected_rows() - rows != prefix.size() * config.layers) throw std::runtime_error("KV replay");
-        if (trial < 0) continue;
+        if (ctx.projected_rows() - rows != prefix.size() * config.layers)
+            throw std::runtime_error("KV replay");
+        if (trial < 0)
+            continue;
         prefill.push_back(p);
         decode.push_back(d / steps);
-        if (!stacked) recompute.push_back(r / steps);
-        if (count->calls - calls != steps + 1) throw std::runtime_error("unexpected allocation count");
+        if (!stacked)
+            recompute.push_back(r / steps);
+        if (count->calls - calls != steps + 1)
+            throw std::runtime_error("unexpected allocation count");
         if (trial == 10) {
-            if (config.kv_heads) std::cout << *config.kv_heads << ',';
-            if (stacked) std::cout << config.heads << ',' << config.layers << ',' << kv << ',';
-            std::cout << h << ',' << length << ',' << scratch << ',' << count->calls - calls
-                      << ',' << median(prefill) << ',' << median(decode) << ',' << median(recompute) << '\n';
+            if (config.kv_heads)
+                std::cout << *config.kv_heads << ',';
+            if (stacked)
+                std::cout << config.heads << ',' << config.layers << ',' << kv << ',';
+            std::cout << h << ',' << length << ',' << scratch << ',' << count->calls - calls << ','
+                      << median(prefill) << ',' << median(decode) << ',' << median(recompute)
+                      << '\n';
         }
     }
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc > 1) {
         if (argc == 2 && std::string_view(argv[1]) == "--gqa") {
-            std::cout << "kv_heads,heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,"
+            std::cout << "kv_heads,heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_"
+                         "per_sequence,"
                          "prefill_us,decode_us,replay_us\n";
             for (int kv_heads : {8, 4, 2, 1})
-                for (int length : {64, 256}) run(128, length, {8, 2, kv_heads}, true);
+                for (int length : {64, 256})
+                    run(128, length, {8, 2, kv_heads}, true);
             return 0;
         }
         if (argc != 2 || std::string_view(argv[1]) != "--stacked") {
@@ -147,10 +163,13 @@ int main(int argc, char** argv) {
         std::cout << "heads,layers,kv_bytes,hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,"
                      "prefill_us,decode_us,replay_us\n";
         for (auto config : {cpu::DecoderConfig{1, 1}, {4, 1}, {8, 1}, {4, 2}, {4, 4}})
-            for (int length : {8, 64, 256}) run(128, length, config, true);
+            for (int length : {8, 64, 256})
+                run(128, length, config, true);
         return 0;
     }
-    std::cout << "hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,prefill_us,decode_us,replay_us\n";
+    std::cout
+        << "hidden,prompt,scratch_bytes,ctx_allocs_per_sequence,prefill_us,decode_us,replay_us\n";
     for (int h : {32, 128})
-        for (int length : {8, 64, 256}) run(h, length);
+        for (int length : {8, 64, 256})
+            run(h, length);
 }

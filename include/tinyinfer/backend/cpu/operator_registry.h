@@ -25,5 +25,5 @@ private:
     std::unordered_map<OpType, OperatorKernel> kernels_;
 };
 
-}  // namespace cpu
-}  // namespace tinyinfer
+} // namespace cpu
+} // namespace tinyinfer

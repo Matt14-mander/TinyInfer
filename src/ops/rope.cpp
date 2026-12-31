@@ -11,18 +11,23 @@ Tensor rope(const Tensor& input, std::int64_t heads, std::int64_t start_position
     return output;
 }
 
-void rope_out(Tensor& output, const Tensor& input, std::int64_t heads,
-              std::int64_t start_position, float theta) {
+void rope_out(Tensor& output,
+              const Tensor& input,
+              std::int64_t heads,
+              std::int64_t start_position,
+              float theta) {
     detail::check_operand(output, input);
-    if (input.rank() != 2 || heads <= 0 || input.shape()[1] <= 0 ||
-        input.shape()[1] % heads || (input.shape()[1] / heads) % 2)
+    if (input.rank() != 2 || heads <= 0 || input.shape()[1] <= 0 || input.shape()[1] % heads ||
+        (input.shape()[1] / heads) % 2)
         throw std::invalid_argument("rope expects [tokens, heads * D] with positive even D");
     const auto rows = input.shape()[0];
-    if (start_position < 0 || (rows && start_position > std::numeric_limits<std::int64_t>::max() - (rows - 1)))
+    if (start_position < 0 ||
+        (rows && start_position > std::numeric_limits<std::int64_t>::max() - (rows - 1)))
         throw std::invalid_argument("invalid rope position range");
     if (!std::isfinite(theta) || theta <= 1.f)
         throw std::invalid_argument("rope theta must be finite and greater than one");
-    if (!rows) return;
+    if (!rows)
+        return;
 
     const auto width = static_cast<std::size_t>(input.shape()[1]);
     const auto dim = width / static_cast<std::size_t>(heads);
@@ -46,4 +51,4 @@ void rope_out(Tensor& output, const Tensor& input, std::int64_t heads,
     }
 }
 
-}  // namespace tinyinfer::ops
+} // namespace tinyinfer::ops

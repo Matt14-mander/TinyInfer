@@ -16,7 +16,8 @@ std::vector<ValueId> identity_mapping(std::size_t value_count) {
     return mapping;
 }
 
-void validate_interface(const Model& before, const Model& after,
+void validate_interface(const Model& before,
+                        const Model& after,
                         const std::vector<ValueId>& mapping,
                         std::string_view pass_name) {
     if (mapping.size() != before.graph().value_count()) {
@@ -32,8 +33,7 @@ void validate_interface(const Model& before, const Model& after,
 
     if (before.inputs().size() != after.inputs().size() ||
         before.outputs().size() != after.outputs().size()) {
-        throw std::logic_error(std::string(pass_name) +
-                               " changed the model interface size");
+        throw std::logic_error(std::string(pass_name) + " changed the model interface size");
     }
     for (std::size_t index = 0; index < before.inputs().size(); ++index) {
         const auto& source = before.inputs()[index];
@@ -53,7 +53,8 @@ void validate_interface(const Model& before, const Model& after,
     }
 }
 
-void validate_statistics(const Model& before, const Model& after,
+void validate_statistics(const Model& before,
+                         const Model& after,
                          const OptimizationResult& result,
                          std::string_view pass_name) {
     if (result.pass_statistics.size() != 1) {
@@ -66,15 +67,15 @@ void validate_statistics(const Model& before, const Model& after,
         statistics.nodes_after != after.graph().size() ||
         statistics.values_before != before.graph().value_count() ||
         statistics.values_after != after.graph().value_count()) {
-        throw std::logic_error(std::string(pass_name) +
-                               " returned inconsistent pass statistics");
+        throw std::logic_error(std::string(pass_name) + " returned inconsistent pass statistics");
     }
 }
 
-}  // namespace
+} // namespace
 
 void PassManager::add_pass(std::unique_ptr<GraphPass> pass) {
-    if (!pass) throw std::invalid_argument("graph pass must not be null");
+    if (!pass)
+        throw std::invalid_argument("graph pass must not be null");
     passes_.push_back(std::move(pass));
 }
 
@@ -86,17 +87,15 @@ OptimizationResult PassManager::run(const Model& model) const {
 
     for (const auto& pass : passes_) {
         auto pass_result = pass->run(*pass_input);
-        validate_interface(*pass_input, pass_result.model,
-                           pass_result.value_mapping, pass->name());
-        validate_statistics(*pass_input, pass_result.model,
-                            pass_result, pass->name());
+        validate_interface(*pass_input, pass_result.model, pass_result.value_mapping, pass->name());
+        validate_statistics(*pass_input, pass_result.model, pass_result, pass->name());
 
         for (auto& mapped : pipeline_mapping) {
-            if (mapped == kInvalidValueId) continue;
+            if (mapped == kInvalidValueId)
+                continue;
             mapped = pass_result.value_mapping[mapped];
         }
-        pipeline_statistics.push_back(
-            std::move(pass_result.pass_statistics.front()));
+        pipeline_statistics.push_back(std::move(pass_result.pass_statistics.front()));
         current_model.emplace(std::move(pass_result.model));
         pass_input = &*current_model;
     }
@@ -104,9 +103,8 @@ OptimizationResult PassManager::run(const Model& model) const {
     if (!current_model) {
         return OptimizationResult{model, std::move(pipeline_mapping), {}};
     }
-    return OptimizationResult{std::move(*current_model),
-                              std::move(pipeline_mapping),
-                              std::move(pipeline_statistics)};
+    return OptimizationResult{
+        std::move(*current_model), std::move(pipeline_mapping), std::move(pipeline_statistics)};
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

@@ -7,27 +7,25 @@
 #include <stdexcept>
 #include <utility>
 
+#include "ops/gemm_internal.h"
+#include "ops/layer_norm_internal.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
 #include "tinyinfer/backend/cpu/operator_registry.h"
 #include "tinyinfer/runtime/execution_context.h"
-#include "ops/gemm_internal.h"
-#include "ops/layer_norm_internal.h"
 
 namespace tinyinfer {
 namespace {
 
 bool matrix_op(OpType op) {
-    return op == OpType::MatMul || op == OpType::Gemm ||
-           op == OpType::FusedGemmActivation;
+    return op == OpType::MatMul || op == OpType::Gemm || op == OpType::FusedGemmActivation;
 }
 
-template <typename T>
-T attribute(const Node& node, const char* name, T default_value) {
+template <typename T> T attribute(const Node& node, const char* name, T default_value) {
     const auto found = node.attributes.find(name);
     return found == node.attributes.end() ? default_value : std::get<T>(found->second);
 }
 
-}  // namespace
+} // namespace
 
 namespace detail {
 
@@ -53,7 +51,8 @@ struct CpuExecutionPlanState {
             if (node.op == OpType::Add && options.enable_contiguous_add) {
                 const auto& lhs = graph.value(node.inputs[0]).spec;
                 const auto& rhs = graph.value(node.inputs[1]).spec;
-                if (lhs.dtype == DataType::Float32 && lhs.dtype == rhs.dtype && lhs.shape == rhs.shape) {
+                if (lhs.dtype == DataType::Float32 && lhs.dtype == rhs.dtype &&
+                    lhs.shape == rhs.shape) {
                     step.path = CpuExecutionPath::ContiguousAdd;
                     step.add_elements = TensorLayout(lhs.shape).numel();
                     step.fallback_reason.clear();
@@ -79,10 +78,13 @@ struct CpuExecutionPlanState {
                 step.beta = gemm ? attribute(node, "beta", 1.0F) : 1.0F;
                 step.relu = node.op == OpType::FusedGemmActivation;
                 if (gemm) {
-                    const Shape* bias_shape = node.inputs.size() == 3
-                        ? &graph.value(node.inputs[2]).spec.shape : nullptr;
+                    const Shape* bias_shape =
+                        node.inputs.size() == 3 ? &graph.value(node.inputs[2]).spec.shape : nullptr;
                     step.epilogue = cpu::GemmEpilogue(graph.value(node.outputs[0]).spec.shape,
-                        bias_shape, step.alpha, step.beta, step.relu);
+                                                      bias_shape,
+                                                      step.alpha,
+                                                      step.beta,
+                                                      step.relu);
                     step.epilogue_mode = options.gemm_epilogue;
                 }
                 step.fallback_reason = "runtime RHS; use existing CPU kernel";
@@ -108,16 +110,18 @@ struct CpuExecutionPlanState {
                 if (gemm && options.gemm_epilogue == CpuGemmEpilogueMode::Auto) {
                     step.automatic_epilogue = true;
                     const auto& shape = graph.value(node.outputs[0]).spec.shape;
-                    const bool selected = !step.transpose_a &&
-                        step.path == CpuExecutionPath::PackedConstantRhs &&
+                    const bool selected =
+                        !step.transpose_a && step.path == CpuExecutionPath::PackedConstantRhs &&
                         cpu::prefer_gemm_fusion(static_cast<std::size_t>(shape[0]),
-                            weights.at(step.packed_weight_index).inner(),
-                            static_cast<std::size_t>(shape[1]), step.epilogue);
-                    step.epilogue_mode = selected ? CpuGemmEpilogueMode::Fused
-                                                 : CpuGemmEpilogueMode::Specialized;
-                    step.epilogue_selection_reason = selected
-                        ? "measured MSVC AVX2 biased 128x128 shape; runtime strides checked"
-                        : "outside measured fusion policy; retain specialized/existing kernel";
+                                                weights.at(step.packed_weight_index).inner(),
+                                                static_cast<std::size_t>(shape[1]),
+                                                step.epilogue);
+                    step.epilogue_mode =
+                        selected ? CpuGemmEpilogueMode::Fused : CpuGemmEpilogueMode::Specialized;
+                    step.epilogue_selection_reason =
+                        selected
+                            ? "measured MSVC AVX2 biased 128x128 shape; runtime strides checked"
+                            : "outside measured fusion policy; retain specialized/existing kernel";
                 }
             }
             steps.push_back(std::move(step));
@@ -132,7 +136,7 @@ struct CpuExecutionPlanState {
     std::size_t packed_bytes{0};
 };
 
-}  // namespace detail
+} // namespace detail
 
 CpuExecutionPlan::CpuExecutionPlan(const Model& model, CpuExecutionPlanOptions options)
     : state_(std::make_shared<detail::CpuExecutionPlanState>(model, options)) {}
@@ -160,15 +164,20 @@ TensorSpec CpuExecutionPlan::input_spec(ValueId id) const {
     }
     return value.spec;
 }
-const std::vector<CpuExecutionStep>& CpuExecutionPlan::steps() const { return state_->steps; }
-std::size_t CpuExecutionPlan::pack_count() const { return state_->weights.size(); }
-std::size_t CpuExecutionPlan::packed_weight_bytes() const { return state_->packed_bytes; }
+const std::vector<CpuExecutionStep>& CpuExecutionPlan::steps() const {
+    return state_->steps;
+}
+std::size_t CpuExecutionPlan::pack_count() const {
+    return state_->weights.size();
+}
+std::size_t CpuExecutionPlan::packed_weight_bytes() const {
+    return state_->packed_bytes;
+}
 std::size_t CpuExecutionPlan::activation_bytes() const {
     return state_->memory_plan.buffer_size_bytes();
 }
 
-CpuExecutionContext::CpuExecutionContext(
-    std::shared_ptr<const detail::CpuExecutionPlanState> state)
+CpuExecutionContext::CpuExecutionContext(std::shared_ptr<const detail::CpuExecutionPlanState> state)
     : state_(std::move(state)),
       context_(std::make_unique<ExecutionContext>(state_->model.graph(), state_->memory_plan)) {}
 
@@ -190,7 +199,8 @@ CpuExecutionContext& CpuExecutionContext::operator=(CpuExecutionContext&& other)
 }
 
 void CpuExecutionContext::require_live() const {
-    if (!context_) throw std::logic_error("prepared context was moved from");
+    if (!context_)
+        throw std::logic_error("prepared context was moved from");
 }
 
 void CpuExecutionContext::bind_input(ValueId id, Tensor value) {
@@ -213,8 +223,7 @@ void CpuExecutionContext::run_profiled(std::vector<double>& step_us) {
     run_impl<true>(step_us.data());
 }
 
-template<bool Profile>
-void CpuExecutionContext::run_impl(double* step_us) {
+template <bool Profile> void CpuExecutionContext::run_impl(double* step_us) {
     using Clock = std::chrono::steady_clock;
     context_->require_all_inputs_bound();
     context_->clear_intermediates();
@@ -222,7 +231,8 @@ void CpuExecutionContext::run_impl(double* step_us) {
     const auto& input_context = std::as_const(*context_);
     for (std::size_t i = 0; i < state_->steps.size(); ++i) {
         Clock::time_point start;
-        if constexpr (Profile) start = Clock::now();
+        if constexpr (Profile)
+            start = Clock::now();
         const auto& step = state_->steps[i];
         const auto& node = graph.node(step.node);
         if (step.path == CpuExecutionPath::PackedConstantRhs) {
@@ -237,10 +247,11 @@ void CpuExecutionContext::run_impl(double* step_us) {
             auto& output = context_->prepare_output(node.outputs.at(0));
             const auto& operand = lhs_view ? *lhs_view : lhs;
             if (step.op == OpType::MatMul) {
-                cpu::matmul_packed_simd(operand, state_->weights.at(step.packed_weight_index), output);
+                cpu::matmul_packed_simd(
+                    operand, state_->weights.at(step.packed_weight_index), output);
             } else {
-                const Tensor* bias = node.inputs.size() == 3
-                    ? &input_context.value(node.inputs.at(2)) : nullptr;
+                const Tensor* bias =
+                    node.inputs.size() == 3 ? &input_context.value(node.inputs.at(2)) : nullptr;
                 // No bias has no runtime layout to bind. Specialization can use
                 // the same linear helper as Legacy; an identity Fused request
                 // also has no register epilogue work. Keep these decisions per
@@ -248,20 +259,30 @@ void CpuExecutionContext::run_impl(double* step_us) {
                 if (step.epilogue_mode == CpuGemmEpilogueMode::Legacy ||
                     (!bias && (step.epilogue_mode == CpuGemmEpilogueMode::Specialized ||
                                step.epilogue.is_identity()))) {
-                    cpu::matmul_packed_simd(operand, state_->weights.at(step.packed_weight_index), output);
-                    ops::detail::apply_gemm_epilogue(output, bias, step.alpha, step.beta, step.relu);
-                    if (step.epilogue_mode != CpuGemmEpilogueMode::Legacy) ++specialized_gemms_;
+                    cpu::matmul_packed_simd(
+                        operand, state_->weights.at(step.packed_weight_index), output);
+                    ops::detail::apply_gemm_epilogue(
+                        output, bias, step.alpha, step.beta, step.relu);
+                    if (step.epilogue_mode != CpuGemmEpilogueMode::Legacy)
+                        ++specialized_gemms_;
                 } else {
                     const auto epilogue = step.epilogue.bind(bias);
                     if (step.epilogue_mode == CpuGemmEpilogueMode::Fused &&
                         (!step.automatic_epilogue || operand.is_contiguous())) {
-                        cpu::matmul_packed_gemm(operand, state_->weights.at(step.packed_weight_index), output, epilogue);
-                        if (epilogue.supports_fusion()) ++fused_gemms_;
-                        else if (epilogue.supports_specialization()) ++specialized_gemms_;
+                        cpu::matmul_packed_gemm(operand,
+                                                state_->weights.at(step.packed_weight_index),
+                                                output,
+                                                epilogue);
+                        if (epilogue.supports_fusion())
+                            ++fused_gemms_;
+                        else if (epilogue.supports_specialization())
+                            ++specialized_gemms_;
                     } else {
-                        cpu::matmul_packed_simd(operand, state_->weights.at(step.packed_weight_index), output);
+                        cpu::matmul_packed_simd(
+                            operand, state_->weights.at(step.packed_weight_index), output);
                         cpu::apply_gemm_epilogue(output, epilogue);
-                        if (epilogue.supports_specialization()) ++specialized_gemms_;
+                        if (epilogue.supports_specialization())
+                            ++specialized_gemms_;
                     }
                 }
             }
@@ -270,8 +291,11 @@ void CpuExecutionContext::run_impl(double* step_us) {
             const auto& scale = input_context.value(node.inputs[1]);
             if (input.is_contiguous() && scale.is_contiguous()) {
                 auto& output = context_->prepare_output(node.outputs[0]);
-                ops::detail::width4_layer_norm(input.data_f32(), scale.data_f32(), output.data_f32(),
-                                               step.norm_rows, step.norm_epsilon);
+                ops::detail::width4_layer_norm(input.data_f32(),
+                                               scale.data_f32(),
+                                               output.data_f32(),
+                                               step.norm_rows,
+                                               step.norm_epsilon);
                 ++width4_norms_;
             } else {
                 state_->registry.execute(node, *context_);
@@ -283,14 +307,16 @@ void CpuExecutionContext::run_impl(double* step_us) {
                 auto* dst = context_->prepare_output(node.outputs[0]).data_f32();
                 const auto* a = lhs.data_f32();
                 const auto* b = rhs.data_f32();
-                for (std::size_t j = 0; j < step.add_elements; ++j) dst[j] = a[j] + b[j];
+                for (std::size_t j = 0; j < step.add_elements; ++j)
+                    dst[j] = a[j] + b[j];
                 ++contiguous_adds_;
             } else {
                 state_->registry.execute(node, *context_);
             }
         } else {
             state_->registry.execute(node, *context_);
-            if (matrix_op(step.op)) ++runtime_packs_;
+            if (matrix_op(step.op))
+                ++runtime_packs_;
         }
         context_->release_after_step(i);
         if constexpr (Profile) {
@@ -309,4 +335,4 @@ Tensor CpuExecutionContext::output(const std::string& name) const {
     return output(state_->model.output_id(name));
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

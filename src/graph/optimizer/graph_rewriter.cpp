@@ -6,8 +6,7 @@
 namespace tinyinfer::optimizer {
 
 GraphRewriter::GraphRewriter(const Model& source)
-    : source_(source),
-      value_mapping_(source.graph().value_count(), kInvalidValueId) {
+    : source_(source), value_mapping_(source.graph().value_count(), kInvalidValueId) {
     const auto& source_graph = source_.graph();
     for (const auto source_input : source_graph.inputs()) {
         const auto& value = source_graph.value(source_input);
@@ -26,16 +25,14 @@ ValueId GraphRewriter::copy_value(ValueId source_value) {
     }
 
     if (value.kind == ValueKind::Constant) {
-        const auto mapped = graph_.add_constant(
-            value.name, source_graph.constant(source_value));
+        const auto mapped = graph_.add_constant(value.name, source_graph.constant(source_value));
         value_mapping_[source_value] = mapped;
         return mapped;
     }
     if (value.kind == ValueKind::Input) {
         throw std::logic_error("graph input was not initialized by GraphRewriter");
     }
-    throw std::logic_error(
-        "cannot copy an intermediate before copying its producer");
+    throw std::logic_error("cannot copy an intermediate before copying its producer");
 }
 
 NodeId GraphRewriter::copy_node(NodeId source_node) {
@@ -43,7 +40,8 @@ NodeId GraphRewriter::copy_node(NodeId source_node) {
     return replace_node(source_node, node.op, node.inputs, node.attributes);
 }
 
-NodeId GraphRewriter::replace_node(NodeId source_node, OpType replacement_op,
+NodeId GraphRewriter::replace_node(NodeId source_node,
+                                   OpType replacement_op,
                                    std::vector<ValueId> source_inputs,
                                    NodeAttributes attributes) {
     if (finished_) {
@@ -61,16 +59,15 @@ NodeId GraphRewriter::replace_node(NodeId source_node, OpType replacement_op,
         inputs.push_back(copy_value(input));
     }
 
-    const auto mapped_node = graph_.add_node(
-        node.name, replacement_op, std::move(inputs), std::move(attributes));
+    const auto mapped_node =
+        graph_.add_node(node.name, replacement_op, std::move(inputs), std::move(attributes));
     const auto& mapped_outputs = graph_.node(mapped_node).outputs;
     if (mapped_outputs.size() != node.outputs.size()) {
         throw std::logic_error("rewritten node output count changed");
     }
     for (std::size_t index = 0; index < node.outputs.size(); ++index) {
         const auto source_output = node.outputs[index];
-        if (graph_.value(mapped_outputs[index]).spec !=
-            source_.graph().value(source_output).spec) {
+        if (graph_.value(mapped_outputs[index]).spec != source_.graph().value(source_output).spec) {
             throw std::logic_error("rewritten node output TensorSpec changed");
         }
         value_mapping_[source_output] = mapped_outputs[index];
@@ -78,8 +75,7 @@ NodeId GraphRewriter::replace_node(NodeId source_node, OpType replacement_op,
     return mapped_node;
 }
 
-ValueId GraphRewriter::replace_with_constant(ValueId source_value,
-                                             Tensor value) {
+ValueId GraphRewriter::replace_with_constant(ValueId source_value, Tensor value) {
     if (finished_) {
         throw std::logic_error("cannot modify a finished graph rewrite");
     }
@@ -88,8 +84,7 @@ ValueId GraphRewriter::replace_with_constant(ValueId source_value,
         throw std::logic_error("source value was rewritten more than once");
     }
     if (value.shape() != source.spec.shape || value.dtype() != source.spec.dtype) {
-        throw std::invalid_argument(
-            "replacement constant does not match the source TensorSpec");
+        throw std::invalid_argument("replacement constant does not match the source TensorSpec");
     }
     const auto mapped = graph_.add_constant(source.name, std::move(value));
     value_mapping_[source_value] = mapped;
@@ -126,4 +121,4 @@ Model GraphRewriter::finish() {
     return Model(std::move(graph_), std::move(inputs), std::move(outputs));
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

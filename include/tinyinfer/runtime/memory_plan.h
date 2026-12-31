@@ -30,10 +30,18 @@ public:
     const BufferAllocation& allocation(ValueId value) const;
     const ValueLifetime& lifetime(ValueId value) const;
 
-    std::size_t value_count() const noexcept { return allocations_.size(); }
-    std::size_t node_count() const noexcept { return node_count_; }
-    std::size_t slot_count() const noexcept { return slot_capacities_.size(); }
-    std::size_t buffer_size_bytes() const noexcept { return buffer_size_bytes_; }
+    std::size_t value_count() const noexcept {
+        return allocations_.size();
+    }
+    std::size_t node_count() const noexcept {
+        return node_count_;
+    }
+    std::size_t slot_count() const noexcept {
+        return slot_capacities_.size();
+    }
+    std::size_t buffer_size_bytes() const noexcept {
+        return buffer_size_bytes_;
+    }
     std::size_t naive_intermediate_bytes() const noexcept {
         return naive_intermediate_bytes_;
     }
@@ -44,8 +52,7 @@ public:
     const std::vector<std::size_t>& slot_capacities() const noexcept {
         return slot_capacities_;
     }
-    const std::vector<ValueId>& values_released_after_step(
-        std::size_t execution_step) const;
+    const std::vector<ValueId>& values_released_after_step(std::size_t execution_step) const;
 
 private:
     const Graph* graph_identity_{};
@@ -58,4 +65,4 @@ private:
     std::vector<std::vector<ValueId>> releases_;
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

@@ -6,13 +6,15 @@
 #include <string>
 #include <vector>
 
-#include "tinyinfer/model/model.h"
 #include "tinyinfer/backend/cpu/gemm_epilogue.h"
+#include "tinyinfer/model/model.h"
 
 namespace tinyinfer {
 
 class ExecutionContext;
-namespace detail { struct CpuExecutionPlanState; }
+namespace detail {
+struct CpuExecutionPlanState;
+}
 
 // Explicit alternatives support semantic/performance comparisons on the same plan.
 enum class CpuGemmEpilogueMode { Legacy, Specialized, Fused, Auto };
@@ -85,19 +87,30 @@ public:
     void run_profiled(std::vector<double>& step_us);
     Tensor output(ValueId id) const;
     Tensor output(const std::string& name) const;
-    std::size_t run_count() const noexcept { return runs_; }
-    std::size_t fused_gemm_count() const noexcept { return fused_gemms_; }
-    std::size_t specialized_gemm_count() const noexcept { return specialized_gemms_; }
-    std::size_t contiguous_add_count() const noexcept { return contiguous_adds_; }
-    std::size_t width4_layer_norm_count() const noexcept { return width4_norms_; }
-    std::size_t runtime_pack_count() const noexcept { return runtime_packs_; }
+    std::size_t run_count() const noexcept {
+        return runs_;
+    }
+    std::size_t fused_gemm_count() const noexcept {
+        return fused_gemms_;
+    }
+    std::size_t specialized_gemm_count() const noexcept {
+        return specialized_gemms_;
+    }
+    std::size_t contiguous_add_count() const noexcept {
+        return contiguous_adds_;
+    }
+    std::size_t width4_layer_norm_count() const noexcept {
+        return width4_norms_;
+    }
+    std::size_t runtime_pack_count() const noexcept {
+        return runtime_packs_;
+    }
 
 private:
     friend class CpuExecutionPlan;
-    explicit CpuExecutionContext(
-        std::shared_ptr<const detail::CpuExecutionPlanState> state);
+    explicit CpuExecutionContext(std::shared_ptr<const detail::CpuExecutionPlanState> state);
     void require_live() const;
-    template<bool Profile> void run_impl(double* step_us);
+    template <bool Profile> void run_impl(double* step_us);
 
     // Keep state before context so destruction releases graph references first.
     std::shared_ptr<const detail::CpuExecutionPlanState> state_;
@@ -110,4 +123,4 @@ private:
     std::size_t width4_norms_{0};
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

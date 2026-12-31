@@ -1,12 +1,15 @@
 #pragma once
-#include <memory>
-#include "tinyinfer/backend/cuda/cuda_runtime.h"
 #include "tinyinfer/backend/capability.h"
-#include "tinyinfer/runtime/device/device_runtime.h"
+#include "tinyinfer/backend/cuda/cuda_runtime.h"
 #include "tinyinfer/model/model.h"
+#include "tinyinfer/runtime/device/device_runtime.h"
+#include <memory>
 
 namespace tinyinfer {
-namespace detail { struct CudaPlanState; struct CudaContextState; }
+namespace detail {
+struct CudaPlanState;
+struct CudaContextState;
+} // namespace detail
 struct CudaExecutionPlanOptions {
     std::uint32_t ordinal{0};
     FallbackPolicy fallback{FallbackPolicy::Strict};
@@ -38,6 +41,7 @@ public:
     DeviceRuntimeStatistics device_statistics() const;
     CudaTransferStatistics transfer_statistics() const;
     CudaKernelStatistics kernel_statistics() const;
+
 private:
     std::shared_ptr<const detail::CudaPlanState> state_;
 };
@@ -58,6 +62,7 @@ public:
     Tensor output(const std::string&) const;
     ModelPlacement placement() const;
     CudaContextStatistics statistics() const;
+
 private:
     friend class CudaExecutionPlan;
     explicit CudaExecutionContext(std::shared_ptr<const detail::CudaPlanState>);

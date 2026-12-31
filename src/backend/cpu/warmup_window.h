@@ -13,13 +13,15 @@ public:
     explicit WarmupWindow(bool adaptive) : adaptive_(adaptive) {}
 
     void observe(bool stalled, WarmupStats& stats) {
-        if (!adaptive_) return;
+        if (!adaptive_)
+            return;
         if (stalled) {
             hits_ = 0;
-            stats.window = std::min<std::size_t>(6, stats.window+1);
+            stats.window = std::min<std::size_t>(6, stats.window + 1);
         } else if (++hits_ == 3) {
             hits_ = 0;
-            if (stats.window > 1) --stats.window;
+            if (stats.window > 1)
+                --stats.window;
         }
         stats.peak_window = std::max(stats.peak_window, stats.window);
     }
@@ -39,10 +41,12 @@ public:
         const double alpha = stats.samples ? 0.25 : 1.0;
         compute_ += alpha * (static_cast<double>(compute) - compute_);
         check_ += alpha * (static_cast<double>(check) - check_);
-        const auto target = static_cast<std::size_t>(
-            std::clamp(std::ceil(1.25 * check_ / compute_), 2.0, 6.0));
-        if (target > stats.window) stats.window = target;
-        else if (target < stats.window) --stats.window;
+        const auto target =
+            static_cast<std::size_t>(std::clamp(std::ceil(1.25 * check_ / compute_), 2.0, 6.0));
+        if (target > stats.window)
+            stats.window = target;
+        else if (target < stats.window)
+            --stats.window;
         stats.peak_window = std::max(stats.window, stats.peak_window);
         stats.compute_ns += compute;
         stats.check_ns += check;

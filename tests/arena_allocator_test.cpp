@@ -13,7 +13,9 @@ namespace {
 
 class CountingBackingAllocator final : public tinyinfer::Allocator {
 public:
-    std::string_view name() const noexcept override { return "counting-backing"; }
+    std::string_view name() const noexcept override {
+        return "counting-backing";
+    }
 
     void* allocate(std::size_t bytes, std::size_t alignment) override {
         ++allocations;
@@ -21,9 +23,9 @@ public:
         return ::operator new(bytes, std::align_val_t(alignment));
     }
 
-    void deallocate(void* pointer, std::size_t,
-                    std::size_t alignment) noexcept override {
-        if (pointer == nullptr) return;
+    void deallocate(void* pointer, std::size_t, std::size_t alignment) noexcept override {
+        if (pointer == nullptr)
+            return;
         ++deallocations;
         --live_allocations;
         ::operator delete(pointer, std::align_val_t(alignment));
@@ -34,7 +36,7 @@ public:
     std::size_t live_allocations{};
 };
 
-}  // namespace
+} // namespace
 
 int main() {
     {

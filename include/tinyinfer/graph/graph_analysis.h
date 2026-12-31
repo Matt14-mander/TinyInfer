@@ -32,4 +32,4 @@ private:
     std::vector<ValueId> graph_outputs_;
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

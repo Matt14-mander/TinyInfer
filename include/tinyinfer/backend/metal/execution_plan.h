@@ -1,12 +1,15 @@
 #pragma once
-#include <memory>
-#include "tinyinfer/backend/metal/metal_runtime.h"
 #include "tinyinfer/backend/capability.h"
-#include "tinyinfer/runtime/device/device_runtime.h"
+#include "tinyinfer/backend/metal/metal_runtime.h"
 #include "tinyinfer/model/model.h"
+#include "tinyinfer/runtime/device/device_runtime.h"
+#include <memory>
 
 namespace tinyinfer {
-namespace detail { struct MetalPlanState; struct MetalContextState; }
+namespace detail {
+struct MetalPlanState;
+struct MetalContextState;
+} // namespace detail
 struct MetalExecutionPlanOptions {
     std::uint32_t ordinal{0};
     FallbackPolicy fallback{FallbackPolicy::Strict};
@@ -37,6 +40,7 @@ public:
     MetalTransferStatistics transfer_statistics() const;
     void enable_profiling(bool);
     MetalCommandProfile command_profile() const;
+
 private:
     std::shared_ptr<const detail::MetalPlanState> state_;
 };
@@ -54,6 +58,7 @@ public:
     Tensor output(const std::string&) const;
     ModelPlacement placement() const;
     MetalContextStatistics statistics() const;
+
 private:
     friend class MetalExecutionPlan;
     explicit MetalExecutionContext(std::shared_ptr<const detail::MetalPlanState>);

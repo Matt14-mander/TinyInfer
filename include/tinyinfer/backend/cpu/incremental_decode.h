@@ -1,10 +1,10 @@
 #pragma once
 
-#include "tinyinfer/model/model.h"
 #include "tinyinfer/backend/cpu/decoder_kv.h"
 #include "tinyinfer/backend/cpu/matmul_kernel.h"
-#include "tinyinfer/backend/cpu/thread_pool.h"
 #include "tinyinfer/backend/cpu/projection_scheduler.h"
+#include "tinyinfer/backend/cpu/thread_pool.h"
+#include "tinyinfer/model/model.h"
 
 #include <array>
 #include <optional>
@@ -36,7 +36,7 @@ using LayerPrecision = std::array<bool, static_cast<std::size_t>(Projection::Hea
 // Int4K4 only. Overrides retain the same group size and A8 workspace.
 struct Int4Overrides {
     bool int8_head = false;
-    bool int8_attention = false;  // Q, K, V and output projections.
+    bool int8_attention = false; // Q, K, V and output projections.
     // Optional per-layer masks in Projection order through Down, additive to int8_attention.
     std::vector<LayerPrecision> int8_layers{};
     // Includes scales and LM head, excludes the FP32 embedding, norms and runtime state.
@@ -95,6 +95,7 @@ public:
     DecodeContext create_context_with_kv(std::unique_ptr<DecoderKvStorage> storage,
                                          std::shared_ptr<Allocator> allocator = default_allocator(),
                                          std::int64_t chunk_size = default_chunk_size) const;
+
 private:
     friend class PackedCheckpoint;
     friend class Int4Probe;
@@ -113,7 +114,7 @@ struct DecodeProfile {
     std::uint64_t kv_write_ns = 0;
     std::uint64_t logits_alloc_ns = 0, head_ns = 0, validate_ns = 0;
     std::size_t chunks = 0, layer_batches = 0;
-    std::size_t attention_threads = 1; // Largest team requested for any layer.
+    std::size_t attention_threads = 1;        // Largest team requested for any layer.
     std::size_t activation_quantizations = 0; // Included in the corresponding projection timings.
     std::uint64_t quantize_ns = 0; // Subset of projection timings, like softmax_ns in attention_ns.
     // Subsets of qkv_ns and up_gate_ns, excluding activation quantization.
@@ -161,23 +162,36 @@ public:
     // Nonzero entries take precedence. In a joint group any manual entry
     // overrides the automatic group. All zeros restore automatic or legacy.
     void set_decode_teams(DecodeTeams teams) noexcept;
-    const DecodeTeams& decode_teams() const noexcept { return decode_teams_; }
+    const DecodeTeams& decode_teams() const noexcept {
+        return decode_teams_;
+    }
     // W8A8 or W4A8 decode with a pool. Each group shares its largest effective team.
     void enable_joint_decode(bool enabled = true) noexcept;
     // Disable to compare with the row-serial attention path.
-    void enable_parallel_attention(bool enabled = true) noexcept { parallel_attention_ = enabled; }
+    void enable_parallel_attention(bool enabled = true) noexcept {
+        parallel_attention_ = enabled;
+    }
     // Select the packed GEMM baseline for paired measurements.
-    void enable_gemv(bool enabled) noexcept { use_gemv_ = enabled; }
-    void enable_prefill_gemm(bool enabled) noexcept { use_prefill_gemm_ = enabled; }
-    void enable_short_prefill(bool enabled) noexcept { use_short_prefill_ = enabled; }
+    void enable_gemv(bool enabled) noexcept {
+        use_gemv_ = enabled;
+    }
+    void enable_prefill_gemm(bool enabled) noexcept {
+        use_prefill_gemm_ = enabled;
+    }
+    void enable_short_prefill(bool enabled) noexcept {
+        use_short_prefill_ = enabled;
+    }
     // INT8 contexts can opt into dynamic A8. Int4K4 always uses this workspace.
     // Reset retains scratch.
     void enable_w8a8(bool enabled = true, W8A8Kernel kernel = W8A8Kernel::Auto);
     std::optional<W8A8Kernel> w8a8_kernel() const noexcept {
-        if (w8a8_) return w8a8_->kernel();
+        if (w8a8_)
+            return w8a8_->kernel();
         return std::nullopt;
     }
-    std::size_t w8a8_workspace_bytes() const { return w8a8_ ? w8a8_->size_bytes() : 0; }
+    std::size_t w8a8_workspace_bytes() const {
+        return w8a8_ ? w8a8_->size_bytes() : 0;
+    }
     DecodeContext(const DecodeContext&) = delete;
     DecodeContext& operator=(const DecodeContext&) = delete;
     // One transaction across all internal chunks. Return only the final logits.
@@ -185,22 +199,36 @@ public:
     // Explicit Prefill also accepts one-token continuations. Decode requires
     // a prefix and exactly one token. Failure preserves committed KV and profile.
     Tensor append(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
-    Tensor append(const std::vector<std::int32_t>& tokens, AppendMode mode, DecodeProfile* profile = nullptr);
+    Tensor append(const std::vector<std::int32_t>& tokens,
+                  AppendMode mode,
+                  DecodeProfile* profile = nullptr);
     // Legacy prefill remains initial-only.
     Tensor prefill(const std::vector<std::int32_t>& tokens, DecodeProfile* profile = nullptr);
     Tensor decode(std::int32_t token, DecodeProfile* profile = nullptr);
     // Adopt only rows held by this context's store after a cache hit or fork.
     std::size_t restore_prefix();
-    void reset() noexcept { kv_->reset(); length_ = 0; }
-    std::size_t length() const noexcept { return length_; }
+    void reset() noexcept {
+        kv_->reset();
+        length_ = 0;
+    }
+    std::size_t length() const noexcept {
+        return length_;
+    }
     // Cumulative per-layer K/V row pairs projected, including staged work in failed calls.
-    std::size_t projected_rows() const noexcept { return projected_rows_; }
+    std::size_t projected_rows() const noexcept {
+        return projected_rows_;
+    }
+
 private:
     friend class DecoderPlan;
     friend class DecodeBatchWorkspace;
-    DecodeContext(std::shared_ptr<const DecoderWeights> weights, std::shared_ptr<Allocator> allocator,
-                  std::int64_t chunk_size, std::unique_ptr<DecoderKvStorage> storage);
-    Tensor append_impl(const std::int32_t* tokens, std::size_t count, AppendMode mode,
+    DecodeContext(std::shared_ptr<const DecoderWeights> weights,
+                  std::shared_ptr<Allocator> allocator,
+                  std::int64_t chunk_size,
+                  std::unique_ptr<DecoderKvStorage> storage);
+    Tensor append_impl(const std::int32_t* tokens,
+                       std::size_t count,
+                       AppendMode mode,
                        DecodeProfile* profile);
     struct Batch {
         DecodeBatchWorkspace& scratch;
@@ -210,17 +238,31 @@ private:
         PrefillPolicy policy = default_prefill_policy;
     };
     DecodeTeams batch_teams(std::size_t rows) const noexcept;
-    void project_logits(const Tensor& last, Tensor& row, AppendMode mode, DecodeProfile* active,
+    void project_logits(const Tensor& last,
+                        Tensor& row,
+                        AppendMode mode,
+                        DecodeProfile* active,
                         Batch* batch = nullptr);
-    void forward_chunk(DecodeContext& sequence, const std::int32_t* tokens, std::int64_t position, std::int64_t rows,
-                       AppendMode mode, DecodeProfile* profile, Batch* batch = nullptr,
+    void forward_chunk(DecodeContext& sequence,
+                       const std::int32_t* tokens,
+                       std::int64_t position,
+                       std::int64_t rows,
+                       AppendMode mode,
+                       DecodeProfile* profile,
+                       Batch* batch = nullptr,
                        DecodeBatchProfile* trace = nullptr);
     std::shared_ptr<const DecoderWeights> weights_;
     std::unique_ptr<DecoderKvStorage> kv_;
-    void attend(const DecoderKvRows& prefix, const Tensor& query, Tensor& mixed, std::int64_t visible,
+    void attend(const DecoderKvRows& prefix,
+                const Tensor& query,
+                Tensor& mixed,
+                std::int64_t visible,
                 DecodeProfile* profile);
-    void attend_segments(DecoderKvSegments spans, const Tensor& query, Tensor& mixed,
-                         std::int64_t visible, DecodeProfile* profile);
+    void attend_segments(DecoderKvSegments spans,
+                         const Tensor& query,
+                         Tensor& mixed,
+                         std::int64_t visible,
+                         DecodeProfile* profile);
     struct AttentionWorkspace {
         struct Row {
             std::vector<DecoderKvSegment> spans;
@@ -241,8 +283,12 @@ private:
     };
     bool parallel_attention_ = true;
     AttentionWorkspace attention_;
-    void attend_parallel(AttentionWorkspace& scratch, const Tensor& queries, Tensor& output,
-                         std::size_t team, DecodeProfile* profile, bool prefill);
+    void attend_parallel(AttentionWorkspace& scratch,
+                         const Tensor& queries,
+                         Tensor& output,
+                         std::size_t team,
+                         DecodeProfile* profile,
+                         bool prefill);
     // Per-sequence scratch. Only the active prefix of each attention row is used.
     Tensor input_, normalized_, projection_, residual_;
     Tensor scores_, probabilities_, up_, activated_;
@@ -252,8 +298,13 @@ private:
     ProjectionScheduler::Decisions decisions_{};
     DecodeTeams manual_{}, decode_teams_{};
     bool joint_decode_ = false;
-    void project_w8a8(W8A8Workspace& activations, Projection projection, const PackedMatMulRhs& weights, Tensor& output,
-                      std::size_t team, DecodeProfile* profile, W8A8Tile tile = W8A8Tile::Baseline,
+    void project_w8a8(W8A8Workspace& activations,
+                      Projection projection,
+                      const PackedMatMulRhs& weights,
+                      Tensor& output,
+                      std::size_t team,
+                      DecodeProfile* profile,
+                      W8A8Tile tile = W8A8Tile::Baseline,
                       bool balance = false);
     std::size_t length_ = 0, projected_rows_ = 0;
     bool use_gemv_ = true;
@@ -280,15 +331,20 @@ class DecodeBatchWorkspace {
 public:
     // Borrowed row-major [rows.size(), vocabulary] data, valid until next call.
     // Optional trace is replaced only after successful commit.
-    const float* decode(const std::vector<DecodeBatchRow>& rows, DecodeBatchProfile* trace = nullptr);
+    const float* decode(const std::vector<DecodeBatchRow>& rows,
+                        DecodeBatchProfile* trace = nullptr);
     // Layer-major W8A8 Prefill. Returns one borrowed final logit row per
     // request in input order. Shares scratch and invalidation rules with decode.
-    const float* prefill(const std::vector<PrefillBatchChunk>& chunks, DecodeBatchProfile* trace = nullptr,
+    const float* prefill(const std::vector<PrefillBatchChunk>& chunks,
+                         DecodeBatchProfile* trace = nullptr,
                          bool parallel_attention = default_prefill_policy.parallel_attention,
                          bool optimize_prefill = default_prefill_policy.optimize_operators,
                          W8A8Tile ffn_tile = default_prefill_policy.ffn_tile,
                          PrefillDispatch dispatch = default_prefill_policy.dispatch);
-    std::size_t capacity() const noexcept { return capacity_; }
+    std::size_t capacity() const noexcept {
+        return capacity_;
+    }
+
 private:
     friend class DecodeContext;
     void ensure(DecodeContext& executor, std::size_t tokens, std::size_t requests, bool gemm);
@@ -303,4 +359,4 @@ private:
     std::size_t capacity_ = 0;
 };
 
-}  // namespace tinyinfer::cpu
+} // namespace tinyinfer::cpu

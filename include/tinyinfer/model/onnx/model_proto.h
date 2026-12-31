@@ -42,4 +42,4 @@ struct ModelProto {
     GraphProto graph;
 };
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

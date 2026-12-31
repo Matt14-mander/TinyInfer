@@ -16,8 +16,7 @@ struct TranslatedOperator {
     NodeAttributes attributes;
 };
 
-using OperatorTranslator =
-    std::function<TranslatedOperator(const NodeProto&)>;
+using OperatorTranslator = std::function<TranslatedOperator(const NodeProto&)>;
 
 class OperatorRegistry {
 public:
@@ -30,14 +29,15 @@ public:
 
     OperatorRegistry();
 
-    void register_translator(std::string domain, std::string op_type,
+    void register_translator(std::string domain,
+                             std::string op_type,
                              std::int64_t first_opset,
                              std::int64_t last_opset,
                              OperatorTranslator translator);
-    bool supports(const std::string& domain, const std::string& op_type,
+    bool supports(const std::string& domain,
+                  const std::string& op_type,
                   std::int64_t opset_version) const;
-    TranslatedOperator translate(const NodeProto& node,
-                                 std::int64_t opset_version) const;
+    TranslatedOperator translate(const NodeProto& node, std::int64_t opset_version) const;
     std::vector<Registration> registrations() const;
 
 private:
@@ -50,4 +50,4 @@ private:
     std::map<OperatorKey, std::vector<VersionedTranslator>> translators_;
 };
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

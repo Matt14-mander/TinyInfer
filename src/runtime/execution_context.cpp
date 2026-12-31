@@ -7,9 +7,7 @@
 namespace tinyinfer {
 
 ExecutionContext::ExecutionContext(const Graph& graph)
-    : graph_(graph),
-      graph_value_count_(graph.value_count()),
-      values_(graph_value_count_) {
+    : graph_(graph), graph_value_count_(graph.value_count()), values_(graph_value_count_) {
     graph_.validate();
     for (const auto& graph_value : graph_.values()) {
         if (graph_value.kind == ValueKind::Constant) {
@@ -19,9 +17,7 @@ ExecutionContext::ExecutionContext(const Graph& graph)
 }
 
 ExecutionContext::ExecutionContext(const Graph& graph, MemoryPlan memory_plan)
-    : graph_(graph),
-      graph_value_count_(graph.value_count()),
-      values_(graph_value_count_),
+    : graph_(graph), graph_value_count_(graph.value_count()), values_(graph_value_count_),
       memory_plan_(std::move(memory_plan)) {
     graph_.validate();
     if (!memory_plan_->matches(graph_)) {
@@ -33,17 +29,13 @@ ExecutionContext::ExecutionContext(const Graph& graph, MemoryPlan memory_plan)
             values_[graph_value.id].emplace(graph_.constant(graph_value.id));
         } else if (graph_value.kind == ValueKind::Intermediate &&
                    !memory_plan_->has_allocation(graph_value.id)) {
-            throw std::invalid_argument(
-                "memory plan does not cover every intermediate value");
+            throw std::invalid_argument("memory plan does not cover every intermediate value");
         } else if (graph_value.kind == ValueKind::Intermediate) {
             const auto expected_bytes =
-                TensorLayout(graph_value.spec.shape).size_bytes(
-                    graph_value.spec.dtype);
-            if (memory_plan_->allocation(graph_value.id).size_bytes !=
-                    expected_bytes ||
+                TensorLayout(graph_value.spec.shape).size_bytes(graph_value.spec.dtype);
+            if (memory_plan_->allocation(graph_value.id).size_bytes != expected_bytes ||
                 memory_plan_->lifetime(graph_value.id).value != graph_value.id) {
-                throw std::invalid_argument(
-                    "memory plan does not match graph value metadata");
+                throw std::invalid_argument("memory plan does not match graph value metadata");
             }
         }
     }
@@ -79,10 +71,9 @@ Tensor& ExecutionContext::prepare_output(ValueId id) {
     }
 
     const auto& allocation = memory_plan_->allocation(id);
-    Storage storage(planned_buffer_, allocation.byte_offset,
-                    allocation.size_bytes);
-    values_[id].emplace(Tensor::from_storage(
-        graph_value.spec.shape, graph_value.spec.dtype, std::move(storage)));
+    Storage storage(planned_buffer_, allocation.byte_offset, allocation.size_bytes);
+    values_[id].emplace(
+        Tensor::from_storage(graph_value.spec.shape, graph_value.spec.dtype, std::move(storage)));
     return *values_[id];
 }
 
@@ -92,8 +83,9 @@ bool ExecutionContext::has_value(ValueId id) const {
 
 bool ExecutionContext::all_inputs_bound() const {
     require_current_graph();
-    return std::all_of(graph_.inputs().begin(), graph_.inputs().end(),
-                       [this](ValueId id) { return values_[id].has_value(); });
+    return std::all_of(graph_.inputs().begin(), graph_.inputs().end(), [this](ValueId id) {
+        return values_[id].has_value();
+    });
 }
 
 void ExecutionContext::require_all_inputs_bound() const {
@@ -104,13 +96,15 @@ void ExecutionContext::require_all_inputs_bound() const {
 
 Tensor& ExecutionContext::value(ValueId id) {
     auto& stored = slot(id);
-    if (!stored) throw std::logic_error("graph value is not materialized");
+    if (!stored)
+        throw std::logic_error("graph value is not materialized");
     return *stored;
 }
 
 const Tensor& ExecutionContext::value(ValueId id) const {
     const auto& stored = slot(id);
-    if (!stored) throw std::logic_error("graph value is not materialized");
+    if (!stored)
+        throw std::logic_error("graph value is not materialized");
     return *stored;
 }
 
@@ -134,25 +128,23 @@ void ExecutionContext::clear_intermediates() {
 
 void ExecutionContext::release_after_step(std::size_t execution_step) {
     require_current_graph();
-    if (!memory_plan_) return;
+    if (!memory_plan_)
+        return;
     if (execution_step >= graph_.size()) {
         throw std::out_of_range("execution step is out of range");
     }
-    for (const auto value :
-         memory_plan_->values_released_after_step(execution_step)) {
+    for (const auto value : memory_plan_->values_released_after_step(execution_step)) {
         values_[value].reset();
     }
 }
 
 void ExecutionContext::require_current_graph() const {
     if (graph_.value_count() != graph_value_count_) {
-        throw std::logic_error(
-            "graph structure changed after ExecutionContext construction");
+        throw std::logic_error("graph structure changed after ExecutionContext construction");
     }
 }
 
-void ExecutionContext::require_matching_spec(ValueId id,
-                                             const Tensor& tensor) const {
+void ExecutionContext::require_matching_spec(ValueId id, const Tensor& tensor) const {
     const auto& expected = graph_.value(id).spec;
     if (tensor.shape() != expected.shape || tensor.dtype() != expected.dtype) {
         throw std::invalid_argument("tensor does not match graph value spec");
@@ -161,14 +153,16 @@ void ExecutionContext::require_matching_spec(ValueId id,
 
 std::optional<Tensor>& ExecutionContext::slot(ValueId id) {
     require_current_graph();
-    if (id >= values_.size()) throw std::out_of_range("graph value id is out of range");
+    if (id >= values_.size())
+        throw std::out_of_range("graph value id is out of range");
     return values_[id];
 }
 
 const std::optional<Tensor>& ExecutionContext::slot(ValueId id) const {
     require_current_graph();
-    if (id >= values_.size()) throw std::out_of_range("graph value id is out of range");
+    if (id >= values_.size())
+        throw std::out_of_range("graph value id is out of range");
     return values_[id];
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

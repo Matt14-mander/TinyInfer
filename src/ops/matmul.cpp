@@ -37,4 +37,4 @@ void matmul_out(Tensor& output, const Tensor& lhs, const Tensor& rhs) {
     cpu::matmul_packed_simd(lhs, packed_rhs, output);
 }
 
-}  // namespace tinyinfer::ops
+} // namespace tinyinfer::ops

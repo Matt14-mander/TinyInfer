@@ -11,9 +11,9 @@
 保持默认连续 KV 路径用于回归；通过参数显式开启分页：
 
 ```python
-from examples.serving_scheduler.backend import Request
-from examples.serving_scheduler.tinyinfer_backend import TinyInferBackend
-from examples.serving_scheduler.realtime import serve
+from legacy.serving_scheduler.backend import Request
+from legacy.serving_scheduler.tinyinfer_backend import TinyInferBackend
+from legacy.serving_scheduler.realtime import serve
 
 with TinyInferBackend(worker, block_size=4, kv_layout="paged",
                       kv_capacity_blocks=32) as backend:
@@ -29,12 +29,12 @@ with TinyInferBackend(worker, block_size=4, kv_layout="paged",
 真实基准入口（以下 Windows 路径对应本地既有 Release 构建）：
 
 ```powershell
-$worker = 'build-phase54-contract/examples/tinyinfer_serving_worker.exe'
-python -m examples.serving_scheduler.real_benchmark --worker $worker --runs 3 --kv-layout paged --output benchmark-results/serving-paged-attention.json
+$worker = 'build-phase54-contract/legacy/serving_scheduler/tinyinfer_serving_worker.exe'
+python -m legacy.serving_scheduler.real_benchmark --worker $worker --runs 3 --kv-layout paged --output benchmark-results/serving-paged-attention.json
 # 诊断对照：分页存储，但先 gather 再使用已有 MatMul/Softmax
-python -m examples.serving_scheduler.real_benchmark --worker $worker --runs 3 --kv-layout paged --attention-mode gather --output benchmark-results/serving-paged-gather.json
+python -m legacy.serving_scheduler.real_benchmark --worker $worker --runs 3 --kv-layout paged --attention-mode gather --output benchmark-results/serving-paged-gather.json
 # 原连续 KV 张量 batching 路径
-python -m examples.serving_scheduler.real_benchmark --worker $worker --runs 3 --output benchmark-results/serving-contiguous-kv.json
+python -m legacy.serving_scheduler.real_benchmark --worker $worker --runs 3 --output benchmark-results/serving-contiguous-kv.json
 ```
 
 ## 存储与生命周期
@@ -112,7 +112,7 @@ table/free-list/allocator 或 IPC 内存，不代表 RSS。逻辑预留、物理
 
 ```powershell
 $env:TINYINFER_SERVING_WORKER = (Resolve-Path $worker).Path
-python -m unittest discover -s examples/serving_scheduler -v
+python -m unittest discover -s legacy/serving_scheduler -v
 ctest --test-dir build-phase54-contract -R 'tinyinfer_(serving_scheduler|paged_attention)_tests' --output-on-failure
 ```
 

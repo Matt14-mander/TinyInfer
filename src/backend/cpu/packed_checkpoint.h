@@ -37,9 +37,12 @@ void prefetch_weights(const unsigned char* begin, std::size_t bytes);
 // Single-pass MPFQ reader. The validated header determines all tensor shapes.
 class PackedCheckpoint {
 public:
-    explicit PackedCheckpoint(std::ifstream&& after_magic, std::optional<std::int64_t> capacity,
-                              bool k4, bool aligned);
-    explicit PackedCheckpoint(const std::string& path, std::optional<std::int64_t> capacity,
+    explicit PackedCheckpoint(std::ifstream&& after_magic,
+                              std::optional<std::int64_t> capacity,
+                              bool k4,
+                              bool aligned);
+    explicit PackedCheckpoint(const std::string& path,
+                              std::optional<std::int64_t> capacity,
                               std::optional<WeightLoading> policy = std::nullopt);
     MpfxDecoder load();
     Tensor tensor(const Shape& shape);
@@ -48,6 +51,7 @@ public:
     mpfx::ModelConfig config;
     LlamaOptions options;
     std::shared_ptr<CheckedBlocks> segments;
+
 private:
     void read(void* dst, std::size_t bytes);
     const unsigned char* view(std::size_t bytes, BlockType type);
@@ -63,4 +67,4 @@ private:
     std::uint64_t hash_ = 14695981039346656037ULL;
 };
 
-}  // namespace tinyinfer::cpu
+} // namespace tinyinfer::cpu

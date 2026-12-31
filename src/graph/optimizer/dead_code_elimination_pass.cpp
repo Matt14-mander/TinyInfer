@@ -55,8 +55,7 @@ OptimizationResult DeadCodeEliminationPass::run(const Model& model) const {
     statistics.nodes_rewritten = source.size() - optimized.graph().size();
     statistics.changed = statistics.nodes_before != statistics.nodes_after ||
                          statistics.values_before != statistics.values_after;
-    return OptimizationResult{std::move(optimized), std::move(mapping),
-                              {std::move(statistics)}};
+    return OptimizationResult{std::move(optimized), std::move(mapping), {std::move(statistics)}};
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

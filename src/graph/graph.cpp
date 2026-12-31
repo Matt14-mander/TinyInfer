@@ -17,8 +17,8 @@ ValueId Graph::add_input(std::string name, TensorSpec spec) {
     require_unique_name(name);
     validate_spec(spec);
     const auto id = values_.size();
-    values_.push_back(GraphValue{id, std::move(name), std::move(spec),
-                                 ValueKind::Input, std::nullopt});
+    values_.push_back(
+        GraphValue{id, std::move(name), std::move(spec), ValueKind::Input, std::nullopt});
     constants_.emplace_back(std::nullopt);
     input_ids_.push_back(id);
     return id;
@@ -29,13 +29,14 @@ ValueId Graph::add_constant(std::string name, Tensor tensor) {
     TensorSpec spec{tensor.shape(), tensor.dtype()};
     validate_spec(spec);
     const auto id = values_.size();
-    values_.push_back(GraphValue{id, std::move(name), std::move(spec),
-                                 ValueKind::Constant, std::nullopt});
+    values_.push_back(
+        GraphValue{id, std::move(name), std::move(spec), ValueKind::Constant, std::nullopt});
     constants_.emplace_back(std::move(tensor));
     return id;
 }
 
-NodeId Graph::add_node(std::string name, OpType op,
+NodeId Graph::add_node(std::string name,
+                       OpType op,
                        std::vector<ValueId> inputs,
                        NodeAttributes attributes) {
     require_unique_name(name);
@@ -48,7 +49,8 @@ NodeId Graph::add_node(std::string name, OpType op,
         input_specs.push_back(values_[input].spec);
     }
     auto output_specs = infer_output_specs(op, input_specs, attributes);
-    for (const auto& spec : output_specs) validate_spec(spec);
+    for (const auto& spec : output_specs)
+        validate_spec(spec);
     for (std::size_t index = 0; index < output_specs.size(); ++index) {
         require_unique_name(name + ":" + std::to_string(index));
     }
@@ -62,13 +64,19 @@ NodeId Graph::add_node(std::string name, OpType op,
     for (std::size_t index = 0; index < output_specs.size(); ++index) {
         const auto value_id = values_.size();
         outputs.push_back(value_id);
-        values_.push_back(GraphValue{
-            value_id, name + ":" + std::to_string(index),
-            std::move(output_specs[index]), ValueKind::Intermediate, node_id});
+        values_.push_back(GraphValue{value_id,
+                                     name + ":" + std::to_string(index),
+                                     std::move(output_specs[index]),
+                                     ValueKind::Intermediate,
+                                     node_id});
         constants_.emplace_back(std::nullopt);
     }
-    nodes_.push_back(Node{node_id, std::move(name), op, std::move(inputs),
-                          std::move(outputs), std::move(attributes)});
+    nodes_.push_back(Node{node_id,
+                          std::move(name),
+                          op,
+                          std::move(inputs),
+                          std::move(outputs),
+                          std::move(attributes)});
     return node_id;
 }
 
@@ -103,8 +111,7 @@ bool Graph::is_constant(ValueId id) const {
 
 void Graph::mark_output(ValueId id) {
     value(id);
-    if (std::find(output_ids_.begin(), output_ids_.end(), id) !=
-        output_ids_.end()) {
+    if (std::find(output_ids_.begin(), output_ids_.end(), id) != output_ids_.end()) {
         throw std::invalid_argument("graph output is already registered");
     }
     output_ids_.push_back(id);
@@ -157,29 +164,28 @@ std::vector<NodeId> Graph::topological_order() const {
         }
 
         switch (graph_value.kind) {
-            case ValueKind::Input:
-                if (!registered_input[id] || graph_value.producer || constants_[id]) {
-                    throw std::logic_error("graph input value metadata is inconsistent");
-                }
-                break;
-            case ValueKind::Constant:
-                if (registered_input[id] || graph_value.producer || !constants_[id]) {
-                    throw std::logic_error("graph constant value metadata is inconsistent");
-                }
-                if (constants_[id]->shape() != graph_value.spec.shape ||
-                    constants_[id]->dtype() != graph_value.spec.dtype) {
-                    throw std::logic_error("graph constant TensorSpec is inconsistent");
-                }
-                break;
-            case ValueKind::Intermediate:
-                if (registered_input[id] || !graph_value.producer || constants_[id]) {
-                    throw std::logic_error(
-                        "graph intermediate value metadata is inconsistent");
-                }
-                if (*graph_value.producer >= nodes_.size()) {
-                    throw std::logic_error("graph value producer is out of range");
-                }
-                break;
+        case ValueKind::Input:
+            if (!registered_input[id] || graph_value.producer || constants_[id]) {
+                throw std::logic_error("graph input value metadata is inconsistent");
+            }
+            break;
+        case ValueKind::Constant:
+            if (registered_input[id] || graph_value.producer || !constants_[id]) {
+                throw std::logic_error("graph constant value metadata is inconsistent");
+            }
+            if (constants_[id]->shape() != graph_value.spec.shape ||
+                constants_[id]->dtype() != graph_value.spec.dtype) {
+                throw std::logic_error("graph constant TensorSpec is inconsistent");
+            }
+            break;
+        case ValueKind::Intermediate:
+            if (registered_input[id] || !graph_value.producer || constants_[id]) {
+                throw std::logic_error("graph intermediate value metadata is inconsistent");
+            }
+            if (*graph_value.producer >= nodes_.size()) {
+                throw std::logic_error("graph value producer is out of range");
+            }
+            break;
         }
     }
 
@@ -211,8 +217,7 @@ std::vector<NodeId> Graph::topological_order() const {
             }
         }
 
-        const auto inferred = infer_output_specs(
-            graph_node.op, input_specs, graph_node.attributes);
+        const auto inferred = infer_output_specs(graph_node.op, input_specs, graph_node.attributes);
         if (inferred.size() != graph_node.outputs.size()) {
             throw std::logic_error("graph node output count violates its schema");
         }
@@ -228,8 +233,7 @@ std::vector<NodeId> Graph::topological_order() const {
             if (values_[output].kind != ValueKind::Intermediate ||
                 values_[output].producer != graph_node.id ||
                 values_[output].spec != inferred[index]) {
-                throw std::logic_error(
-                    "graph node output metadata is inconsistent");
+                throw std::logic_error("graph node output metadata is inconsistent");
             }
         }
 
@@ -250,7 +254,8 @@ std::vector<NodeId> Graph::topological_order() const {
 
     std::priority_queue<NodeId, std::vector<NodeId>, std::greater<NodeId>> ready;
     for (NodeId id = 0; id < nodes_.size(); ++id) {
-        if (indegree[id] == 0) ready.push(id);
+        if (indegree[id] == 0)
+            ready.push(id);
     }
 
     std::vector<NodeId> order;
@@ -260,7 +265,8 @@ std::vector<NodeId> Graph::topological_order() const {
         ready.pop();
         order.push_back(id);
         for (const auto consumer : consumers[id]) {
-            if (--indegree[consumer] == 0) ready.push(consumer);
+            if (--indegree[consumer] == 0)
+                ready.push(consumer);
         }
     }
     if (order.size() != nodes_.size()) {
@@ -277,16 +283,17 @@ void Graph::validate_spec(const TensorSpec& spec) {
 
 // 保证命名空间没有重复且非空
 void Graph::require_unique_name(const std::string& name) const {
-    if (name.empty()) throw std::invalid_argument("graph names must not be empty");
-    const auto value_match = std::find_if(
-        values_.begin(), values_.end(),
-        [&](const GraphValue& value) { return value.name == name; });
+    if (name.empty())
+        throw std::invalid_argument("graph names must not be empty");
+    const auto value_match =
+        std::find_if(values_.begin(), values_.end(), [&](const GraphValue& value) {
+            return value.name == name;
+        });
     const auto node_match = std::find_if(
-        nodes_.begin(), nodes_.end(),
-        [&](const Node& node) { return node.name == name; });
+        nodes_.begin(), nodes_.end(), [&](const Node& node) { return node.name == name; });
     if (value_match != values_.end() || node_match != nodes_.end()) {
         throw std::invalid_argument("graph names must be unique");
     }
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

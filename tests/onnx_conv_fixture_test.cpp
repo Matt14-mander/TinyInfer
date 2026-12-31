@@ -1,5 +1,5 @@
-#include "tinyinfer/tinyinfer.h"
 #include "tinyinfer/model/onnx/protobuf_model_parser.h"
+#include "tinyinfer/tinyinfer.h"
 
 #include <filesystem>
 #include <fstream>
@@ -21,18 +21,21 @@ void compare(const Tensor& actual, const Tensor& expected, const std::string& la
 Tensor read_tensor(std::istream& golden, const Shape& shape) {
     Tensor tensor(shape);
     for (std::size_t i = 0; i < tensor.numel(); ++i)
-        if (!(golden >> tensor.at(i))) throw std::runtime_error("incomplete Conv fixture data");
+        if (!(golden >> tensor.at(i)))
+            throw std::runtime_error("incomplete Conv fixture data");
     return tensor;
 }
 
-void expect_error(const onnx::ModelProto& proto, onnx::OnnxImportStage stage,
+void expect_error(const onnx::ModelProto& proto,
+                  onnx::OnnxImportStage stage,
                   const std::string& reason) {
     try {
         onnx::OnnxImporter{}.import_model(proto);
     } catch (const onnx::OnnxImportError& error) {
         const auto& diag = error.diagnostic();
         if (diag.stage == stage && diag.node_name == "conv" && diag.op_type == "Conv" &&
-            diag.message.find(reason) != std::string::npos) return;
+            diag.message.find(reason) != std::string::npos)
+            return;
         throw;
     }
     throw std::runtime_error("invalid Conv accepted: " + reason);
@@ -58,15 +61,14 @@ void check_rejections(const onnx::ModelProto& fixture) {
     proto.graph.nodes[0].inputs[2].clear();
     expect_error(proto, Stage::GraphImport, "empty");
 }
-}  // namespace
+} // namespace
 
 int main() {
     const auto directory = std::filesystem::path(TINYINFER_TEST_SOURCE_DIR) / "fixtures";
     const auto path = directory / "conv_relu.onnx";
     const auto model = onnx::OnnxImporter{}.load(path);
-    if (model.inputs().size() != 1 || model.outputs().size() != 2 ||
-        model.graph().size() != 2 || model.graph().node(0).op != OpType::Conv ||
-        model.graph().node(1).op != OpType::ReLU)
+    if (model.inputs().size() != 1 || model.outputs().size() != 2 || model.graph().size() != 2 ||
+        model.graph().node(0).op != OpType::Conv || model.graph().node(1).op != OpType::ReLU)
         throw std::runtime_error("unexpected imported Conv -> ReLU graph");
 
     CpuBackend cpu;
@@ -83,11 +85,13 @@ int main() {
         prepared.run();
         for (const auto* name : {"raw", "y"}) {
             const auto expected = read_tensor(golden, {2, 3, 2, 6});
-            compare(ordinary.output(model.output_id(name)), expected, std::string("Executor/") + name);
+            compare(
+                ordinary.output(model.output_id(name)), expected, std::string("Executor/") + name);
             compare(prepared.output(name), expected, std::string("Prepared/") + name);
         }
     }
     std::string extra;
-    if (golden >> extra) throw std::runtime_error("unexpected trailing fixture data");
+    if (golden >> extra)
+        throw std::runtime_error("unexpected trailing fixture data");
     check_rejections(onnx::ProtobufModelParser{}.parse(path));
 }

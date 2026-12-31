@@ -6,8 +6,7 @@
 #include "tinyinfer/ops/basic_ops.h"
 
 int main() {
-    auto matrix = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F,
-                                                            4.0F, 5.0F, 6.0F});
+    auto matrix = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
     const void* storage = matrix.data();
     tinyinfer::Tensor& result = matrix.transpose(0, 1);
 
@@ -35,8 +34,8 @@ int main() {
     assert(activated.to_string() ==
            "Tensor(shape=[3, 2], dtype=float32, data=[[1, 4], [2, 5], [3, 6]])");
 
-    const auto biased = tinyinfer::ops::add(
-        matrix, tinyinfer::Tensor::from_vector({2}, {100.0F, 200.0F}));
+    const auto biased =
+        tinyinfer::ops::add(matrix, tinyinfer::Tensor::from_vector({2}, {100.0F, 200.0F}));
     assert(biased.at({0, 0}) == 101.0F);
     assert(biased.at({0, 1}) == 204.0F);
     assert(biased.at({2, 0}) == 103.0F);
@@ -79,8 +78,7 @@ int main() {
     assert(matrix.strides() == strides_before_error);
 
     auto tensor3d = tinyinfer::Tensor::from_vector(
-        {2, 2, 3}, {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F,
-                    6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F});
+        {2, 2, 3}, {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F});
     tensor3d.transpose(0, 2);
     assert((tensor3d.shape() == tinyinfer::Shape{3, 2, 2}));
     assert((tensor3d.strides() == tinyinfer::Strides{1, 3, 6}));

@@ -13,7 +13,8 @@ public:
 
     ValueId copy_value(ValueId source_value);
     NodeId copy_node(NodeId source_node);
-    NodeId replace_node(NodeId source_node, OpType replacement_op,
+    NodeId replace_node(NodeId source_node,
+                        OpType replacement_op,
                         std::vector<ValueId> source_inputs,
                         NodeAttributes attributes = {});
     ValueId replace_with_constant(ValueId source_value, Tensor value);
@@ -31,4 +32,4 @@ private:
     bool finished_{false};
 };
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

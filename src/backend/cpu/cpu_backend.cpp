@@ -8,4 +8,4 @@ bool CpuBackend::supports(OpType op) const noexcept {
 void CpuBackend::execute(const Node& node, ExecutionContext& context) {
     registry_.execute(node, context);
 }
-}  // namespace tinyinfer
+} // namespace tinyinfer

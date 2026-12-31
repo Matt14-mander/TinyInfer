@@ -16,4 +16,4 @@ void silu_out(Tensor& output, const Tensor& input) {
         dst[i] = detail::silu_value(detail::read(input, i));
 }
 
-}  // namespace tinyinfer::ops
+} // namespace tinyinfer::ops

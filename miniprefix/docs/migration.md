@@ -1,26 +1,15 @@
-# 与 serving_scheduler 的增量迁移
+# Serving 入口与历史原型
 
-现有 examples/serving_scheduler 是可运行参考，MiniPrefix 已有真实模型 CPU/CUDA 闭环与
-独立性能基线；真实模型已实现 CPU/CUDA 分页池、直接寻址和完整页面的精确前缀缓存。
-部分页 COW 和抢占重算仍待实现；页池/索引见 include/miniprefix/paged_kv.h 与 prefix_cache.h。
-CPU/CUDA 的公共协调已提取为 KVManager，接口在 include/miniprefix/kv_manager.h，
-页池/索引/manager 的实现均位于 src/kv，通过 MiniPrefix::kv 编译一次。
-迁移必须产生单一的通用实现，不在两个目录长期维护同一算法的副本。
+真实模型的推理、调度和性能验证集中在 MiniPrefix。新功能通过 [Engine](../src/engine/engine.cpp) 和 [ModelRunner](../include/miniprefix/model.h) 接入，Python 客户端只负责启动 Worker、传递请求和读取结果。
 
-| 现有来源 | 目标位置 | 迁移方式 |
-|---|---|---|
-| scheduler.py / dynamic_scheduler.py | src/scheduler + engine | 已提取 C++ 轮次准入、稳定顺序与预算；Python 动态容量/抢占策略仍作后续参考 |
-| tinyinfer_worker.cpp | src/model / engine / apps | 分离模型、packed forward、采样、状态与 IPC；旧协议留在适配层 |
-| native/paged_kv_cache.h | src/kv + src/prefix + backend/cpu | 先参数化层/head/dtype，再分离 block 所有权、索引和 attention |
-| native/cuda_paged_attention.h/.cu | src/backend/cuda | 保留旧 host 镜像路径作对照；新常驻路径通过 TinyInfer 设备抽象实现 |
-| tinyinfer_backend.py | bindings/python 或迁移适配器 | 先兼容旧测试，等 Engine 稳定后消除热循环文本 IPC |
-| realtime.py / metrics.py / real_benchmark.py | benchmarks / apps | 复用指标定义和数据格式，区分旧模拟/混合路径与新真实模型 |
-| test_* 与原生 paged_attention_test.cpp | tests + 原示例回归 | 复用场景和 oracle，增加独立框架数值/真实设备检查 |
+| 职责 | 当前实现 |
+| --- | --- |
+| 请求准入、分块 Prefill 和 Decode 预算 | [Scheduler](../src/scheduler/README.md) 与 [Engine](../src/engine/) |
+| 分页 KV、前缀复用与部分页写时复制 | [KVManager](../src/kv/kv_manager.cpp)、[PrefixCache](../src/kv/prefix_cache.cpp) |
+| CPU 权重与前向 | [执行计划](../../src/backend/cpu/decoder_plan.cpp)、[逐层计算](../../src/backend/cpu/decoder_forward.cpp)、[增量解码与组批](../../src/backend/cpu/incremental_decode.cpp) |
+| CUDA 请求、权重与前向 | [Runner](../src/backend/cuda/llama_runner.cu)、[LlamaForward](../src/backend/cuda/llama_forward.cu)、[CUDA 内核](../src/backend/cuda/llama_kernels.cuh) |
+| 文本生成与 IPC | [应用入口](../apps/README.md) 与 [Python 客户端](../bindings/python/client.py) |
 
-每次提取先补齐行为边界与回归，再修改旧入口引用新模块；只有同时保留两条路径用于
-明确的差分验证时才暂留旧实现，并在文档注明退出条件。当前真实模型默认独占分页 KV，
-可选完整页面共享，没有部分页 COW；旧示例保留其教学算法与回归，历史基线作为冻结数据保留。
+[历史原型](../../legacy/serving_scheduler/README.md) 保留虚拟时钟、随机小模型、旧 Worker 协议和抢占重算实验。其测试、构建脚本和验收数据随原型一起隔离。只有显式设置 `TINYINFER_BUILD_LEGACY_SERVING=ON` 才会构建旧 Worker。启用 `TINYINFER_BUILD_TESTS` 后还会注册分页 Attention 和 Python 调度回归。该开关独立于 `TINYINFER_BUILD_EXAMPLES` 和 `TINYINFER_BUILD_MINIPREFIX`。
 
-原 examples 的 Phase/Stage 验收保持历史含义，新结果写入 MiniPrefix 专属输出目录。
-原 speculative_decoding 也是独立模拟参考，未经真实 runner/KV 接入不能作为 MiniPrefix
-已支持推测解码的证据。核心静态 Graph/Prepared 路径不因建立本目录而更改完成状态。
+旧实验结果只描述当时的原型。抢占重算和推测解码尚未接入 MiniPrefix 的真实模型执行路径。

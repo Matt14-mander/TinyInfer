@@ -14,4 +14,4 @@ public:
     virtual OptimizationResult run(const Model& model) const = 0;
 };
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

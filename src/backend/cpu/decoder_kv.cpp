@@ -29,14 +29,18 @@ public:
                                Tensor(shape, DataType::Float32, allocator)});
     }
 
-    DecoderKvLayout layout() const noexcept override { return layout_; }
+    DecoderKvLayout layout() const noexcept override {
+        return layout_;
+    }
 
     DecoderKvRows writable(std::size_t layer, std::int64_t start, std::int64_t count) override {
         const auto& kv = layers_.at(layer);
         return {kv.keys.narrow(0, start, count), kv.values.narrow(0, start, count)};
     }
 
-    bool stable_attention_data() const noexcept override { return true; }
+    bool stable_attention_data() const noexcept override {
+        return true;
+    }
 
     DecoderKvRows prefix(std::size_t layer, std::int64_t visible) const override {
         const auto& kv = layers_.at(layer);
@@ -54,11 +58,11 @@ private:
     DecoderKvLayout layout_;
     std::vector<DecoderKvRows> layers_;
 };
-}  // namespace
+} // namespace
 
-std::unique_ptr<DecoderKvStorage> make_dense_decoder_kv(
-    DecoderKvLayout layout, std::shared_ptr<Allocator> allocator) {
+std::unique_ptr<DecoderKvStorage> make_dense_decoder_kv(DecoderKvLayout layout,
+                                                        std::shared_ptr<Allocator> allocator) {
     return std::make_unique<DenseDecoderKv>(layout, allocator);
 }
 
-}  // namespace tinyinfer::cpu
+} // namespace tinyinfer::cpu

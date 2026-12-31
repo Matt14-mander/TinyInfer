@@ -47,4 +47,4 @@ private:
     OnnxImportDiagnostic diagnostic_;
 };
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

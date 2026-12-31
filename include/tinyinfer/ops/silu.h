@@ -10,4 +10,4 @@ namespace tinyinfer::ops {
 Tensor silu(const Tensor& input);
 void silu_out(Tensor& output, const Tensor& input);
 
-}  // namespace tinyinfer::ops
+} // namespace tinyinfer::ops

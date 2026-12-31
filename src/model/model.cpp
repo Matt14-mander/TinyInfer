@@ -9,19 +9,19 @@ namespace tinyinfer {
 namespace {
 
 ValueId find_named_value(const std::vector<Model::NamedValue>& values,
-                         const std::string& name, const char* kind) {
-    const auto iterator = std::find_if(
-        values.begin(), values.end(),
-        [&](const Model::NamedValue& value) { return value.first == name; });
+                         const std::string& name,
+                         const char* kind) {
+    const auto iterator =
+        std::find_if(values.begin(), values.end(), [&](const Model::NamedValue& value) {
+            return value.first == name;
+        });
     if (iterator == values.end()) {
-        throw std::out_of_range(std::string("model ") + kind +
-                                " does not exist: " + name);
+        throw std::out_of_range(std::string("model ") + kind + " does not exist: " + name);
     }
     return iterator->second;
 }
 
-void require_unique_names(const std::vector<Model::NamedValue>& values,
-                          const char* kind) {
+void require_unique_names(const std::vector<Model::NamedValue>& values, const char* kind) {
     std::unordered_set<std::string> names;
     for (const auto& value : values) {
         if (value.first.empty() || !names.insert(value.first).second) {
@@ -31,18 +31,14 @@ void require_unique_names(const std::vector<Model::NamedValue>& values,
     }
 }
 
-}  // namespace
+} // namespace
 
-Model::Model(Graph graph, std::vector<NamedValue> inputs,
-             std::vector<NamedValue> outputs)
-    : graph_(std::move(graph)),
-      inputs_(std::move(inputs)),
-      outputs_(std::move(outputs)) {
+Model::Model(Graph graph, std::vector<NamedValue> inputs, std::vector<NamedValue> outputs)
+    : graph_(std::move(graph)), inputs_(std::move(inputs)), outputs_(std::move(outputs)) {
     graph_.validate();
     require_unique_names(inputs_, "input");
     require_unique_names(outputs_, "output");
-    if (inputs_.size() != graph_.inputs().size() ||
-        outputs_.size() != graph_.outputs().size()) {
+    if (inputs_.size() != graph_.inputs().size() || outputs_.size() != graph_.outputs().size()) {
         throw std::invalid_argument(
             "model input/output bindings must cover the complete graph interface");
     }
@@ -74,4 +70,4 @@ ValueId Model::output_id(const std::string& name) const {
     return find_named_value(outputs_, name, "output");
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

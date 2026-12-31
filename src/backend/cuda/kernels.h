@@ -12,4 +12,4 @@ struct Params {
 };
 // Immediate launch errors are returned; asynchronous errors surface on completion.
 cudaError_t launch(Kernel, const float*, const float*, const float*, float*, Params, cudaStream_t);
-}
+} // namespace tinyinfer::cuda::native

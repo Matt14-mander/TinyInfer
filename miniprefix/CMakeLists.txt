@@ -28,7 +28,10 @@ target_include_directories(miniprefix_worker_protocol PUBLIC ${CMAKE_CURRENT_SOU
 target_link_libraries(miniprefix_worker PRIVATE miniprefix_worker_config miniprefix_worker_protocol tinyinfer_build_options)
 
 if(TINYINFER_ENABLE_CUDA)
-    add_library(miniprefix_cuda src/backend/cuda/llama_runner.cu src/backend/cuda/resources.cpp)
+    add_library(miniprefix_cuda
+        src/backend/cuda/llama_runner.cu
+        src/backend/cuda/llama_forward.cu
+        src/backend/cuda/resources.cpp)
     target_compile_definitions(miniprefix_cuda PUBLIC MINIPREFIX_ENABLE_CUDA=1)
     target_link_libraries(miniprefix_cuda PUBLIC MiniPrefix::engine PRIVATE tinyinfer_build_options CUDA::cudart CUDA::cublas)
     set_target_properties(miniprefix_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES CUDA_RUNTIME_LIBRARY Shared)

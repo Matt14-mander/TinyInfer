@@ -4,8 +4,7 @@
 #include "tinyinfer/core/tensor.h"
 
 int main() {
-    auto tensor = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F,
-                                                            4.0F, 5.0F, 6.0F});
+    auto tensor = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
     const void* storage = tensor.data();
 
     tinyinfer::Tensor& result = tensor.reshape({3, 2});

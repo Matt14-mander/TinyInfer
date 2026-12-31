@@ -24,11 +24,21 @@ public:
     Buffer& operator=(Buffer&&) = delete;
 
     void* data();
-    bool read_only() const noexcept { return bool(view_); }
-    const void* data() const noexcept { return view_ ? view_.get() : data_; }
-    std::size_t size_bytes() const noexcept { return size_bytes_; }
-    std::size_t alignment() const noexcept { return alignment_; }
-    const std::shared_ptr<Allocator>& allocator() const noexcept { return allocator_; }
+    bool read_only() const noexcept {
+        return bool(view_);
+    }
+    const void* data() const noexcept {
+        return view_ ? view_.get() : data_;
+    }
+    std::size_t size_bytes() const noexcept {
+        return size_bytes_;
+    }
+    std::size_t alignment() const noexcept {
+        return alignment_;
+    }
+    const std::shared_ptr<Allocator>& allocator() const noexcept {
+        return allocator_;
+    }
 
 private:
     std::size_t size_bytes_{};
@@ -38,4 +48,4 @@ private:
     void* data_{};
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

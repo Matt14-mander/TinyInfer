@@ -14,8 +14,10 @@ inline void check_operand(const Tensor& out, const Tensor& x, bool scale = false
 
     const auto& a = out.storage();
     const auto& b = x.storage();
-    if (!out.numel() || a.buffer() != b.buffer()) return;
-    if (!scale && x.is_contiguous() && a.byte_offset() == b.byte_offset()) return;
+    if (!out.numel() || a.buffer() != b.buffer())
+        return;
+    if (!scale && x.is_contiguous() && a.byte_offset() == b.byte_offset())
+        return;
     if (a.byte_offset() < b.byte_offset() + b.size_bytes() &&
         b.byte_offset() < a.byte_offset() + a.size_bytes())
         throw std::invalid_argument("unsafe output overlap");
@@ -27,10 +29,12 @@ inline float read(const Tensor& x, std::size_t i) {
 
 inline float silu_value(float x) {
     // Avoid exp overflow for large negative inputs.
-    if (x >= 0) return x / (1.f + std::exp(-x));
-    if (std::isinf(x)) return -0.f;
+    if (x >= 0)
+        return x / (1.f + std::exp(-x));
+    if (std::isinf(x))
+        return -0.f;
     const float e = std::exp(x);
     return x * e / (1.f + e);
 }
 
-}  // namespace tinyinfer::ops::detail
+} // namespace tinyinfer::ops::detail

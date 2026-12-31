@@ -12,7 +12,9 @@ namespace {
 
 class CountingAllocator final : public tinyinfer::Allocator {
 public:
-    std::string_view name() const noexcept override { return "counting"; }
+    std::string_view name() const noexcept override {
+        return "counting";
+    }
 
     void* allocate(std::size_t bytes, std::size_t alignment) override {
         ++allocation_count;
@@ -21,9 +23,9 @@ public:
         return ::operator new(bytes, std::align_val_t(alignment));
     }
 
-    void deallocate(void* pointer, std::size_t bytes,
-                    std::size_t alignment) noexcept override {
-        if (pointer == nullptr) return;
+    void deallocate(void* pointer, std::size_t bytes, std::size_t alignment) noexcept override {
+        if (pointer == nullptr)
+            return;
         ++deallocation_count;
         deallocated_bytes += bytes;
         --live_allocations;
@@ -37,7 +39,7 @@ public:
     std::size_t live_allocations{};
 };
 
-}  // namespace
+} // namespace
 
 int main() {
     const auto default_cpu = tinyinfer::default_allocator();
@@ -52,7 +54,8 @@ int main() {
         assert(allocator->allocation_count == 1);
         assert(allocator->live_allocations == 1);
         assert(allocator->allocated_bytes == tensor.size_bytes());
-        for (std::size_t i = 0; i < tensor.numel(); ++i) tensor.at<float>(i) = static_cast<float>(i + 1);
+        for (std::size_t i = 0; i < tensor.numel(); ++i)
+            tensor.at<float>(i) = static_cast<float>(i + 1);
 
         auto copy = tensor;
         assert(copy.allocator() == allocator);

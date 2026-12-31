@@ -7,7 +7,8 @@
 
 int main() {
     std::vector<float> values(24);
-    for (std::size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = static_cast<float>(i);
 
     tinyinfer::Tensor tensor = tinyinfer::Tensor::from_vector({2, 3, 4}, values);
     assert((tensor.strides() == tinyinfer::Strides{12, 4, 1}));

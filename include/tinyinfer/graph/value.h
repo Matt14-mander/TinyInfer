@@ -40,4 +40,4 @@ struct GraphValue {
     std::optional<NodeId> producer;
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

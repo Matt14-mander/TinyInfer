@@ -12,7 +12,9 @@ struct DeviceId {
 inline bool operator==(DeviceId a, DeviceId b) noexcept {
     return a.kind == b.kind && a.ordinal == b.ordinal;
 }
-inline bool operator!=(DeviceId a, DeviceId b) noexcept { return !(a == b); }
+inline bool operator!=(DeviceId a, DeviceId b) noexcept {
+    return !(a == b);
+}
 std::string_view device_kind_name(DeviceKind kind);
 void validate_device_id(DeviceId device);
 struct DeviceInfo {

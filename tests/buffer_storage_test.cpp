@@ -14,7 +14,9 @@ namespace {
 
 class CountingAllocator final : public tinyinfer::Allocator {
 public:
-    std::string_view name() const noexcept override { return "buffer-counting"; }
+    std::string_view name() const noexcept override {
+        return "buffer-counting";
+    }
 
     void* allocate(std::size_t bytes, std::size_t alignment) override {
         ++allocations;
@@ -22,9 +24,9 @@ public:
         return ::operator new(bytes, std::align_val_t(alignment));
     }
 
-    void deallocate(void* pointer, std::size_t bytes,
-                    std::size_t alignment) noexcept override {
-        if (!pointer) return;
+    void deallocate(void* pointer, std::size_t bytes, std::size_t alignment) noexcept override {
+        if (!pointer)
+            return;
         ++deallocations;
         deallocated_bytes += bytes;
         ::operator delete(pointer, std::align_val_t(alignment));
@@ -36,7 +38,7 @@ public:
     std::size_t deallocated_bytes{};
 };
 
-}  // namespace
+} // namespace
 
 int main() {
     auto allocator = std::make_shared<CountingAllocator>();

@@ -13,4 +13,4 @@ public:
     Tensor decode_tensor_proto(std::string_view serialized) const;
 };
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

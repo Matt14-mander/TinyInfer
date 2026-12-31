@@ -7,25 +7,30 @@ namespace tinyinfer::onnx {
 
 const char* to_string(OnnxImportStage stage) noexcept {
     switch (stage) {
-        case OnnxImportStage::FileRead: return "FileRead";
-        case OnnxImportStage::ProtobufParse: return "ProtobufParse";
-        case OnnxImportStage::TensorDecode: return "TensorDecode";
-        case OnnxImportStage::ModelValidation: return "ModelValidation";
-        case OnnxImportStage::GraphImport: return "GraphImport";
-        case OnnxImportStage::OperatorTranslation:
-            return "OperatorTranslation";
-        case OnnxImportStage::ShapeInference: return "ShapeInference";
-        case OnnxImportStage::GraphValidation: return "GraphValidation";
+    case OnnxImportStage::FileRead:
+        return "FileRead";
+    case OnnxImportStage::ProtobufParse:
+        return "ProtobufParse";
+    case OnnxImportStage::TensorDecode:
+        return "TensorDecode";
+    case OnnxImportStage::ModelValidation:
+        return "ModelValidation";
+    case OnnxImportStage::GraphImport:
+        return "GraphImport";
+    case OnnxImportStage::OperatorTranslation:
+        return "OperatorTranslation";
+    case OnnxImportStage::ShapeInference:
+        return "ShapeInference";
+    case OnnxImportStage::GraphValidation:
+        return "GraphValidation";
     }
     return "Unknown";
 }
 
 OnnxImportError::OnnxImportError(OnnxImportDiagnostic diagnostic)
-    : std::runtime_error(format(diagnostic)),
-      diagnostic_(std::move(diagnostic)) {}
+    : std::runtime_error(format(diagnostic)), diagnostic_(std::move(diagnostic)) {}
 
-std::string OnnxImportError::format(
-    const OnnxImportDiagnostic& diagnostic) {
+std::string OnnxImportError::format(const OnnxImportDiagnostic& diagnostic) {
     std::ostringstream message;
     message << "ONNX import failed [stage=" << to_string(diagnostic.stage);
     if (!diagnostic.model_path.empty()) {
@@ -42,7 +47,8 @@ std::string OnnxImportError::format(
     }
     if (!diagnostic.op_type.empty()) {
         message << ", op=";
-        if (!diagnostic.domain.empty()) message << diagnostic.domain << "::";
+        if (!diagnostic.domain.empty())
+            message << diagnostic.domain << "::";
         message << diagnostic.op_type;
     } else if (!diagnostic.domain.empty()) {
         message << ", domain=" << diagnostic.domain;
@@ -54,4 +60,4 @@ std::string OnnxImportError::format(
     return message.str();
 }
 
-}  // namespace tinyinfer::onnx
+} // namespace tinyinfer::onnx

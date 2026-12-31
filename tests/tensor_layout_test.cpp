@@ -7,8 +7,7 @@
 
 namespace {
 
-template <typename Exception, typename Function>
-void expect_throw(Function&& function) {
+template <typename Exception, typename Function> void expect_throw(Function&& function) {
     bool thrown = false;
     try {
         function();
@@ -18,7 +17,7 @@ void expect_throw(Function&& function) {
     assert(thrown);
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     using tinyinfer::DataType;
@@ -77,10 +76,7 @@ int main() {
 
     const auto maximum = std::numeric_limits<std::int64_t>::max();
     expect_throw<std::overflow_error>([=] { TensorLayout({maximum, 3}); });
-    expect_throw<std::overflow_error>([=] {
-        TensorLayout({maximum}).size_bytes(DataType::Float32);
-    });
-    expect_throw<std::overflow_error>([=] {
-        TensorLayout({maximum}, {3});
-    });
+    expect_throw<std::overflow_error>(
+        [=] { TensorLayout({maximum}).size_bytes(DataType::Float32); });
+    expect_throw<std::overflow_error>([=] { TensorLayout({maximum}, {3}); });
 }

@@ -11,8 +11,7 @@ bool close(float actual, float expected, float tolerance = 1e-5F) {
     return std::fabs(actual - expected) <= tolerance;
 }
 
-template <typename Exception, typename Function>
-void expect_throw(Function&& function) {
+template <typename Exception, typename Function> void expect_throw(Function&& function) {
     bool thrown = false;
     try {
         function();
@@ -22,7 +21,7 @@ void expect_throw(Function&& function) {
     assert(thrown);
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     using tinyinfer::ReductionIterator;
@@ -49,8 +48,7 @@ int main() {
     assert(strided.output_shape() == Shape({2}));
     assert(strided.input_offset(1, 2) == 5);
 
-    const auto matrix = Tensor::from_vector(
-        {2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
+    const auto matrix = Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
     const auto row_sums = reduce_sum(matrix, {1});
     assert(row_sums.shape() == Shape({2}));
     assert(row_sums.at(0) == 6.0F);
@@ -68,9 +66,7 @@ int main() {
     const auto column_probabilities = softmax(matrix, 0);
     assert(close(column_probabilities.at({0, 0}), 0.04742587F));
     assert(close(column_probabilities.at({1, 0}), 0.95257413F));
-    assert(close(column_probabilities.at({0, 2}) +
-                 column_probabilities.at({1, 2}),
-                 1.0F));
+    assert(close(column_probabilities.at({0, 2}) + column_probabilities.at({1, 2}), 1.0F));
 
     const auto normalized = layer_norm(matrix);
     assert(normalized.shape() == matrix.shape());
@@ -92,22 +88,14 @@ int main() {
     assert(close(strided_norm.at({0, 0}), -0.9999978F));
     assert(close(strided_norm.at({0, 1}), 0.9999978F));
 
-    expect_throw<std::invalid_argument>([&] {
-        ReductionIterator(matrix.layout(), {});
-    });
-    expect_throw<std::invalid_argument>([&] {
-        ReductionIterator(matrix.layout(), {0, 0});
-    });
-    expect_throw<std::out_of_range>([&] {
-        ReductionIterator(matrix.layout(), {2});
-    });
+    expect_throw<std::invalid_argument>([&] { ReductionIterator(matrix.layout(), {}); });
+    expect_throw<std::invalid_argument>([&] { ReductionIterator(matrix.layout(), {0, 0}); });
+    expect_throw<std::out_of_range>([&] { ReductionIterator(matrix.layout(), {2}); });
     expect_throw<std::invalid_argument>([&] {
         const Tensor empty({2, 0});
         reduce_max(empty, {1});
     });
-    expect_throw<std::invalid_argument>([&] {
-        layer_norm(matrix, -1.0F);
-    });
+    expect_throw<std::invalid_argument>([&] { layer_norm(matrix, -1.0F); });
     expect_throw<std::invalid_argument>([&] {
         const Tensor wrong_weight({2});
         layer_norm(matrix, wrong_weight, bias);

@@ -15,7 +15,9 @@ public:
     explicit ExecutionContext(const Graph& graph);
     ExecutionContext(const Graph& graph, MemoryPlan memory_plan);
 
-    const Graph& graph() const noexcept { return graph_; }
+    const Graph& graph() const noexcept {
+        return graph_;
+    }
 
     void bind_input(ValueId id, Tensor tensor);
     void set_value(ValueId id, Tensor tensor);
@@ -32,7 +34,9 @@ public:
     void clear_intermediates();
     void release_after_step(std::size_t execution_step);
 
-    bool uses_memory_plan() const noexcept { return memory_plan_.has_value(); }
+    bool uses_memory_plan() const noexcept {
+        return memory_plan_.has_value();
+    }
     const MemoryPlan* memory_plan() const noexcept {
         return memory_plan_ ? &*memory_plan_ : nullptr;
     }
@@ -50,4 +54,4 @@ private:
     std::shared_ptr<Buffer> planned_buffer_;
 };
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

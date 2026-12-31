@@ -15,8 +15,8 @@ int main(int argc, char** argv) {
             const std::string_view arg(argv[i + 2]);
             int token = 0;
             auto parsed = std::from_chars(arg.data(), arg.data() + arg.size(), token);
-            if (parsed.ec != std::errc{} || parsed.ptr != arg.data() + arg.size() ||
-                token < 0 || token >= 5)
+            if (parsed.ec != std::errc{} || parsed.ptr != arg.data() + arg.size() || token < 0 ||
+                token >= 5)
                 throw std::invalid_argument("expected token ID in [0, 4]");
             tokens.at({i, token}) = 1;
         }
@@ -27,7 +27,8 @@ int main(int argc, char** argv) {
         context.bind_input("tokens", std::move(tokens));
         context.run();
         auto logits = context.output("logits");
-        if (logits.shape() != tinyinfer::Shape{3, 5}) throw std::invalid_argument("expected [3, 5] logits");
+        if (logits.shape() != tinyinfer::Shape{3, 5})
+            throw std::invalid_argument("expected [3, 5] logits");
         std::cout << "Logits by position: " << logits << '\n';
         const auto* last = logits.data<float>() + 2 * 5;
         std::cout << "Next token: " << std::max_element(last, last + 5) - last << '\n';

@@ -4,8 +4,7 @@
 #include "tinyinfer/core/tensor.h"
 
 int main() {
-    auto tensor = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F,
-                                                            4.0F, 5.0F, 6.0F});
+    auto tensor = tinyinfer::Tensor::from_vector({2, 3}, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F});
     auto reshaped_view = tensor.view({3, -1});
     assert((reshaped_view.shape() == tinyinfer::Shape{3, 2}));
     assert((reshaped_view.strides() == tinyinfer::Strides{2, 1}));
@@ -29,8 +28,7 @@ int main() {
     assert(row.storage().buffer() == tensor.storage().buffer());
     assert(row.storage().byte_offset() == 3 * sizeof(float));
     assert(row.data() == tensor.data<float>() + 3);
-    assert(row.to_string() ==
-           "Tensor(shape=[1, 3], dtype=float32, data=[[4, 5, 60]])");
+    assert(row.to_string() == "Tensor(shape=[1, 3], dtype=float32, data=[[4, 5, 60]])");
     row.at({0, 0}) = 40.0F;
     assert(tensor.at({1, 0}) == 40.0F);
 
@@ -39,8 +37,7 @@ int main() {
     auto columns = transposed.narrow(0, 1, 2);
     assert(!columns.is_contiguous());
     assert(columns.storage().buffer() == tensor.storage().buffer());
-    assert(columns.to_string() ==
-           "Tensor(shape=[2, 2], dtype=float32, data=[[2, 5], [30, 60]])");
+    assert(columns.to_string() == "Tensor(shape=[2, 2], dtype=float32, data=[[2, 5], [30, 60]])");
 
     auto detached_copy = columns;
     assert(detached_copy.is_contiguous());
@@ -53,16 +50,14 @@ int main() {
     columns.contiguous();
     assert(columns.is_contiguous());
     assert(columns.storage().buffer() != shared_buffer);
-    assert(columns.to_string() ==
-           "Tensor(shape=[2, 2], dtype=float32, data=[[2, 5], [30, 60]])");
+    assert(columns.to_string() == "Tensor(shape=[2, 2], dtype=float32, data=[[2, 5], [30, 60]])");
 
     tinyinfer::Tensor surviving_view;
     {
         auto temporary = tinyinfer::Tensor::from_vector({2, 2}, {7.0F, 8.0F, 9.0F, 10.0F});
         surviving_view = temporary.view({4});
     }
-    assert(surviving_view.to_string() ==
-           "Tensor(shape=[4], dtype=float32, data=[7, 8, 9, 10])");
+    assert(surviving_view.to_string() == "Tensor(shape=[4], dtype=float32, data=[7, 8, 9, 10])");
 
     auto empty_view = tensor.narrow(0, 2, 0);
     assert((empty_view.shape() == tinyinfer::Shape{0, 3}));

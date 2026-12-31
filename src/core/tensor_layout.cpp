@@ -7,28 +7,25 @@
 namespace tinyinfer {
 namespace {
 
-std::size_t checked_multiply(std::size_t lhs, std::size_t rhs,
-                            const char* message) {
+std::size_t checked_multiply(std::size_t lhs, std::size_t rhs, const char* message) {
     if (lhs != 0 && rhs > std::numeric_limits<std::size_t>::max() / lhs) {
         throw std::overflow_error(message);
     }
     return lhs * rhs;
 }
 
-std::size_t checked_add(std::size_t lhs, std::size_t rhs,
-                       const char* message) {
+std::size_t checked_add(std::size_t lhs, std::size_t rhs, const char* message) {
     if (lhs > std::numeric_limits<std::size_t>::max() - rhs) {
         throw std::overflow_error(message);
     }
     return lhs + rhs;
 }
 
-}  // namespace
+} // namespace
 
 TensorLayout::TensorLayout() : TensorLayout(Shape{}) {}
 
-TensorLayout::TensorLayout(Shape shape)
-    : shape_(std::move(shape)) {
+TensorLayout::TensorLayout(Shape shape) : shape_(std::move(shape)) {
     validate_shape(shape_);
     numel_ = checked_numel(shape_);
     strides_ = make_contiguous_strides(shape_);
@@ -43,7 +40,8 @@ TensorLayout::TensorLayout(Shape shape, Strides strides)
         throw std::invalid_argument("shape and strides must have the same rank");
     }
     for (const auto stride : strides_) {
-        if (stride < 0) throw std::invalid_argument("strides must be non-negative");
+        if (stride < 0)
+            throw std::invalid_argument("strides must be non-negative");
     }
     numel_ = checked_numel(shape_);
     storage_span_ = checked_storage_span(shape_, strides_);
@@ -55,8 +53,8 @@ std::size_t TensorLayout::size_bytes(DataType dtype) const {
     if (element_size == 0) {
         throw std::invalid_argument("unsupported tensor data type");
     }
-    return checked_multiply(numel_, static_cast<std::size_t>(element_size),
-                           "tensor byte size overflows size_t");
+    return checked_multiply(
+        numel_, static_cast<std::size_t>(element_size), "tensor byte size overflows size_t");
 }
 
 std::size_t TensorLayout::offset(const Shape& indices) const {
@@ -72,15 +70,14 @@ std::size_t TensorLayout::offset(const Shape& indices) const {
         }
         const auto coordinate = static_cast<std::size_t>(index);
         const auto stride = static_cast<std::size_t>(strides_[dimension]);
-        result = checked_add(result, checked_multiply(coordinate, stride,
-                                                     "tensor offset overflows size_t"),
+        result = checked_add(result,
+                             checked_multiply(coordinate, stride, "tensor offset overflows size_t"),
                              "tensor offset overflows size_t");
     }
     return result;
 }
 
-std::size_t TensorLayout::offset(
-    std::initializer_list<std::int64_t> indices) const {
+std::size_t TensorLayout::offset(std::initializer_list<std::int64_t> indices) const {
     return offset(Shape(indices));
 }
 
@@ -105,12 +102,12 @@ std::size_t TensorLayout::storage_offset(std::size_t logical_index) const {
 }
 
 TensorLayout TensorLayout::reshaped(Shape new_shape) const {
-    if (!is_contiguous()) throw std::logic_error("reshape requires a contiguous layout");
+    if (!is_contiguous())
+        throw std::logic_error("reshape requires a contiguous layout");
     return TensorLayout(resolve_reshape_shape(std::move(new_shape), numel_));
 }
 
-TensorLayout TensorLayout::transposed(std::size_t dimension0,
-                                      std::size_t dimension1) const {
+TensorLayout TensorLayout::transposed(std::size_t dimension0, std::size_t dimension1) const {
     if (dimension0 >= rank() || dimension1 >= rank()) {
         throw std::out_of_range("transpose dimension is out of range");
     }
@@ -123,21 +120,23 @@ TensorLayout TensorLayout::transposed(std::size_t dimension0,
 
 void TensorLayout::validate_shape(const Shape& shape) {
     for (const auto dimension : shape) {
-        if (dimension < 0) throw std::invalid_argument("tensor dimensions must be non-negative");
+        if (dimension < 0)
+            throw std::invalid_argument("tensor dimensions must be non-negative");
     }
 }
 
 std::size_t TensorLayout::checked_numel(const Shape& shape) {
-    if (shape.empty()) return 1;
+    if (shape.empty())
+        return 1;
     for (const auto dimension : shape) {
-        if (dimension == 0) return 0;
+        if (dimension == 0)
+            return 0;
     }
 
     std::size_t result = 1;
     for (const auto dimension : shape) {
         const auto size = static_cast<std::size_t>(dimension);
-        result = checked_multiply(result, size,
-                                 "tensor element count overflows size_t");
+        result = checked_multiply(result, size, "tensor element count overflows size_t");
     }
     return result;
 }
@@ -152,34 +151,34 @@ Strides TensorLayout::make_contiguous_strides(const Shape& shape) {
         strides[dimension - 1] = static_cast<std::int64_t>(running_stride);
         if (dimension > 1) {
             const auto size = static_cast<std::size_t>(shape[dimension - 1]);
-            running_stride = checked_multiply(running_stride, size,
-                                            "contiguous stride overflows size_t");
+            running_stride =
+                checked_multiply(running_stride, size, "contiguous stride overflows size_t");
         }
     }
     return strides;
 }
 
-std::size_t TensorLayout::checked_storage_span(const Shape& shape,
-                                               const Strides& strides) {
-    if (shape.empty()) return 1;
+std::size_t TensorLayout::checked_storage_span(const Shape& shape, const Strides& strides) {
+    if (shape.empty())
+        return 1;
     for (const auto dimension : shape) {
-        if (dimension == 0) return 0;
+        if (dimension == 0)
+            return 0;
     }
 
     std::size_t maximum_offset = 0;
     for (std::size_t dimension = 0; dimension < shape.size(); ++dimension) {
         const auto extent = static_cast<std::size_t>(shape[dimension] - 1);
         const auto stride = static_cast<std::size_t>(strides[dimension]);
-        const auto contribution = checked_multiply(extent, stride,
-                                                  "tensor storage span overflows size_t");
-        maximum_offset = checked_add(maximum_offset, contribution,
-                                    "tensor storage span overflows size_t");
+        const auto contribution =
+            checked_multiply(extent, stride, "tensor storage span overflows size_t");
+        maximum_offset =
+            checked_add(maximum_offset, contribution, "tensor storage span overflows size_t");
     }
     return checked_add(maximum_offset, 1, "tensor storage span overflows size_t");
 }
 
-Shape TensorLayout::resolve_reshape_shape(Shape shape,
-                                          std::size_t current_elements) {
+Shape TensorLayout::resolve_reshape_shape(Shape shape, std::size_t current_elements) {
     std::size_t known_elements = 1;
     std::size_t inferred_dimension = shape.size();
     bool has_zero = false;
@@ -201,16 +200,18 @@ Shape TensorLayout::resolve_reshape_shape(Shape shape,
             known_elements = 0;
             continue;
         }
-        if (has_zero) continue;
+        if (has_zero)
+            continue;
 
         const auto unsigned_size = static_cast<std::size_t>(size);
-        known_elements = checked_multiply(known_elements, unsigned_size,
-                                         "reshape element count overflows size_t");
+        known_elements = checked_multiply(
+            known_elements, unsigned_size, "reshape element count overflows size_t");
     }
 
     if (inferred_dimension != shape.size()) {
         if (known_elements == 0) {
-            throw std::invalid_argument("cannot infer a reshape dimension when known dimensions multiply to zero");
+            throw std::invalid_argument(
+                "cannot infer a reshape dimension when known dimensions multiply to zero");
         }
         if (current_elements % known_elements != 0) {
             throw std::invalid_argument("reshape cannot infer an integral dimension");
@@ -220,8 +221,8 @@ Shape TensorLayout::resolve_reshape_shape(Shape shape,
             throw std::overflow_error("inferred reshape dimension overflows int64_t");
         }
         shape[inferred_dimension] = static_cast<std::int64_t>(inferred_size);
-        known_elements = checked_multiply(known_elements, inferred_size,
-                                         "reshape element count overflows size_t");
+        known_elements = checked_multiply(
+            known_elements, inferred_size, "reshape element count overflows size_t");
     }
 
     if (known_elements != current_elements) {
@@ -230,4 +231,4 @@ Shape TensorLayout::resolve_reshape_shape(Shape shape,
     return shape;
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

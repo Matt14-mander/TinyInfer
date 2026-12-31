@@ -19,17 +19,15 @@ struct Candidate {
     NodeAttributes attributes;
 };
 
-std::optional<Candidate> match(const Graph& graph,
-                               const GraphAnalysis& analysis,
-                               const Node& activation) {
+std::optional<Candidate>
+match(const Graph& graph, const GraphAnalysis& analysis, const Node& activation) {
     if (activation.op != OpType::ReLU || activation.inputs.size() != 1 ||
         activation.outputs.size() != 1) {
         return std::nullopt;
     }
     const auto product_output = activation.inputs.front();
     const auto producer = graph.value(product_output).producer;
-    if (!producer ||
-        analysis.use_count(product_output) != 1 ||
+    if (!producer || analysis.use_count(product_output) != 1 ||
         analysis.is_graph_output(product_output)) {
         return std::nullopt;
     }
@@ -39,7 +37,8 @@ std::optional<Candidate> match(const Graph& graph,
     }
 
     const auto& gemm = graph.node(*producer);
-    if (gemm.op != OpType::Gemm && gemm.op != OpType::MatMul) return std::nullopt;
+    if (gemm.op != OpType::Gemm && gemm.op != OpType::MatMul)
+        return std::nullopt;
     if (gemm.outputs.size() != 1 || gemm.outputs.front() != product_output) {
         return std::nullopt;
     }
@@ -47,10 +46,10 @@ std::optional<Candidate> match(const Graph& graph,
     attributes["activation"] = std::string{"relu"};
     std::vector<TensorSpec> specs;
     specs.reserve(gemm.inputs.size());
-    for (const auto input : gemm.inputs) specs.push_back(graph.value(input).spec);
+    for (const auto input : gemm.inputs)
+        specs.push_back(graph.value(input).spec);
     try {
-        const auto inferred = infer_output_specs(
-            OpType::FusedGemmActivation, specs, attributes);
+        const auto inferred = infer_output_specs(OpType::FusedGemmActivation, specs, attributes);
         if (inferred.size() != 1 ||
             inferred.front() != graph.value(activation.outputs.front()).spec) {
             return std::nullopt;
@@ -65,7 +64,7 @@ std::optional<Candidate> match(const Graph& graph,
     return Candidate{*producer, gemm.inputs, std::move(attributes)};
 }
 
-}  // namespace
+} // namespace
 
 OptimizationResult GemmActivationFusionPass::run(const Model& model) const {
     const auto& source = model.graph();
@@ -75,7 +74,8 @@ OptimizationResult GemmActivationFusionPass::run(const Model& model) const {
     std::size_t matched = 0;
     for (const auto& node : source.nodes()) {
         auto candidate = match(source, analysis, node);
-        if (!candidate) continue;
+        if (!candidate)
+            continue;
         removed_gemm[candidate->gemm] = true;
         candidates[node.id] = std::move(candidate);
         ++matched;
@@ -83,23 +83,25 @@ OptimizationResult GemmActivationFusionPass::run(const Model& model) const {
 
     if (matched == 0) {
         std::vector<ValueId> identity(source.value_count());
-        for (ValueId id = 0; id < identity.size(); ++id) identity[id] = id;
+        for (ValueId id = 0; id < identity.size(); ++id)
+            identity[id] = id;
         PassStatistics statistics;
         statistics.pass_name = std::string(name());
         statistics.nodes_before = statistics.nodes_after = source.size();
         statistics.values_before = statistics.values_after = source.value_count();
-        return OptimizationResult{model, std::move(identity),
-                                  {std::move(statistics)}};
+        return OptimizationResult{model, std::move(identity), {std::move(statistics)}};
     }
 
     GraphRewriter rewriter(model);
     std::size_t fused_nodes = 0;
     for (const auto node_id : source.topological_order()) {
-        if (removed_gemm[node_id]) continue;
+        if (removed_gemm[node_id])
+            continue;
         if (candidates[node_id]) {
-            rewriter.replace_node(
-                node_id, OpType::FusedGemmActivation,
-                candidates[node_id]->inputs, candidates[node_id]->attributes);
+            rewriter.replace_node(node_id,
+                                  OpType::FusedGemmActivation,
+                                  candidates[node_id]->inputs,
+                                  candidates[node_id]->attributes);
             ++fused_nodes;
         } else {
             rewriter.copy_node(node_id);
@@ -127,8 +129,7 @@ OptimizationResult GemmActivationFusionPass::run(const Model& model) const {
     statistics.values_after = optimized.graph().value_count();
     statistics.nodes_rewritten = fused_nodes;
     statistics.changed = fused_nodes != 0;
-    return OptimizationResult{std::move(optimized), std::move(mapping),
-                              {std::move(statistics)}};
+    return OptimizationResult{std::move(optimized), std::move(mapping), {std::move(statistics)}};
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

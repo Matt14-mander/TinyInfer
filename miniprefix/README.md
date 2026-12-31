@@ -114,8 +114,7 @@ W8A8 Worker 可用 `--cpu-policy adaptive` 启用自适应等待与 Attention �
 - 最多复用 `prompt.size() - 1` 个 token，至少留下一个 token 计算 logits；没有 cached-logits 路径。
 - CUDA Worker 可通过 `--cuda-graphs` 重放单 token 前向和 2–8 行纯 Decode 批次。详见[CUDA Graph 对照实验](docs/cuda_decode_graphs.md)。
 - 抢占重算、HTTP、异步流水与多 GPU 仍待实现。
-- [serving_scheduler](../examples/serving_scheduler/README.md) 保留教学和高级算法参考，
-  可用于研究尚待迁入真实模型路径的抢占重算。
+- [历史调度原型](../legacy/serving_scheduler/README.md) 默认不参与构建。抢占重算仍可在旧原型中复现，详见[迁移边界](docs/migration.md)。
 
 ## 目录
 

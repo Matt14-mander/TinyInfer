@@ -13,18 +13,15 @@
 namespace tinyinfer::optimizer {
 namespace {
 
-Tensor evaluate_constant_node(const Node& node,
-                              const std::vector<const Tensor*>& inputs) {
+Tensor evaluate_constant_node(const Node& node, const std::vector<const Tensor*>& inputs) {
     Graph graph;
     std::vector<ValueId> input_ids;
     input_ids.reserve(inputs.size());
     for (std::size_t index = 0; index < inputs.size(); ++index) {
         input_ids.push_back(graph.add_constant(
-            node.name + "/constant_input/" + std::to_string(index),
-            *inputs[index]));
+            node.name + "/constant_input/" + std::to_string(index), *inputs[index]));
     }
-    const auto node_id = graph.add_node(
-        node.name, node.op, std::move(input_ids), node.attributes);
+    const auto node_id = graph.add_node(node.name, node.op, std::move(input_ids), node.attributes);
     const auto output = graph.node(node_id).outputs.front();
     graph.mark_output(output);
 
@@ -35,7 +32,7 @@ Tensor evaluate_constant_node(const Node& node,
     return context.output(output);
 }
 
-}  // namespace
+} // namespace
 
 OptimizationResult ConstantFoldingPass::run(const Model& model) const {
     const auto& source = model.graph();
@@ -90,8 +87,7 @@ OptimizationResult ConstantFoldingPass::run(const Model& model) const {
     statistics.values_after = optimized.graph().value_count();
     statistics.nodes_rewritten = folded_nodes;
     statistics.changed = folded_nodes != 0;
-    return OptimizationResult{std::move(optimized), std::move(mapping),
-                              {std::move(statistics)}};
+    return OptimizationResult{std::move(optimized), std::move(mapping), {std::move(statistics)}};
 }
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer

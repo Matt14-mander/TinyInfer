@@ -61,9 +61,9 @@ real_benchmark 报告增加 revision=tensor_batching、batching 描述与硬件 
 沿用 STAGE4.md 构建命令，重建 tinyinfer_serving_worker。Windows 示例：
 
 ```powershell
-$env:TINYINFER_SERVING_WORKER = (Resolve-Path build-phase54-contract/examples/tinyinfer_serving_worker.exe).Path
-python -m unittest discover -s examples/serving_scheduler -v
-python -m examples.serving_scheduler.real_benchmark --worker $env:TINYINFER_SERVING_WORKER --runs 3 --output benchmark-results/serving-tensor-batching.json
+$env:TINYINFER_SERVING_WORKER = (Resolve-Path build-phase54-contract/legacy/serving_scheduler/tinyinfer_serving_worker.exe).Path
+python -m unittest discover -s legacy/serving_scheduler -v
+python -m legacy.serving_scheduler.real_benchmark --worker $env:TINYINFER_SERVING_WORKER --runs 3 --output benchmark-results/serving-tensor-batching.json
 ```
 
 新增五项测试覆盖混合 decode/prefill、不同 chunk 长度、未完成 chunk 的 logits、

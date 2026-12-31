@@ -47,12 +47,10 @@ std::size_t positive_size(std::string_view input, const char* name) {
     try {
         result = std::stoull(std::string(input), &consumed);
     } catch (const std::exception&) {
-        throw std::invalid_argument(std::string(name) +
-                                    " requires a positive integer");
+        throw std::invalid_argument(std::string(name) + " requires a positive integer");
     }
     if (consumed != input.size() || result == 0) {
-        throw std::invalid_argument(std::string(name) +
-                                    " requires a positive integer");
+        throw std::invalid_argument(std::string(name) + " requires a positive integer");
     }
     return result;
 }
@@ -63,8 +61,7 @@ Options parse_options(int argc, char** argv) {
         const std::string_view argument(argv[index]);
         const auto value = [&](const char* name) -> std::string_view {
             if (index + 1 >= argc) {
-                throw std::invalid_argument(std::string(name) +
-                                            " requires a value");
+                throw std::invalid_argument(std::string(name) + " requires a value");
             }
             return argv[++index];
         };
@@ -91,8 +88,7 @@ Options parse_options(int argc, char** argv) {
                 throw std::invalid_argument("--format must be text or json");
             }
         } else {
-            throw std::invalid_argument("unknown option: " +
-                                        std::string(argument));
+            throw std::invalid_argument("unknown option: " + std::string(argument));
         }
     }
     return options;
@@ -107,24 +103,18 @@ std::vector<float> generated_values(std::size_t count, int seed) {
     return values;
 }
 
-tinyinfer::Model make_model(const Options& options,
-                            tinyinfer::OpType activation) {
+tinyinfer::Model make_model(const Options& options, tinyinfer::OpType activation) {
     using namespace tinyinfer;
     const auto m = static_cast<std::int64_t>(options.m);
     const auto k = static_cast<std::int64_t>(options.k);
     const auto n = static_cast<std::int64_t>(options.n);
     Graph graph;
-    const auto x = graph.add_input(
-        "x", TensorSpec{{m, k}, DataType::Float32});
+    const auto x = graph.add_input("x", TensorSpec{{m, k}, DataType::Float32});
     const auto weight = graph.add_constant(
-        "weight", Tensor::from_vector(
-                      {k, n},
-                      generated_values(options.k * options.n, 3)));
-    const auto bias = graph.add_constant(
-        "bias", Tensor::from_vector(
-                    {n}, generated_values(options.n, 11)));
-    const auto gemm = graph.add_node("affine", OpType::Gemm,
-                                     {x, weight, bias});
+        "weight", Tensor::from_vector({k, n}, generated_values(options.k * options.n, 3)));
+    const auto bias =
+        graph.add_constant("bias", Tensor::from_vector({n}, generated_values(options.n, 11)));
+    const auto gemm = graph.add_node("affine", OpType::Gemm, {x, weight, bias});
     const auto affine = graph.node(gemm).outputs.front();
     const auto activated = graph.add_node("activation", activation, {affine});
     const auto output = graph.node(activated).outputs.front();
@@ -134,13 +124,11 @@ tinyinfer::Model make_model(const Options& options,
 
 tinyinfer::Tensor make_input(const Options& options) {
     return tinyinfer::Tensor::from_vector(
-        {static_cast<std::int64_t>(options.m),
-         static_cast<std::int64_t>(options.k)},
+        {static_cast<std::int64_t>(options.m), static_cast<std::int64_t>(options.k)},
         generated_values(options.m * options.k, 23));
 }
 
-tinyinfer::Tensor run_checked(const tinyinfer::Model& model,
-                              const tinyinfer::Tensor& input) {
+tinyinfer::Tensor run_checked(const tinyinfer::Model& model, const tinyinfer::Tensor& input) {
     tinyinfer::MemoryPlan plan(model.graph());
     tinyinfer::ExecutionContext context(model.graph(), plan);
     context.bind_input(model.input_id("x"), input);
@@ -150,8 +138,7 @@ tinyinfer::Tensor run_checked(const tinyinfer::Model& model,
     return context.output(model.output_id("y"));
 }
 
-void expect_close(const tinyinfer::Tensor& actual,
-                  const tinyinfer::Tensor& expected) {
+void expect_close(const tinyinfer::Tensor& actual, const tinyinfer::Tensor& expected) {
     if (actual.shape() != expected.shape() || actual.dtype() != expected.dtype()) {
         throw std::runtime_error("fusion changed the output TensorSpec");
     }
@@ -166,35 +153,34 @@ double percentile(const std::vector<double>& sorted, double p) {
     const double position = p * static_cast<double>(sorted.size() - 1);
     const auto lower = static_cast<std::size_t>(position);
     const auto upper = std::min(lower + 1, sorted.size() - 1);
-    return sorted[lower] + (sorted[upper] - sorted[lower]) *
-                               (position - static_cast<double>(lower));
+    return sorted[lower] +
+           (sorted[upper] - sorted[lower]) * (position - static_cast<double>(lower));
 }
 
 Statistics summarize(std::vector<double> samples) {
     std::sort(samples.begin(), samples.end());
-    const double mean = std::accumulate(samples.begin(), samples.end(), 0.0) /
-                        static_cast<double>(samples.size());
+    const double mean =
+        std::accumulate(samples.begin(), samples.end(), 0.0) / static_cast<double>(samples.size());
     return {percentile(samples, 0.5), percentile(samples, 0.95), mean};
 }
 
-template <typename Function>
-double time_repeats(Function&& function, std::size_t repeats) {
+template <typename Function> double time_repeats(Function&& function, std::size_t repeats) {
     const auto start = Clock::now();
-    for (std::size_t index = 0; index < repeats; ++index) function();
-    return std::chrono::duration<double, std::micro>(Clock::now() - start)
-               .count() /
+    for (std::size_t index = 0; index < repeats; ++index)
+        function();
+    return std::chrono::duration<double, std::micro>(Clock::now() - start).count() /
            static_cast<double>(repeats);
 }
 
-PairResult measure_pair(const Options& options, const tinyinfer::Model& before,
+PairResult measure_pair(const Options& options,
+                        const tinyinfer::Model& before,
                         const tinyinfer::Model& after,
                         const tinyinfer::Tensor& input) {
     tinyinfer::CpuBackend backend;
     tinyinfer::Executor executor(backend);
-    tinyinfer::ExecutionContext before_context(
-        before.graph(), tinyinfer::MemoryPlan(before.graph()));
-    tinyinfer::ExecutionContext after_context(
-        after.graph(), tinyinfer::MemoryPlan(after.graph()));
+    tinyinfer::ExecutionContext before_context(before.graph(),
+                                               tinyinfer::MemoryPlan(before.graph()));
+    tinyinfer::ExecutionContext after_context(after.graph(), tinyinfer::MemoryPlan(after.graph()));
     before_context.bind_input(before.input_id("x"), input);
     after_context.bind_input(after.input_id("x"), input);
     const auto run_before = [&] { executor.run(before.graph(), before_context); };
@@ -216,8 +202,7 @@ PairResult measure_pair(const Options& options, const tinyinfer::Model& before,
             before_samples.push_back(time_repeats(run_before, options.repeats));
         }
     }
-    return {summarize(std::move(before_samples)),
-            summarize(std::move(after_samples))};
+    return {summarize(std::move(before_samples)), summarize(std::move(after_samples))};
 }
 
 const char* platform_name() {
@@ -242,33 +227,27 @@ const char* architecture_name() {
 #endif
 }
 
-void print_results(const Options& options, const PairResult& result,
+void print_results(const Options& options,
+                   const PairResult& result,
                    const tinyinfer::Model& before,
                    const tinyinfer::Model& after) {
     const tinyinfer::MemoryPlan before_plan(before.graph());
     const tinyinfer::MemoryPlan after_plan(after.graph());
     const double speedup = result.before.p50_us / result.after.p50_us;
     if (options.format == "json") {
-        std::cout << std::fixed << std::setprecision(6)
-                  << "{\n  \"build_type\": \"" << TINYINFER_BUILD_TYPE
-                  << "\",\n  \"platform\": \"" << platform_name()
+        std::cout << std::fixed << std::setprecision(6) << "{\n  \"build_type\": \""
+                  << TINYINFER_BUILD_TYPE << "\",\n  \"platform\": \"" << platform_name()
                   << "\",\n  \"architecture\": \"" << architecture_name()
-                  << "\",\n  \"m\": " << options.m
-                  << ",\n  \"k\": " << options.k
-                  << ",\n  \"n\": " << options.n
-                  << ",\n  \"warmup\": " << options.warmup
+                  << "\",\n  \"m\": " << options.m << ",\n  \"k\": " << options.k
+                  << ",\n  \"n\": " << options.n << ",\n  \"warmup\": " << options.warmup
                   << ",\n  \"samples\": " << options.samples
                   << ",\n  \"repeats\": " << options.repeats
                   << ",\n  \"nodes_before\": " << before.graph().size()
                   << ",\n  \"nodes_after\": " << after.graph().size()
-                  << ",\n  \"naive_bytes_before\": "
-                  << before_plan.naive_intermediate_bytes()
-                  << ",\n  \"naive_bytes_after\": "
-                  << after_plan.naive_intermediate_bytes()
-                  << ",\n  \"planned_bytes_before\": "
-                  << before_plan.buffer_size_bytes()
-                  << ",\n  \"planned_bytes_after\": "
-                  << after_plan.buffer_size_bytes()
+                  << ",\n  \"naive_bytes_before\": " << before_plan.naive_intermediate_bytes()
+                  << ",\n  \"naive_bytes_after\": " << after_plan.naive_intermediate_bytes()
+                  << ",\n  \"planned_bytes_before\": " << before_plan.buffer_size_bytes()
+                  << ",\n  \"planned_bytes_after\": " << after_plan.buffer_size_bytes()
                   << ",\n  \"before_p50_us\": " << result.before.p50_us
                   << ",\n  \"before_p95_us\": " << result.before.p95_us
                   << ",\n  \"before_mean_us\": " << result.before.mean_us
@@ -282,31 +261,27 @@ void print_results(const Options& options, const PairResult& result,
               << "build: " << TINYINFER_BUILD_TYPE << '\n'
               << "platform: " << platform_name() << '\n'
               << "architecture: " << architecture_name() << '\n'
-              << "shape: [" << options.m << ',' << options.k << "] x ["
-              << options.k << ',' << options.n << "]\n"
-              << "warmup/samples/repeats: " << options.warmup << '/'
-              << options.samples << '/' << options.repeats << '\n'
-              << "nodes: " << before.graph().size() << " -> "
-              << after.graph().size() << '\n'
-              << "naive intermediate bytes: "
-              << before_plan.naive_intermediate_bytes() << " -> "
+              << "shape: [" << options.m << ',' << options.k << "] x [" << options.k << ','
+              << options.n << "]\n"
+              << "warmup/samples/repeats: " << options.warmup << '/' << options.samples << '/'
+              << options.repeats << '\n'
+              << "nodes: " << before.graph().size() << " -> " << after.graph().size() << '\n'
+              << "naive intermediate bytes: " << before_plan.naive_intermediate_bytes() << " -> "
               << after_plan.naive_intermediate_bytes() << '\n'
-              << "planned buffer bytes: " << before_plan.buffer_size_bytes()
-              << " -> " << after_plan.buffer_size_bytes() << "\n\n"
+              << "planned buffer bytes: " << before_plan.buffer_size_bytes() << " -> "
+              << after_plan.buffer_size_bytes() << "\n\n"
               << std::fixed << std::setprecision(3)
               << "planned warm inference (us)    p50       p95      mean\n"
-              << "before                      " << std::setw(8)
-              << result.before.p50_us << std::setw(10)
-              << result.before.p95_us << std::setw(10)
-              << result.before.mean_us << '\n'
-              << "after                       " << std::setw(8)
-              << result.after.p50_us << std::setw(10)
-              << result.after.p95_us << std::setw(10)
-              << result.after.mean_us << '\n'
+              << "before                      " << std::setw(8) << result.before.p50_us
+              << std::setw(10) << result.before.p95_us << std::setw(10) << result.before.mean_us
+              << '\n'
+              << "after                       " << std::setw(8) << result.after.p50_us
+              << std::setw(10) << result.after.p95_us << std::setw(10) << result.after.mean_us
+              << '\n'
               << "p50 speedup: " << speedup << "x\n";
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     try {
@@ -316,8 +291,7 @@ int main(int argc, char** argv) {
         const auto optimized = pass.run(before);
         if (!optimized.changed() || before.graph().size() != 2 ||
             optimized.model.graph().size() != 1 ||
-            optimized.model.graph().node(0).op !=
-                tinyinfer::OpType::FusedGemmActivation) {
+            optimized.model.graph().node(0).op != tinyinfer::OpType::FusedGemmActivation) {
             throw std::runtime_error("eligible Gemm + ReLU was not fused");
         }
         if (pass.run(optimized.model).changed()) {
@@ -328,20 +302,17 @@ int main(int argc, char** argv) {
             throw std::runtime_error("non-ReLU control was fused");
         }
         const auto input = make_input(options);
-        expect_close(run_checked(optimized.model, input),
-                     run_checked(before, input));
+        expect_close(run_checked(optimized.model, input), run_checked(before, input));
         const tinyinfer::MemoryPlan before_plan(before.graph());
         const tinyinfer::MemoryPlan after_plan(optimized.model.graph());
-        if (after_plan.naive_intermediate_bytes() >=
-            before_plan.naive_intermediate_bytes()) {
+        if (after_plan.naive_intermediate_bytes() >= before_plan.naive_intermediate_bytes()) {
             throw std::runtime_error("fusion did not reduce intermediate bytes");
         }
         const auto result = measure_pair(options, before, optimized.model, input);
         print_results(options, result, before, optimized.model);
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "tinyinfer_gemm_activation_fusion_benchmark: "
-                  << error.what() << '\n';
+        std::cerr << "tinyinfer_gemm_activation_fusion_benchmark: " << error.what() << '\n';
         return 1;
     }
 }

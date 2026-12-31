@@ -5,10 +5,8 @@
 namespace tinyinfer {
 
 GraphAnalysis::GraphAnalysis(const Graph& graph)
-    : consumers_(graph.value_count()),
-      use_counts_(graph.value_count(), 0),
-      graph_output_flags_(graph.value_count(), false),
-      node_outputs_(graph.size()),
+    : consumers_(graph.value_count()), use_counts_(graph.value_count(), 0),
+      graph_output_flags_(graph.value_count(), false), node_outputs_(graph.size()),
       graph_outputs_(graph.outputs()) {
     graph.validate();
     for (const auto& node : graph.nodes()) {
@@ -54,4 +52,4 @@ const std::vector<ValueId>& GraphAnalysis::outputs(NodeId node) const {
     return node_outputs_[node];
 }
 
-}  // namespace tinyinfer
+} // namespace tinyinfer

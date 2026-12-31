@@ -22,7 +22,8 @@ int main() {
         fused_plan.steps().size() + 1 != plan.steps().size())
         throw std::runtime_error("expected exactly one FFN MatMul + ReLU rewrite");
     auto fused = fused_plan.create_context();
-    auto registers = CpuExecutionPlan(rewritten.model, {CpuGemmEpilogueMode::Fused}).create_context();
+    auto registers =
+        CpuExecutionPlan(rewritten.model, {CpuGemmEpilogueMode::Fused}).create_context();
     CpuExecutionPlanOptions options;
     options.enable_width4_layer_norm = false;
     auto add_only = CpuExecutionPlan(model, options).create_context();
@@ -33,7 +34,8 @@ int main() {
         auto tokens = Tensor::from_vector({3, 5}, std::vector<float>(15));
         for (int t = 0; t < 3; ++t) {
             int id;
-            if (!(golden >> id) || id < 0 || id >= 5) throw std::runtime_error("bad fixture token");
+            if (!(golden >> id) || id < 0 || id >= 5)
+                throw std::runtime_error("bad fixture token");
             tokens.at({t, id}) = 1;
         }
         ordinary.bind_input(model.input_id("tokens"), tokens);
@@ -51,7 +53,8 @@ int main() {
         if (prepared.contiguous_add_count() != 4U * (sample + 1) || baseline.contiguous_add_count())
             throw std::runtime_error("unexpected Transformer Add dispatch");
         if (prepared.width4_layer_norm_count() != 3U * (sample + 1) ||
-            add_only.width4_layer_norm_count() || add_only.contiguous_add_count() != 4U * (sample + 1))
+            add_only.width4_layer_norm_count() ||
+            add_only.contiguous_add_count() != 4U * (sample + 1))
             throw std::runtime_error("unexpected Transformer LayerNorm dispatch");
         if (registers.fused_gemm_count() != registers.run_count())
             throw std::runtime_error("FFN register fusion did not execute");
@@ -64,21 +67,26 @@ int main() {
             const auto stock_norm = add_only.output(entry.first);
             const auto stock = baseline.output(entry.first);
             if (auto_fused.shape() != entry.second || reg_fused.shape() != entry.second ||
-                stock.shape() != entry.second || plain.shape() != entry.second || cached.shape() != entry.second)
+                stock.shape() != entry.second || plain.shape() != entry.second ||
+                cached.shape() != entry.second)
                 throw std::runtime_error(entry.first + " shape mismatch");
             for (size_t i = 0; i < plain.numel(); ++i) {
-                if (stock_norm.at(i) != cached.at(i) || stock.at(i) != cached.at(i)) throw std::runtime_error(entry.first + " changed");
+                if (stock_norm.at(i) != cached.at(i) || stock.at(i) != cached.at(i))
+                    throw std::runtime_error(entry.first + " changed");
                 float expected;
-                if (!(golden >> expected)) throw std::runtime_error("missing reference output");
+                if (!(golden >> expected))
+                    throw std::runtime_error("missing reference output");
                 const float tolerance = 1e-5F * (1 + std::abs(expected));
                 for (float value : {auto_fused.at(i), reg_fused.at(i)})
                     if (!(std::abs(value - cached.at(i)) <= tolerance))
                         throw std::runtime_error(entry.first + " changed after FFN fusion");
                 for (float value : {plain.at(i), cached.at(i), auto_fused.at(i), reg_fused.at(i)})
                     if (!(std::abs(value - expected) <= tolerance))
-                        throw std::runtime_error(entry.first + " differs from ONNX at " + std::to_string(i));
+                        throw std::runtime_error(entry.first + " differs from ONNX at " +
+                                                 std::to_string(i));
                 if (entry.first == "logits") {
-                    if (sample == 0) original[i] = plain.at(i);
+                    if (sample == 0)
+                        original[i] = plain.at(i);
                     if (sample == 1 && i < 10 && plain.at(i) != original[i])
                         throw std::runtime_error("future token affected prefix logits");
                 }
@@ -86,5 +94,6 @@ int main() {
         }
     }
     std::string extra;
-    if (golden >> extra) throw std::runtime_error("unexpected reference output");
+    if (golden >> extra)
+        throw std::runtime_error("unexpected reference output");
 }

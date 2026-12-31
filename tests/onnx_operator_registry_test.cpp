@@ -24,12 +24,12 @@ int main() {
     default_domain_node.op_type = "Gemm";
     assert(registry.translate(default_domain_node, 17).op == OpType::Gemm);
 
-    registry.register_translator(
-        "custom", "Demo", 2, 4,
-        [](const NodeProto&) { return TranslatedOperator{OpType::Add, {}}; });
-    registry.register_translator(
-        "custom", "Demo", 5, 6,
-        [](const NodeProto&) { return TranslatedOperator{OpType::Multiply, {}}; });
+    registry.register_translator("custom", "Demo", 2, 4, [](const NodeProto&) {
+        return TranslatedOperator{OpType::Add, {}};
+    });
+    registry.register_translator("custom", "Demo", 5, 6, [](const NodeProto&) {
+        return TranslatedOperator{OpType::Multiply, {}};
+    });
     assert(!registry.supports("custom", "Demo", 1));
     assert(registry.supports("custom", "Demo", 4));
     assert(registry.supports("custom", "Demo", 5));
@@ -42,9 +42,9 @@ int main() {
 
     bool overlap_rejected = false;
     try {
-        registry.register_translator(
-            "custom", "Demo", 4, 8,
-            [](const NodeProto&) { return TranslatedOperator{OpType::ReLU, {}}; });
+        registry.register_translator("custom", "Demo", 4, 8, [](const NodeProto&) {
+            return TranslatedOperator{OpType::ReLU, {}};
+        });
     } catch (const std::invalid_argument&) {
         overlap_rejected = true;
     }
@@ -52,9 +52,9 @@ int main() {
 
     bool invalid_range_rejected = false;
     try {
-        registry.register_translator(
-            "custom", "Demo", 0, 1,
-            [](const NodeProto&) { return TranslatedOperator{OpType::ReLU, {}}; });
+        registry.register_translator("custom", "Demo", 0, 1, [](const NodeProto&) {
+            return TranslatedOperator{OpType::ReLU, {}};
+        });
     } catch (const std::invalid_argument&) {
         invalid_range_rejected = true;
     }

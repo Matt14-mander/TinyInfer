@@ -15,50 +15,52 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 constexpr int repeats = 100;
-template<class F>
-double elapsed_us(F&& fn) {
+template <class F> double elapsed_us(F&& fn) {
     const auto start = Clock::now();
     fn();
     return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
 }
 
-template<class F>
-void report(const char* label, F&& run) {
+template <class F> void report(const char* label, F&& run) {
     run(); // warm up
     std::vector<double> samples;
     for (int batch = 0; batch < 15; ++batch) {
         samples.push_back(elapsed_us([&] {
-            for (int i = 0; i < repeats; ++i) run();
-        }) / repeats);
+                              for (int i = 0; i < repeats; ++i)
+                                  run();
+                          }) /
+                          repeats);
     }
     std::sort(samples.begin(), samples.end());
-    std::cout << label << " median_batch_us " << samples[samples.size()/2] << '\n';
+    std::cout << label << " median_batch_us " << samples[samples.size() / 2] << '\n';
 }
 
-template<class F>
-void compare(const char* label, const char* candidate, F&& run) {
+template <class F> void compare(const char* label, const char* candidate, F&& run) {
     // Alternate batch order to limit bias from temperature or frequency drift.
     std::vector<double> control, lowered;
     for (int batch = 0; batch < 16; ++batch) {
         for (int variant = 0; variant < 2; ++variant) {
             const bool specialize = (batch + variant) % 2;
             const auto us = elapsed_us([&] {
-                for (int i = 0; i < repeats; ++i) run(specialize);
+                for (int i = 0; i < repeats; ++i)
+                    run(specialize);
             });
-            if (batch) (specialize ? lowered : control).push_back(us / repeats);
+            if (batch)
+                (specialize ? lowered : control).push_back(us / repeats);
         }
     }
-    for (auto* values : {&control, &lowered}) std::sort(values->begin(), values->end());
-    std::cout << label << "_control median_batch_us " << control[7]
-              << '\n' << label << candidate << " median_batch_us " << lowered[7] << '\n';
+    for (auto* values : {&control, &lowered})
+        std::sort(values->begin(), values->end());
+    std::cout << label << "_control median_batch_us " << control[7] << '\n'
+              << label << candidate << " median_batch_us " << lowered[7] << '\n';
 }
 
 // Candidate for this fixture's [3,4] input, scale-only LayerNorm.
 void fixture_layer_norm(const Node& node, ExecutionContext& ctx) {
     const auto& input = ctx.value(node.inputs.at(0));
     const auto& scale = ctx.value(node.inputs.at(1));
-    if (node.inputs.size() != 2 || input.shape() != Shape{3, 4} ||
-        scale.shape() != Shape{4} || !input.is_contiguous() || !scale.is_contiguous())
+    if (node.inputs.size() != 2 || input.shape() != Shape{3, 4} || scale.shape() != Shape{4} ||
+        !input.is_contiguous() || !scale.is_contiguous())
         throw std::runtime_error("unexpected fixture LayerNorm layout");
     const float epsilon = node.has_attribute("epsilon") ? node.attribute<float>("epsilon") : 1e-5F;
     const auto* x = input.data_f32();
@@ -66,14 +68,16 @@ void fixture_layer_norm(const Node& node, ExecutionContext& ctx) {
     auto* out = ctx.prepare_output(node.outputs[0]).data_f32();
     for (int row = 0; row < 3; ++row, x += 4, out += 4) {
         float mean = 0, variance = 0;
-        for (int i = 0; i < 4; ++i) mean += x[i];
+        for (int i = 0; i < 4; ++i)
+            mean += x[i];
         mean /= 4;
         for (int i = 0; i < 4; ++i) {
             const float centered = x[i] - mean;
             variance += centered * centered;
         }
         const float inv = 1.0F / std::sqrt(variance / 4 + epsilon);
-        for (int i = 0; i < 4; ++i) out[i] = (x[i] - mean) * inv * weight[i];
+        for (int i = 0; i < 4; ++i)
+            out[i] = (x[i] - mean) * inv * weight[i];
     }
 }
 
@@ -82,6 +86,7 @@ void fixture_layer_norm(const Node& node, ExecutionContext& ctx) {
 class Replay {
     const Graph& graph_;
     const CpuExecutionPlan& plan_;
+
 public:
     Replay(const Graph& graph, const CpuExecutionPlan& plan)
         : graph_(graph), plan_(plan), ctx(graph, MemoryPlan(graph)), weights_(graph.size()) {
@@ -104,8 +109,8 @@ public:
             auto execute = [&] {
                 const auto& packed = weights_.at(node.id);
                 if (packed) {
-                    cpu::matmul_packed_simd(ctx.value(node.inputs[0]), *packed,
-                                            ctx.prepare_output(node.outputs[0]));
+                    cpu::matmul_packed_simd(
+                        ctx.value(node.inputs[0]), *packed, ctx.prepare_output(node.outputs[0]));
                 } else if (lower_add && node.op == OpType::Add) {
                     const auto& lhs = ctx.value(node.inputs[0]);
                     const auto& rhs = ctx.value(node.inputs[1]);
@@ -116,18 +121,22 @@ public:
                     const auto* b = rhs.data_f32();
                     auto* dst = out.data_f32();
                     const auto count = out.numel();
-                    for (std::size_t j = 0; j < count; ++j) dst[j] = a[j] + b[j];
+                    for (std::size_t j = 0; j < count; ++j)
+                        dst[j] = a[j] + b[j];
                 } else if (lower_norm && node.op == OpType::LayerNorm) {
                     fixture_layer_norm(node, ctx);
                 } else {
                     registry_.execute(node, ctx);
                 }
             };
-            if (profile) profile->at(node.id) += elapsed_us(execute);
-            else execute();
+            if (profile)
+                profile->at(node.id) += elapsed_us(execute);
+            else
+                execute();
             ctx.release_after_step(i);
         }
     }
+
 private:
     cpu::OperatorRegistry registry_;
     std::vector<std::optional<cpu::PackedMatMulRhs>> weights_;
@@ -141,7 +150,8 @@ void profile_prepared(const char* label, const CpuExecutionPlan& plan, CpuExecut
         std::vector<double> totals(batches.size());
         for (int i = 0; i < repeats; ++i) {
             ctx.run_profiled(step_us);
-            for (std::size_t j = 0; j < totals.size(); ++j) totals[j] += step_us.at(j);
+            for (std::size_t j = 0; j < totals.size(); ++j)
+                totals[j] += step_us.at(j);
         }
         if (batch) {
             for (std::size_t j = 0; j < totals.size(); ++j)
@@ -153,8 +163,8 @@ void profile_prepared(const char* label, const CpuExecutionPlan& plan, CpuExecut
     for (std::size_t j = 0; j < batches.size(); ++j) {
         auto& samples = batches[j];
         std::sort(samples.begin(), samples.end());
-        std::cout << label << " " << plan.steps()[j].node
-                  << " median_batch_us " << samples[samples.size()/2] << '\n';
+        std::cout << label << " " << plan.steps()[j].node << " median_batch_us "
+                  << samples[samples.size() / 2] << '\n';
     }
 }
 
@@ -165,7 +175,7 @@ void check_row(const Tensor& logits, const Tensor& expected, int position) {
             throw std::runtime_error("logits mismatch");
     }
 }
-}
+} // namespace
 
 int main() {
     const auto path = std::filesystem::path(TINYINFER_PROJECT_SOURCE_DIR) /
@@ -174,7 +184,8 @@ int main() {
     const auto& graph = model.graph();
     const std::vector<std::int32_t> ids{0, 2, 4};
     auto tokens = Tensor::from_vector({3, 5}, std::vector<float>(15));
-    for (int i = 0; i < 3; ++i) tokens.at({i, ids[i]}) = 1;
+    for (int i = 0; i < 3; ++i)
+        tokens.at({i, ids[i]}) = 1;
     CpuBackend cpu;
     Executor executor(cpu);
     ExecutionContext ctx(graph);
@@ -189,11 +200,13 @@ int main() {
         fused_plan.steps().size() + 1 != plan.steps().size())
         throw std::runtime_error("unexpected FFN graph rewrite");
     auto fused = fused_plan.create_context();
-    auto registers = CpuExecutionPlan(rewritten.model, {CpuGemmEpilogueMode::Fused}).create_context();
+    auto registers =
+        CpuExecutionPlan(rewritten.model, {CpuGemmEpilogueMode::Fused}).create_context();
     fused.bind_input("tokens", tokens);
     registers.bind_input("tokens", tokens);
     compare("ffn", "_graph_auto", [&](bool enabled) { (enabled ? fused : prepared).run(); });
-    compare("ffn_epilogue", "_register", [&](bool enabled) { (enabled ? registers : fused).run(); });
+    compare(
+        "ffn_epilogue", "_register", [&](bool enabled) { (enabled ? registers : fused).run(); });
     for (auto* ctx : {&prepared, &fused, &registers}) {
         if (ctx->contiguous_add_count() != 4 * ctx->run_count() ||
             ctx->width4_layer_norm_count() != 3 * ctx->run_count())
@@ -201,10 +214,10 @@ int main() {
     }
     if (registers.fused_gemm_count() != registers.run_count())
         throw std::runtime_error("FFN register fusion did not execute");
-    std::cout << "ffn_auto register_hits " << fused.fused_gemm_count()
-              << " specialized_hits " << fused.specialized_gemm_count()
-              << " runs " << fused.run_count() << " activation_bytes "
-              << plan.activation_bytes() << " -> " << fused_plan.activation_bytes() << '\n';
+    std::cout << "ffn_auto register_hits " << fused.fused_gemm_count() << " specialized_hits "
+              << fused.specialized_gemm_count() << " runs " << fused.run_count()
+              << " activation_bytes " << plan.activation_bytes() << " -> "
+              << fused_plan.activation_bytes() << '\n';
     CpuExecutionPlanOptions options;
     options.enable_width4_layer_norm = false;
     CpuExecutionPlan add_plan(model, options);
@@ -232,9 +245,11 @@ int main() {
     for (const auto* name : {"attention", "block_output", "logits"}) {
         const auto stock = baseline.output(name);
         const auto profiled = prepared.output(name);
-        if (stock.shape() != profiled.shape()) throw std::runtime_error("profiled output shape mismatch");
+        if (stock.shape() != profiled.shape())
+            throw std::runtime_error("profiled output shape mismatch");
         for (std::size_t i = 0; i < stock.numel(); ++i)
-            if (stock.at(i) != profiled.at(i)) throw std::runtime_error("profiled output mismatch");
+            if (stock.at(i) != profiled.at(i))
+                throw std::runtime_error("profiled output mismatch");
     }
     cpu::DecoderPlan decoder(graph);
     auto seq = decoder.create_context();
@@ -243,7 +258,10 @@ int main() {
     check_row(seq.prefill(ids), ref, 2);
     check_row(prefix.prefill(pair), ref, 1);
     check_row(prefix.decode(4), ref, 2);
-    report("prefill3_including_reset", [&] { seq.reset(); seq.prefill(ids); });
+    report("prefill3_including_reset", [&] {
+        seq.reset();
+        seq.prefill(ids);
+    });
     // Stage independent identical prefixes outside each decode timing window.
     std::vector<double> decode;
     for (int batch = 0; batch < 16; ++batch) {
@@ -253,12 +271,14 @@ int main() {
             contexts.back()->prefill(pair);
         }
         const auto us = elapsed_us([&] {
-            for (auto& context : contexts) context->decode(4);
+            for (auto& context : contexts)
+                context->decode(4);
         });
-        if (batch) decode.push_back(us/repeats);
+        if (batch)
+            decode.push_back(us / repeats);
     }
     std::sort(decode.begin(), decode.end());
-    std::cout << "decode_after2 median_batch_us " << decode[decode.size()/2] << '\n';
+    std::cout << "decode_after2 median_batch_us " << decode[decode.size() / 2] << '\n';
     Replay replay(graph, plan);
     // Verify every public Graph output of both variants against the ONNX oracle.
     std::ifstream golden(path.parent_path() / "graph_transformer.golden");
@@ -266,13 +286,15 @@ int main() {
         auto input = Tensor::from_vector({3, 5}, std::vector<float>(15));
         for (int row = 0; row < 3; ++row) {
             int id;
-            if (!(golden >> id) || id < 0 || id >= 5) throw std::runtime_error("bad token");
+            if (!(golden >> id) || id < 0 || id >= 5)
+                throw std::runtime_error("bad token");
             input.at({row, id}) = 1;
         }
         replay.ctx.bind_input(model.input_id("tokens"), input);
         std::vector<float> expected(9 + 12 + 15);
         for (auto& value : expected)
-            if (!(golden >> value)) throw std::runtime_error("missing golden output");
+            if (!(golden >> value))
+                throw std::runtime_error("missing golden output");
         for (int variant = 0; variant < 3; ++variant) {
             replay.run(variant >= 1, variant == 2);
             std::size_t offset = 0;
@@ -284,14 +306,17 @@ int main() {
                         throw std::runtime_error("replay differs from ONNX reference");
                 }
             }
-            if (offset != expected.size()) throw std::runtime_error("bad output size");
+            if (offset != expected.size())
+                throw std::runtime_error("bad output size");
         }
     }
     replay.ctx.bind_input(model.input_id("tokens"), tokens);
     compare("replay", "_static_add", [&](bool specialize) { replay.run(specialize); });
-    compare("replay_add_on", "_width4_norm", [&](bool specialize) { replay.run(true, specialize); });
+    compare(
+        "replay_add_on", "_width4_norm", [&](bool specialize) { replay.run(true, specialize); });
     std::vector<double> profile(graph.size());
-    for (int i = 0; i < repeats; ++i) replay.run(false, false, &profile);
+    for (int i = 0; i < repeats; ++i)
+        replay.run(false, false, &profile);
     for (const auto& node : graph.nodes())
         std::cout << graph.value(node.outputs[0]).name << " node_mean_us "
                   << profile.at(node.id) / repeats << '\n';

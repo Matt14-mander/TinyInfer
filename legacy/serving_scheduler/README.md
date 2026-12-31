@@ -1,14 +1,21 @@
-# Serving Scheduler 学习实验
+# Serving Scheduler 历史原型
 
 **四个学习阶段已完成：前三阶段模拟调度，以及微型 Transformer 的真实 TinyInfer CPU 工程验收。**
 前三阶段使用 Python 3.7+ 标准库、确定性模拟后端和虚拟时钟；第四阶段编译 C++ worker，
 执行实际数值推理并使用墙钟。后续已补齐跨请求 CPU 张量 batching，详见 [BATCHING.md](BATCHING.md)。无需下载模型或 GPU。
 可选物理分页 KV 与直接 CPU PagedAttention 已实现，运行与验收见 [PAGED_ATTENTION.md](PAGED_ATTENTION.md)。
 可选动态准入/抢占重算、精确前缀共享/COW 与 CUDA 分页 kernel 见 [ADVANCED_SERVING.md](ADVANCED_SERVING.md)。
-本例独立于 TinyInfer C++ Runtime，不改变 Phase 5.4 CUDA 开发状态。
-后续引擎的独立目录与迁移路线已建立于 [MiniPrefix](../../miniprefix/README.md)；
-MiniPrefix 已有真实 SmolLM2 CPU/CUDA 推理闭环、独占分页 KV 与 FP32 性能基线；
-本例继续作为 paged/prefix 等算法的可运行参考与回归入口。
+当前推理与 Serving 开发入口为 [MiniPrefix](../../miniprefix/README.md)。
+这里冻结早期调度模拟器、随机小模型 Worker 和抢占重算的回归样例。默认构建不生成这些目标。
+从仓库根目录运行以下命令可单独验证旧协议和分页 Attention。
+
+```sh
+cmake -S . -B build-legacy -G Ninja -DCMAKE_BUILD_TYPE=Release -DTINYINFER_BUILD_LEGACY_SERVING=ON -DTINYINFER_BUILD_TESTS=ON -DTINYINFER_BUILD_EXAMPLES=OFF
+cmake --build build-legacy --parallel 4
+ctest --test-dir build-legacy -R 'tinyinfer_(serving_scheduler|.*paged_attention)_tests' --output-on-failure --no-tests=error
+```
+
+旧 Worker 位于 `build-legacy/legacy/serving_scheduler/`。下文的历史构建目录只用于复现实验，重新配置时要加 `-DTINYINFER_BUILD_LEGACY_SERVING=ON`。
 
 ## 四阶段计划
 
@@ -29,22 +36,22 @@ token 行合并计算，变长 attention 仍逐 query 执行。历史第四阶�
 在仓库根目录执行：
 
 ```bash
-python3 -m unittest discover -s examples/serving_scheduler -v
+python3 -m unittest discover -s legacy/serving_scheduler -v
 # 第一阶段默认行为保持：不限制 KV 容量
-python3 examples/serving_scheduler/benchmark.py --scenario mixed --batch-size 2
-python3 examples/serving_scheduler/benchmark.py --scenario staggered --trace
+python3 legacy/serving_scheduler/benchmark.py --scenario mixed --batch-size 2
+python3 legacy/serving_scheduler/benchmark.py --scenario staggered --trace
 # 第二阶段：4 blocks，每 block 4 token slots
-python3 examples/serving_scheduler/benchmark.py --scenario kv_pressure --batch-size 3 --kv-capacity-blocks 4 --kv-block-size 4 --kv-policy wait --trace
-python3 examples/serving_scheduler/benchmark.py --scenario kv_pressure --batch-size 3 --kv-capacity-blocks 4 --kv-block-size 4 --kv-policy reject --format json
+python3 legacy/serving_scheduler/benchmark.py --scenario kv_pressure --batch-size 3 --kv-capacity-blocks 4 --kv-block-size 4 --kv-policy wait --trace
+python3 legacy/serving_scheduler/benchmark.py --scenario kv_pressure --batch-size 3 --kv-capacity-blocks 4 --kv-block-size 4 --kv-policy reject --format json
 # 零容量：全拒绝，不执行后端
-python3 examples/serving_scheduler/benchmark.py --kv-capacity-blocks 0 --format json
+python3 legacy/serving_scheduler/benchmark.py --kv-capacity-blocks 0 --format json
 # 第三阶段：每轮最多 16 个输入 token，每请求 prefill chunk 最多 8
-python3 examples/serving_scheduler/benchmark.py --scenario long_prefill --batch-size 3 --token-budget 16 --prefill-chunk-size 8 --trace
+python3 legacy/serving_scheduler/benchmark.py --scenario long_prefill --batch-size 3 --token-budget 16 --prefill-chunk-size 8 --trace
 # 不传 token-budget 即保留完整 prefill，便于对照
-python3 examples/serving_scheduler/benchmark.py --scenario long_prefill --batch-size 3 --format json
+python3 legacy/serving_scheduler/benchmark.py --scenario long_prefill --batch-size 3 --format json
 # 模块入口和自定义 JSON 同样可用
-python3 -m examples.serving_scheduler.benchmark --scenario long_prefill --format json
-python3 examples/serving_scheduler/benchmark.py --requests examples/serving_scheduler/requests.json --format json
+python3 -m legacy.serving_scheduler.benchmark --scenario long_prefill --format json
+python3 legacy/serving_scheduler/benchmark.py --requests legacy/serving_scheduler/requests.json --format json
 ```
 
 请求 JSON 是含 request_id、arrival_ms、prompt_tokens、output_tokens 的对象列表。

@@ -14,4 +14,4 @@ public:
     OptimizationResult run(const Model& model) const override;
 };
 
-}  // namespace tinyinfer::optimizer
+} // namespace tinyinfer::optimizer
