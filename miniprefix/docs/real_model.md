@@ -27,7 +27,7 @@ CPU、CUDA 和独立 Transformers 参考都执行 FP32。固定 revision：
 CUDA 使用 MiniPrefix 私有 RAII allocation、cuBLAS handle 和一个 stream，复用项目既有
 CUDA SDK 配置。core 当前没有模型所需 RMSNorm/RoPE/GQA 执行接口，因此暂未统一到
 CudaDeviceRuntime；这是与目标架构的待收敛差异。首版每次 append 同步完成，失败不回退 CPU。
-绑定仍为本地文本 IPC，token event 在 STEP 整体完成后交付；不提供 HTTP 或异步流水。
+绑定使用本地文本 IPC，token event 在 STEP 整体完成后交付。当前可在该接口上启动[本地 HTTP/SSE 服务](../apps/README.md#http-服务)。
 
 ## 准备与运行
 

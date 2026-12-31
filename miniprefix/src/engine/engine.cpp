@@ -1,4 +1,5 @@
 #include "miniprefix/engine.h"
+#include "sampling.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -37,6 +38,10 @@ void Engine::submit(Request request) {
         throw std::runtime_error("engine failed; create a new engine");
     const auto now = now_();
     prune_history(now);
+    const auto& options = request.generation;
+    if (!(options.temperature >= 0 && options.temperature <= 2 && options.top_p >= 0 &&
+          options.top_p <= 1))
+        throw std::invalid_argument("invalid temperature or top_p");
     if (request.id.empty() || seen_.count(request.id) || request.prompt_token_ids.empty() ||
         request.generation.max_new_tokens < 1 ||
         request.prompt_token_ids.size() + std::uint64_t(request.generation.max_new_tokens) >
@@ -196,6 +201,10 @@ bool Engine::step() {
             auto begin = state.request.prompt_token_ids.begin() + state.prefilled;
             return std::vector<TokenId>(begin, begin + count);
         };
+        auto needs_logits = [](const State& state, std::size_t count) {
+            return state.request.generation.samples() &&
+                   state.prefilled + count >= state.request.prompt_token_ids.size();
+        };
         for (std::size_t i = 0; i < order.size() && plan.has_budget(); ++i) {
             const auto& work = order[i];
             auto& s = active_[work.active_index];
@@ -219,6 +228,7 @@ bool Engine::step() {
                     if (i + 1 < order.size() && (packed || work.phase == SchedulePhase::Decode)) {
                         auto probe = plan;
                         std::vector<BatchInput> chunks;
+                        std::size_t first_sample = order.size();
                         bool staged = false;
                         for (std::size_t j = i; j < order.size() && probe.has_budget(); ++j) {
                             // A shortened group must not probe/execute across an
@@ -259,6 +269,8 @@ bool Engine::step() {
                             const auto count = probe.take_input(
                                 phase,
                                 candidate.request.prompt_token_ids.size() - candidate.prefilled);
+                            if (needs_logits(candidate, count))
+                                first_sample = std::min(first_sample, j);
                             chunks.push_back({candidate.request.id,
                                               input_for(candidate, phase, count),
                                               phase == SchedulePhase::Decode});
@@ -270,7 +282,8 @@ bool Engine::step() {
                             chunks.resize(selected);
                             group_end = i + selected;
                             if (selected > 1)
-                                results = runner_->append_generation_batch(chunks);
+                                results = runner_->append_generation_batch(
+                                    chunks, first_sample < group_end);
                             if (results && results->size() != chunks.size())
                                 throw std::runtime_error("invalid batch arity");
                         }
@@ -280,8 +293,10 @@ bool Engine::step() {
                 const auto count =
                     plan.take_input(work.phase, r.prompt_token_ids.size() - s.prefilled);
                 auto result = results ? std::move((*results)[i - group_begin])
-                                      : runner_->append_scheduled(
-                                            r.id, input_for(s, work.phase, count), work.phase);
+                                      : runner_->append_scheduled(r.id,
+                                                                  input_for(s, work.phase, count),
+                                                                  work.phase,
+                                                                  needs_logits(s, count));
                 if (prefilling) {
                     s.prefilled += count;
                     step_stats_.prefill_tokens += count;
@@ -296,9 +311,11 @@ bool Engine::step() {
                     for (float v : *logits)
                         if (!std::isfinite(v))
                             throw std::runtime_error("nonfinite model result");
-                    token = static_cast<TokenId>(std::max_element(logits->begin(), logits->end()) -
-                                                 logits->begin());
+                    token = sampling::select(
+                        *logits, r.generation, r.generation.samples() ? sampling::uniform() : 0);
                 } else {
+                    if (r.generation.samples())
+                        throw std::runtime_error("sampling requires logits");
                     token = std::get<TokenId>(result);
                     if (token < 0 || token >= runner_->config().vocabulary)
                         throw std::runtime_error("invalid sampled token");

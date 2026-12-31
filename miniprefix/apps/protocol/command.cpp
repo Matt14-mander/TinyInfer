@@ -22,21 +22,24 @@ Command parse(const std::string& line) {
     std::istringstream in(line);
     std::string op;
     in >> op;
-    if (op == "SUBMIT" || op == "SUBMIT_TIMEOUT") {
+    if (op == "SUBMIT" || op == "SUBMIT_TIMEOUT" || op == "SUBMIT_SAMPLE") {
         int id = integer(in), limit = integer(in), eos = integer(in);
-        int timeout = op == "SUBMIT_TIMEOUT" ? integer(in) : 0;
+        int timeout = op == "SUBMIT" ? 0 : integer(in);
         if (timeout < 0)
             throw std::invalid_argument("invalid timeout");
+        Command c{Kind::Submit};
+        auto& generation = c.request.generation;
+        if (op == "SUBMIT_SAMPLE" && !(in >> generation.temperature >> generation.top_p))
+            throw std::invalid_argument("missing temperature or top_p");
         int count = integer(in);
         if (id < 1 || limit < 1)
             throw std::invalid_argument("invalid request");
-        Command c{Kind::Submit};
         c.request.id = std::to_string(id);
         c.request.prompt_token_ids = tokens(in, count);
-        c.request.generation.max_new_tokens = limit;
+        generation.max_new_tokens = limit;
         c.request.timeout_ms = timeout;
         if (eos >= 0)
-            c.request.generation.eos_token_id = eos;
+            generation.eos_token_id = eos;
         else if (eos != -1)
             throw std::invalid_argument("invalid EOS");
         return c;

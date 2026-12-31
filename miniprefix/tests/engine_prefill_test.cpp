@@ -1,3 +1,4 @@
+#include "../src/engine/sampling.h"
 #include "miniprefix/engine.h"
 #include <cassert>
 #include <cstddef>
@@ -13,6 +14,23 @@ static_assert(offsetof(RunnerStats, device_weight_bytes) == 4 * sizeof(std::size
               "preserve device field offset");
 static_assert(offsetof(RunnerStats, kv_block_tokens) == 11 * sizeof(std::size_t),
               "preserve KV field offset");
+void sampling_probabilities() {
+    // A grid of fixed draws avoids flaky distribution tests. The large offset
+    // also checks that temperature scaling does not overflow the softmax.
+    const std::vector<float> logits{1000, 999, 998};
+    auto counts = [&](double temperature, double top_p) {
+        GenerationOptions options{1, std::nullopt, temperature, top_p};
+        std::vector<int> bins(3);
+        for (int i = 0; i < 1000; ++i)
+            ++bins.at(sampling::select(logits, options, (i + 0.5) / 1000));
+        return bins;
+    };
+    assert(counts(0, 1)[0] == 1000 && counts(1, 0)[0] == 1000);
+    assert(counts(1, 1) == std::vector<int>({665, 245, 90}));
+    assert(counts(0.5, 1)[0] == 867);
+    assert(counts(1, 0.8) == std::vector<int>({731, 269, 0}));
+    assert(counts(1, 0.6)[0] == 1000);
+}
 void stats_mapping() {
     RunnerStats stats;
     stats.device_weight_bytes = 123;
@@ -47,7 +65,8 @@ public:
     std::vector<SchedulePhase> phases;
     GenerationResult append_scheduled(const RequestId& id,
                                       const std::vector<TokenId>& tokens,
-                                      SchedulePhase phase) override {
+                                      SchedulePhase phase,
+                                      bool) override {
         phases.push_back(phase);
         return append_generation(id, tokens);
     }
@@ -743,6 +762,7 @@ void waiting_age_and_service() {
     assert(e.poll_events().size() == 14);
 }
 int main() {
+    sampling_probabilities();
     joint_timeout_and_rollback();
     waiting_age_and_service();
     dynamic_suffix_budget();

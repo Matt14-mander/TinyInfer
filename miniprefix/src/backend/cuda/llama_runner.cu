@@ -371,7 +371,9 @@ public:
         return append_group<float, std::vector<float>>(inputs);
     }
     std::optional<std::vector<GenerationResult>>
-    append_generation_batch(const std::vector<BatchInput>& inputs) override {
+    append_generation_batch(const std::vector<BatchInput>& inputs, bool require_logits) override {
+        if (require_logits)
+            return ModelRunner::append_generation_batch(inputs, true);
         return append_group<TokenId, GenerationResult>(inputs);
     }
     template <class T, class Row>

@@ -8,6 +8,23 @@ from miniprefix.bindings.python.client import NativeEngine
 
 
 class WorkerOptionsTests(unittest.TestCase):
+    def test_sampling_protocol_and_greedy_compatibility(self):
+        with patch.object(NativeEngine, "_start", return_value=True):
+            engine = NativeEngine("worker", "model")
+        engine.eos = 2
+        with patch.object(engine, "_command") as command:
+            engine.submit("plain", [5], 3)
+            command.assert_called_with(["SUBMIT", 1, 3, 2, 1, 5])
+            engine.submit("timed", [5], 3, timeout_ms=10, temperature=0.5, top_p=0)
+            command.assert_called_with(["SUBMIT_TIMEOUT", 2, 3, 2, 10, 1, 5])
+            engine.submit("sample", [5], 3, timeout_ms=10, temperature=0.5, top_p=0.9)
+            command.assert_called_with(["SUBMIT_SAMPLE", 3, 3, 2, 10, 0.5, 0.9, 1, 5])
+            for options in (dict(temperature=float("nan")), dict(temperature=2.1),
+                            dict(top_p=True), dict(top_p=-1), dict(top_p=float("inf"))):
+                with self.assertRaises(ValueError):
+                    engine.submit("invalid", [5], **options)
+            self.assertEqual(command.call_count, 3)
+
     def test_text_cli_forwards_only_explicit_worker_options(self):
         cli = ["--worker", "worker", "--model-dir", "model", "--prompt", "hello", "--json"]
         self.assertEqual(parse_args(cli)[1], {})

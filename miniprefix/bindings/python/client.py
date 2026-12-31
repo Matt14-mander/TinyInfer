@@ -11,6 +11,12 @@ CPU_POLICIES = ("blocking", "adaptive")
 LATENCY_POLICIES = ("fixed", "dynamic", "joint", "auto")
 
 
+def validate_sampling(temperature, top_p):
+    for name, value, upper in (("temperature", temperature, 2), ("top_p", top_p, 1)):
+        if type(value) not in (float, int) or not 0 <= value <= upper:
+            raise ValueError(f"{name} must be a number between 0 and {upper}")
+
+
 def _legacy_launch(worker, options, cuda_graphs):
     """Translate named settings for paired benchmarks against older v3 workers."""
     policy = options["cpu_policy"]
@@ -140,7 +146,9 @@ class NativeEngine:
         while self.history and (len(self.history)>self.history_capacity or now>=self.history[0][1]):
             key,_=self.history.popleft();self.ids.pop(key,None)
 
-    def submit(self, request_id, prompt_tokens, max_new_tokens=32, eos_token_id="model", timeout_ms=0):
+    def submit(self, request_id, prompt_tokens, max_new_tokens=32, eos_token_id="model", timeout_ms=0,
+               *, temperature=0.0, top_p=1.0):
+        validate_sampling(temperature, top_p)
         self._prune_history()
         if request_id in self.ids:
             raise ValueError("duplicate request ID")
@@ -153,7 +161,12 @@ class NativeEngine:
         handle = self.next_handle
         if handle>2147483647:raise RuntimeError("native handle space exhausted; open a new session")
         eos = self.eos if eos_token_id == "model" else -1 if eos_token_id is None else eos_token_id
-        fields=(["SUBMIT_TIMEOUT",handle,max_new_tokens,eos,timeout_ms] if timeout_ms else ["SUBMIT",handle,max_new_tokens,eos])
+        if temperature and top_p:
+            fields = ["SUBMIT_SAMPLE", handle, max_new_tokens, eos, timeout_ms, temperature, top_p]
+        elif timeout_ms:
+            fields = ["SUBMIT_TIMEOUT", handle, max_new_tokens, eos, timeout_ms]
+        else:
+            fields = ["SUBMIT", handle, max_new_tokens, eos]
         self._command(fields+[len(prompt_tokens)]+prompt_tokens)
         self.next_handle+=1
         self.ids[request_id] = handle

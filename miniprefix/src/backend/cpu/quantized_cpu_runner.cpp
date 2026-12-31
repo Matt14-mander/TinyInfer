@@ -223,7 +223,8 @@ public:
 
     GenerationResult append_scheduled(const RequestId& id,
                                       const std::vector<TokenId>& tokens,
-                                      SchedulePhase phase) override {
+                                      SchedulePhase phase,
+                                      bool) override {
         switch (phase) {
         case SchedulePhase::Prefill:
             return forward(id, tokens, cpu::AppendMode::Prefill);

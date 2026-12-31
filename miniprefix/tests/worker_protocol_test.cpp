@@ -9,6 +9,9 @@ namespace {
 void parsing() {
     auto timed = protocol::parse("SUBMIT_TIMEOUT 1 2 -1 10 1 3");
     assert(timed.request.timeout_ms == 10);
+    auto sampled = protocol::parse("SUBMIT_SAMPLE 1 2 -1 10 0.75 0.9 1 3");
+    assert(sampled.request.timeout_ms == 10 && sampled.request.generation.temperature == 0.75 &&
+           sampled.request.generation.top_p == 0.9 && sampled.request.prompt_token_ids[0] == 3);
     bool rejected = false;
     try {
         protocol::parse("SUBMIT_TIMEOUT 1 2 -1 -1 1 3");
@@ -29,6 +32,7 @@ void parsing() {
         {"SUBMIT 1 1 -2 0", "invalid token count"},
         {"SUBMIT 1 1 -2 1", "missing integer"},
         {"SUBMIT 1 1 -2 1 0", "invalid EOS"},
+        {"SUBMIT_SAMPLE 1 1 -1 0 0.5", "missing temperature or top_p"},
         {"FORWARD 0 0", "invalid token count"},
         {"REUSE 0 1", "missing integer"},
         {"REUSE 0 1 0", "invalid diagnostic sequence"},
@@ -188,6 +192,17 @@ void transcript() {
     protocol::serve(engine, query, reply);
     assert(reply.str() == "OK 0 0 0\nOK 0 0\nOK\nOK 0 0 0 0 0\nOK\nERROR invalid timing flag\n");
 }
+void sampling_wire() {
+    Engine engine(std::make_unique<Runner>(), {2, 4, 4, 16});
+    std::istringstream in("SUBMIT_SAMPLE 1 2 -1 0 2.1 1 1 3\n"
+                          "SUBMIT_SAMPLE 1 2 -1 0 1 -0.1 1 3\n"
+                          "SUBMIT_SAMPLE 1 2 2 0 1 0.1 1 3\nSTEP\n");
+    std::ostringstream out;
+    protocol::serve(engine, in, out);
+    assert(out.str() == "ERROR invalid temperature or top_p\nERROR invalid temperature or top_p\n"
+                        "OK\nOK 1 1 2 0\n");
+    assert(engine.idle() && !engine.failed());
+}
 void scheduling_stats_wire() {
     EngineConfig cfg{8, 8, 8, 16};
     cfg.auto_latency = true;
@@ -256,6 +271,7 @@ void diagnostics_reject_failed_engine() {
 }
 } // namespace
 int main() {
+    sampling_wire();
     scheduling_stats_wire();
     parsing();
     encoding();

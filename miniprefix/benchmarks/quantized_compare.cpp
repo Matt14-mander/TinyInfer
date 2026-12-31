@@ -69,9 +69,11 @@ public:
     std::vector<float> append(const RequestId& id, const Tokens& t) override {
         return inner->append(id, t);
     }
-    GenerationResult
-    append_scheduled(const RequestId& id, const Tokens& t, SchedulePhase phase) override {
-        auto result = inner->append_scheduled(id, t, phase);
+    GenerationResult append_scheduled(const RequestId& id,
+                                      const Tokens& t,
+                                      SchedulePhase phase,
+                                      bool require_logits) override {
+        auto result = inner->append_scheduled(id, t, phase, require_logits);
         last[id] = std::get<std::vector<float>>(result);
         return result;
     }

@@ -1,0 +1,2 @@
+# HTTP layer only. Use the tokenizer environment from tools/requirements-reference.txt.
+aiohttp>=3.9,<4

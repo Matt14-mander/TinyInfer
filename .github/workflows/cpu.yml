@@ -48,6 +48,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Test HTTP and SSE without model weights
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv build-http-env
+          build-http-env/bin/python -m pip install -r miniprefix/apps/requirements-serve.txt
+          build-http-env/bin/python -m unittest miniprefix.tests.test_serve -v
       - name: Configure CPU and MiniPrefix
         run: cmake -S . -B build-ci ${{ matrix.configure }} ${{ env.CPU_OPTIONS }}
       - name: Build

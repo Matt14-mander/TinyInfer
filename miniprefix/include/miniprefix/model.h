@@ -124,14 +124,17 @@ public:
                                                const std::vector<TokenId>& tokens) {
         return append(id, tokens);
     }
-    // Single scheduled row, including fallback from a declined batch.
-    // Keep accelerated generation (e.g. CUDA token-only output) by default.
-    virtual GenerationResult
-    append_scheduled(const RequestId& id, const std::vector<TokenId>& tokens, SchedulePhase) {
+    // Sampling requires logits. Greedy generation can return only the selected ID.
+    virtual GenerationResult append_scheduled(const RequestId& id,
+                                              const std::vector<TokenId>& tokens,
+                                              SchedulePhase,
+                                              bool require_logits = false) {
+        if (require_logits)
+            return append(id, tokens);
         return append_generation(id, tokens);
     }
     virtual std::optional<std::vector<GenerationResult>>
-    append_generation_batch(const std::vector<BatchInput>&);
+    append_generation_batch(const std::vector<BatchInput>&, bool require_logits = false);
     virtual void release(const RequestId&) = 0;
     virtual void clear() = 0;
     virtual RunnerStats stats() const = 0;

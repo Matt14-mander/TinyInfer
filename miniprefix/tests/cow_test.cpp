@@ -986,12 +986,12 @@ void packed_prefill(bool cuda) {
 }
 void generation_results(bool cuda) {
     auto w = weights();
-    auto make = [&]() {
+    auto make = [&](KvCacheConfig kv = {4, 32, 16}) {
 #ifdef MINIPREFIX_ENABLE_CUDA
         if (cuda)
-            return make_cuda_runner(w, 32, {4, 32, 16});
+            return make_cuda_runner(w, 32, kv);
 #endif
-        return make_cpu_runner(w, 32, {4, 32, 16});
+        return make_cpu_runner(w, 32, kv);
     };
     auto runner = make();
     auto oracle = make_cpu_runner(w, 32, {4, 32, 16});
@@ -1032,6 +1032,21 @@ void generation_results(bool cuda) {
     same(runner->append("a", {3}), oracle->append("a", {3}));
     runner->clear();
     assert(runner->stats().kv_live_blocks == 0);
+
+    // A mixed batch needs logits for sampling. The last decode runs alone.
+    // Disable prefix lookups, which otherwise separate the two CUDA prefills.
+    Engine engine(make({4, 32, 0}), {2, 8, 4, 32});
+    engine.submit({"greedy", {1, 2}, {1, std::nullopt}});
+    engine.submit({"sample", {1, 2}, {2, std::nullopt, 0.8, 1e-6}});
+    assert(engine.step() && engine.step() && !engine.failed() && engine.idle());
+    auto events = engine.poll_events();
+    assert(events.size() == 3 && events[0].token_id == events[1].token_id &&
+           events[2].finish_reason == FinishReason::Length);
+    if (cuda) {
+        assert(engine.runner().prefill_batch_stats().prefill_batches == 1);
+        assert(engine.runner().stats().logits_downloaded_bytes ==
+               3 * w->config.vocabulary * sizeof(float));
+    }
 
     // The first maximum can be in a higher lane (2 vs 257 in lane 1).
     w->config.vocabulary = 513;

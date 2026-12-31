@@ -7,8 +7,6 @@
 
 namespace miniprefix {
 
-// Initial value contracts, not a runnable Engine API. Validation, scheduling,
-// tokenization and execution are introduced with their respective milestones.
 using TokenId = std::int32_t;
 using RequestId = std::string;
 
@@ -17,7 +15,10 @@ enum class FinishReason { Eos, Length, Cancelled, Error, Timeout };
 struct GenerationOptions {
     std::uint32_t max_new_tokens = 32;
     std::optional<TokenId> eos_token_id = std::nullopt;
-    // M1-M4 use greedy decoding. Sampling options belong here when supported.
+    double temperature = 0.0, top_p = 1.0;
+    bool samples() const {
+        return temperature > 0 && top_p > 0;
+    }
 };
 
 struct Request {

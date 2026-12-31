@@ -19,7 +19,7 @@ shutdown 按 active、waiting 顺序终结；若某个 release 抛异常，已�
 `failed()` 为只读状态，worker 也据此拒绝绕过 Engine 的诊断调用；统计仍可查询，
 shutdown 可以重试全局清理。
 
-负责 RequestState、事件队列、生成迭代、Greedy 采样、EOS/长度结束、取消、失败与
+负责 RequestState、事件队列、生成迭代、Greedy 与温度/Top-p 采样、EOS/长度结束、取消、失败与
 shutdown。持有请求已提交 token 与时间戳，协调 Scheduler、KVManager 和 ModelRunner。
 恢复 KV 不改变已提交输出；内存回收等待设备 completion。
 

@@ -8,7 +8,10 @@ TinyInfer 是一个用 C++17 实现的单机 **LLM 推理与 Serving 引擎**。
 
 ```mermaid
 flowchart TB
-    client["文本 CLI / Python NativeEngine"] <-->|本地 IPC| worker["C++ Worker"]
+    http["OpenAI 客户端"] <-->|HTTP / SSE| api["aiohttp · Chat Completions"]
+    api <--> client["Python NativeEngine"]
+    cli["文本 CLI"] <--> client
+    client <-->|本地 IPC| worker["C++ Worker"]
     worker <-->|请求与 token 事件| engine["MiniPrefix Engine<br/>等待队列 · 活跃请求 · 生命周期"]
     engine <-->|负载与调度计划| scheduler["Scheduler<br/>准入 · Decode 优先 · 分块预算"]
     engine <-->|输入行与生成结果| runner["ModelRunner"]
@@ -31,7 +34,7 @@ flowchart TB
 | `cuda-fp16` | FP16 权重与矩阵输入，FP32 累加 | FP16 设备分页 | 支持 | 可选 |
 | `cuda-bf16` | BF16 权重与矩阵输入，FP32 累加 | FP16 设备分页 | 支持 | 可选 |
 
-表中的前缀缓存默认关闭。Serving 通过本地 Worker 和 Python IPC 提供，支持 Greedy 生成、EOS 与长度终止、取消和超时。当前限单机 CPU 或单 GPU，尚未提供 HTTP 服务、自动会话存储或抢占重算。
+表中的前缀缓存默认关闭。单机 CPU 或单 GPU 可通过 Python IPC 或 [OpenAI 兼容 HTTP 服务](miniprefix/apps/README.md#http-服务)接收请求。客户端每轮提交完整对话，服务支持贪心解码、温度与 Top-p 采样、流式输出和断连取消。当前没有自动会话存储或抢占重算。
 
 ## 核心特性
 
@@ -40,7 +43,7 @@ flowchart TB
 - **精确前缀缓存（Prefix Cache）**沿完整历史匹配最长公共前缀，命中可停在页内。已复用的 token 不占本轮计算预算。即使提示完全相同，也会保留最后一个 token 重算 logits。[匹配与淘汰](miniprefix/docs/partial_prefix_cache.md)
 - **CPU W8A8 算子**将多个请求的投影合并为逐层批量 GEMM，支持 AVX-VNNI 微内核。Attention 按请求和 GQA 查询头并行，每个请求保留独立的位置与历史。[批量 Decode](docs/benchmarks/cpu-batched-decode/README.md) · [分段 Attention](docs/benchmarks/segmented-attention/README.md)
 - **共享 CPU 线程池**允许多个独立的 `DecodeContext` 并发提交投影和 Attention 任务。提交线程计入池的并行上限，空闲线程可立即接手其他请求。支持 Linux 绑核与 macOS QoS 偏好。[调度机制与并发实测](docs/benchmarks/shared-thread-pool/README.md)
-- **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。生成时 GPU 直接选取 token，每个输出行只回传一个 ID。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
+- **CUDA 混合批次**将 Prefill 和 Decode 的 token 行合并给 cuBLAS 做矩阵乘法，因果 Attention 按各自页表寻址。纯贪心批次在 GPU 选取 token，每个输出行只回传一个 ID。需要随机采样的批次回传 FP32 logits 到 C++ 引擎。[混合批次](miniprefix/docs/acceptance/packed-prefill-review.md) · [GPU Greedy](miniprefix/docs/acceptance/gpu-greedy.md)
 - **CUDA 混合精度**在加载时转换权重，通过 `cublasGemmEx` 执行投影和输出头。残差、RoPE、在线 Softmax 与 logits 保留 FP32。两条半精度路径共用 FP16 分页 KV，页数相同时，KV 预留空间和等长尾页复制量都减半。[精度分工与 Tensor Core 验证](miniprefix/docs/cuda_precision.md)
 - **CUDA Graph Decode** 可按批量大小缓存并重放前向计算。每步更新 token、位置和页表地址，支持请求换序、跨页写入和共享尾页 COW。通过 `--cuda-graphs` 开启。[捕获边界与 CUPTI 实测](miniprefix/docs/cuda_decode_graphs.md)
 
@@ -137,6 +140,17 @@ python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_wo
 ```
 
 输出包含 `text`、`ttft_ms`、`token_times_ms` 和 `stats`。CPU 示例可追加 `--threads 2 --affinity performance-first --cpu-policy adaptive`。线程数包含调用线程。FP32 默认 1 线程，W8A8 默认 4 线程，均默认不绑核。参见 [Worker 参数与 Python 配置](miniprefix/apps/README.md)。
+
+在同一 Python 环境中启动本地对话服务，然后从另一终端请求流式输出。完整的 [OpenAI SDK 示例和参数说明](miniprefix/apps/README.md#http-服务)列出了支持的字段。
+
+```sh
+python -m pip install -r miniprefix/apps/requirements-serve.txt
+python -m miniprefix.apps.serve --worker build-serve/miniprefix/miniprefix_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cpu-w8a8-paged --threads 4
+```
+
+```sh
+curl -N http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"miniprefix","messages":[{"role":"user","content":"What is the capital of France?"}],"stream":true,"temperature":0.7,"top_p":0.9,"max_tokens":32}'
+```
 
 使用 CUDA Toolkit 12.0+ 时，在配置命令中追加 `-DTINYINFER_ENABLE_CUDA=ON` 并重新构建。以下示例使用 FP16（计算能力 ≥ 7.0）。同一份模型可切换到 `cuda-bf16`（≥ 8.0）或 `cuda`（FP32）。
 

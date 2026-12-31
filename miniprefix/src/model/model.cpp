@@ -2,7 +2,7 @@
 
 namespace miniprefix {
 std::optional<std::vector<GenerationResult>>
-ModelRunner::append_generation_batch(const std::vector<BatchInput>& inputs) {
+ModelRunner::append_generation_batch(const std::vector<BatchInput>& inputs, bool) {
     // Avoid allocating the wrapper after KV publication.
     std::vector<GenerationResult> result;
     result.reserve(inputs.size());

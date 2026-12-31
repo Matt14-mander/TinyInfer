@@ -30,6 +30,59 @@ with NativeEngine("build-serve/miniprefix/miniprefix_worker",
         print(event)
 ```
 
+## HTTP 服务
+
+从仓库根目录启动。使用[准备模型](../docs/real_model.md#准备与运行)的 Python 环境（3.9+），
+重新编译 Worker 以支持采样，在 Windows 上给 Worker 路径加 `.exe`。
+
+```sh
+python -m pip install -r miniprefix/apps/requirements-serve.txt
+python -m miniprefix.apps.serve --worker build-serve/miniprefix/miniprefix_worker \
+  --model-dir build-miniprefix-models/smollm2-135m-instruct \
+  --backend cpu-w8a8-paged --threads 4 --batch-size 2 --prefix-cache-blocks 32
+```
+
+默认监听 `127.0.0.1:8000`，可用 `--host`、`--port` 和 `--served-model-name` 指定地址和模型名。
+服务没有鉴权，仅适合本地或受信任的环境。CUDA 可换用 `miniprefix_cuda_worker` 和
+`--backend cuda-fp16 --cuda-graphs`，去掉 CPU 专用的 `--threads`。
+
+从另一终端运行以下示例。调用端需要 `openai` Python 包，SDK 使用的密钥是本地占位值。
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="local")
+stream = client.chat.completions.create(
+    model="miniprefix",
+    messages=[{"role": "user", "content": "What is the capital of France?"}],
+    temperature=0.7, top_p=0.9, max_tokens=32, stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+print()
+```
+
+`POST /v1/chat/completions` 实现单模型、单候选文本对话。每轮提供完整的 `messages`，
+支持 `system`、`user` 和 `assistant` 角色，`content` 为字符串。工具调用、多模态和自定义停止串均未实现。
+
+| 字段 | 默认值 | 规则 |
+| --- | --- | --- |
+| `model` | 必填 | 与启动时的模型名匹配，默认名为 `miniprefix` |
+| `max_tokens` 或 `max_completion_tokens` | 32 | 正整数。模板化后的输入长度加输出上限不能超过 `--context` |
+| `temperature` | 1 | 0–2，设为 0 时贪心解码 |
+| `top_p` | 1 | 0–1，保留累计概率达到阈值的最小候选集。0 取最大值，1 保留全部 |
+| `stream` | `false` | 默认返回带 `usage` 的 JSON。开启后依次发送角色、文本增量、`stop` 或 `length` 结束帧和 `data: [DONE]` |
+
+所有连接共享一个 `NativeEngine`。同一时刻仅一个任务读写 Worker 管道，按请求 ID 分发每次
+`step()` 的事件。客户端断开后，在当前步骤结束时取消仍在排队或生成的请求。参数错误返回
+400，未知模型返回 404，队列或事件容量耗尽返回 429。生成失败在发送响应头前返回 503，
+已经开始的 SSE 流则发送错误事件并结束。
+
+Python 直接调用 `engine.submit(..., temperature=0.7, top_p=0.9)` 可使用同一采样路径。
+为兼容现有调用，`NativeEngine.submit` 的默认温度保留为 0。纯贪心 CUDA 批次只下载选中的 ID。
+批次中若有一行需要随机采样，Worker 会下载该批次的 FP32 logits，由 C++ 在主机侧完成采样，
+Python 仍只接收 token 事件。
+
 ## 配置与默认值
 
 | 选项 | 默认值 | 含义 |
@@ -72,6 +125,9 @@ macOS 使用 QoS 偏好，由系统分配具体核心。显式选择的核或调
 - session：分发命令，逐行捕获异常、编码错误并 flush；QUIT 成功时立即返回，EOF
   不额外提交 shutdown，资源清理由 Engine 析构负责。
 
+温度采样增加 `SUBMIT_SAMPLE id limit eos timeout_ms temperature top_p count tokens...`。
+贪心请求仍使用 `SUBMIT` 或 `SUBMIT_TIMEOUT`，旧版 Worker 收到新命令会报错。
+
 保持现有协议宽松规则：忽略尾随字段，沿用流式整数解析；CACHE/RELEASE/CANCEL 的 ID
 校验仍由下游处理。事件不额外编码 error_message，错误文本、字段顺序、握手版本不变。
 Engine 进入 failed 后，FORWARD/REUSE/CACHE/RELEASE/CLEAR_PREFIX 也拒绝执行，避免
@@ -80,6 +136,5 @@ Engine 进入 failed 后，FORWARD/REUSE/CACHE/RELEASE/CLEAR_PREFIX 也拒绝执
 差分证据见 [CPU](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/worker-protocol-cpu.json) 与
 [CUDA](https://github.com/Matt14-mander/TinyInfer/blob/benchmarks-archive-v1/miniprefix/docs/acceptance/worker-protocol-cuda.json)，使用 tools/verify_worker_protocol.py 复现。
 
-首批入口为本地单模型 CLI：显式配置/权重/tokenizer 路径，Greedy 文本或 token 输入，
-token 事件流与独立统计输出。CLI 调用同一个 Engine，不自行做 batching/KV 分配。
-网络协议、鉴权、多用户服务和部署在 M4 基线之后另行规划。
+HTTP 与 CLI 入口共用 Worker 参数和原生调度器。无需权重即可使用
+`python -m unittest miniprefix.tests.test_serve -v` 运行本地 HTTP/SSE 回归。

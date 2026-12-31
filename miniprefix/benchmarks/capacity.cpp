@@ -81,8 +81,8 @@ struct Probe final : ModelRunner {
         return inner->supports_packed_prefill();
     }
     std::optional<std::vector<GenerationResult>>
-    append_generation_batch(const std::vector<BatchInput>& in) override {
-        return inner->append_generation_batch(in);
+    append_generation_batch(const std::vector<BatchInput>& in, bool require_logits) override {
+        return inner->append_generation_batch(in, require_logits);
     }
     std::size_t batch_prefix_size(const std::vector<BatchInput>& in) override {
         return inner->batch_prefix_size(in);
