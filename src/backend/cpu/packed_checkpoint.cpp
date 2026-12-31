@@ -1,4 +1,5 @@
 #include "packed_checkpoint.h"
+#include "tinyinfer/model/mpfx_reader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -364,7 +365,10 @@ static void export_packed(const std::string& source,
                           bool segmented = false) {
     check_platform();
     check_options(o.int8);
-    const auto model = mpfx::ModelWeights::load(source);
+    mpfx::ModelReader reader(source);
+    if (reader.config().qkv_bias)
+        throw std::invalid_argument("MPFQ cannot store QKV bias; use online MPFX packing");
+    const auto model = reader.load();
     const auto& c = model->config;
     const bool k4 = o.layout == WeightLayout::Int4K4;
     if (k4) {

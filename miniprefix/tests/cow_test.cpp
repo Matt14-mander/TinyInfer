@@ -1077,10 +1077,26 @@ void generation_results(bool cuda) {
     }
 }
 #ifdef MINIPREFIX_ENABLE_CUDA
+void add_qwen_bias(ModelWeights& model) {
+    auto& config = model.config;
+    config.qkv_bias = true;
+    for (int i = 0; i < config.layers; ++i) {
+        for (char proj : {'q', 'k', 'v'}) {
+            const int width = proj == 'q' ? config.hidden : config.kv_width();
+            tinyinfer::Tensor bias({width});
+            for (int j = 0; j < width; ++j)
+                bias.at(j) = 0.25f * std::sin(float(j + proj + i));
+            model.tensors.emplace("model.layers." + std::to_string(i) + ".self_attn." + proj +
+                                      "_proj.bias",
+                                  std::move(bias));
+        }
+    }
+}
 void cuda_weight_binding() {
     for (bool tied : {false, true}) {
         auto model = weights();
         if (tied) {
+            add_qwen_bias(*model);
             model->config.tied = true;
             model->tensors.erase("lm_head.weight");
             // The synthetic model normally reserves the last row for failure injection.
@@ -1237,11 +1253,12 @@ void cuda_mixed_precision() {
             for (int i = 0; i < model->config.hidden; ++i)
                 embedding.at({15, i}) = 0.0F;
             if (tied) {
+                add_qwen_bias(*model);
                 model->config.tied = true;
                 model->tensors.erase("lm_head.weight");
             }
-            // The tied head is uploaded in transposed layout alongside the embedding.
-            std::size_t elements = tied ? embedding.numel() : 0;
+            // The tied head shares the existing device embedding.
+            std::size_t elements = 0;
             for (const auto& entry : model->tensors)
                 elements += entry.second.numel();
             auto cpu = make_cpu_runner(model, 32, {4, 32, 0});

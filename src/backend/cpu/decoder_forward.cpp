@@ -313,6 +313,11 @@ void DecodeContext::forward_chunk(DecodeContext& sequence,
             project(Projection::Key, normalized, layer.key, key_rows);
             project(Projection::Value, normalized, layer.value, value_rows);
         }
+        if (layer.bias) {
+            ops::add_out(projection, projection, layer.bias->query);
+            ops::add_out(key_rows, key_rows, layer.bias->key);
+            ops::add_out(value_rows, value_rows, layer.bias->value);
+        }
         timer.finish(&DecodeProfile::qkv_ns);
         auto attend_chunk = [&](DecodeContext& ctx,
                                 std::int64_t position,

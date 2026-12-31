@@ -325,7 +325,9 @@ bool Engine::step() {
                 runner_->cache_prefix(r.id);
                 s.output.push_back(token);
                 std::optional<FinishReason> finish;
-                if (r.generation.eos_token_id && token == *r.generation.eos_token_id)
+                const auto& config = runner_->config();
+                const auto eos = r.generation.eos_token_id;
+                if (eos && (token == *eos || (*eos == config.eos && token == config.secondary_eos)))
                     finish = FinishReason::Eos;
                 else if (s.output.size() == r.generation.max_new_tokens)
                     finish = FinishReason::Length;

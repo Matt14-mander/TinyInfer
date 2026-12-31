@@ -16,10 +16,11 @@ inline void fixture(const char* path,
                     bool dense = false,
                     bool wide = false,
                     int wide_vocab = 128,
-                    int context = 4) {
+                    int context = 4,
+                    bool qkv_bias = false) {
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.write("MPFX0001", 8);
+    out.write(qkv_bias ? "MPFX0002" : "MPFX0001", 8);
     const int layers = wide ? 2 : 1;
     const int h = wide ? 128 : 2, f = wide ? 192 : 3, vocab = wide ? wide_vocab : 3;
     const int heads = wide ? 2 : 1;
@@ -28,7 +29,9 @@ inline void fixture(const char* path,
     write(out, 0.5f);
     write(out, 100.f);
     write<std::uint32_t>(out, tied);
-    write<std::uint32_t>(out, 9 * layers + (tied ? 2 : 3));
+    if (qkv_bias)
+        write<std::int32_t>(out, 1);
+    write<std::uint32_t>(out, (qkv_bias ? 12 : 9) * layers + (tied ? 2 : 3));
     auto tensor = [&](const std::string& name,
                       std::initializer_list<int> shape,
                       std::vector<float> values = {}) {
@@ -64,8 +67,16 @@ inline void fixture(const char* path,
         const std::string p = "model.layers." + std::to_string(layer) + ".";
         tensor(p + "input_layernorm.weight", {h}, {1, 1});
         tensor(p + "post_attention_layernorm.weight", {h}, {1, 1});
-        for (auto proj : {"q", "o"})
-            tensor(p + "self_attn." + proj + "_proj.weight", {h, h});
+        tensor(p + "self_attn.q_proj.weight", {h, h});
+        if (qkv_bias && !wide)
+            tensor(p + "self_attn.o_proj.weight", {h, h}, {1, 0, 0, 1});
+        else
+            tensor(p + "self_attn.o_proj.weight", {h, h});
+        if (qkv_bias) {
+            tensor(p + "self_attn.q_proj.bias", {h}, {1, -1});
+            tensor(p + "self_attn.k_proj.bias", {h / heads}, {-1, 1});
+            tensor(p + "self_attn.v_proj.bias", {h / heads}, {0, 1});
+        }
         for (auto proj : {"k", "v"})
             tensor(p + "self_attn." + proj + "_proj.weight", {h, h / heads});
         tensor(p + "mlp.gate_proj.weight", {h, f});

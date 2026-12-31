@@ -59,15 +59,21 @@ MpfxDecoder load_mpfx_decoder(const std::string& path,
         bind(dst + "query_weight", src + "self_attn.q_proj.weight");
         bind(dst + "key_weight", src + "self_attn.k_proj.weight");
         bind(dst + "value_weight", src + "self_attn.v_proj.weight");
+        if (c.qkv_bias) {
+            bind(dst + "query_bias", src + "self_attn.q_proj.bias");
+            bind(dst + "key_bias", src + "self_attn.k_proj.bias");
+            bind(dst + "value_bias", src + "self_attn.v_proj.bias");
+        }
         bind(dst + "out_weight", src + "self_attn.o_proj.weight");
         bind(dst + "gate_weight", src + "mlp.gate_proj.weight");
         bind(dst + "up_weight", src + "mlp.up_proj.weight");
         bind(dst + "down_weight", src + "mlp.down_proj.weight");
     }
-    return {c,
-            DecoderPlan::llama(graph,
-                               {c.heads, c.layers, c.kv_heads},
-                               {limit, c.rms_epsilon, c.rope_theta, layout, int8, int4})};
+    return {
+        c,
+        DecoderPlan::llama(graph,
+                           {c.heads, c.layers, c.kv_heads},
+                           {limit, c.rms_epsilon, c.rope_theta, layout, int8, int4, c.qkv_bias})};
 }
 
 } // namespace tinyinfer::cpu

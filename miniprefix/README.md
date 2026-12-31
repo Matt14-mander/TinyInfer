@@ -1,7 +1,7 @@
 # MiniPrefix
 
 MiniPrefix 是建立在 TinyInfer 之上的原生 LLM 生成引擎，面向单机单 GPU 的学习与实验。
-当前已运行 SmolLM2-135M-Instruct 的 CPU/CUDA 推理闭环，并实现分页 KV、
+已接入 [Qwen2.5-1.5B-Instruct](docs/qwen2.md) 和 SmolLM2-135M-Instruct，并实现分页 KV、
 非整页精确前缀复用、事务式写时复制（COW）及可复核的成本测量。
 
 CUDA Worker 支持 `--backend cuda`（FP32）、`cuda-fp16` 和 `cuda-bf16`。

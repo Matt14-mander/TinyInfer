@@ -101,9 +101,13 @@ public:
     std::map<RequestId, int> positions, creates;
     int clears = 0, flushes = 0;
     bool fail_forward = false, fail_cleanup = false;
-    Runner() {
+    explicit Runner(bool two_eos = false) {
         config_.context = 16;
         config_.vocabulary = 8;
+        if (two_eos) {
+            config_.eos = 1;
+            config_.secondary_eos = 2;
+        }
     }
     const ModelConfig& config() const override {
         return config_;
@@ -203,6 +207,14 @@ void sampling_wire() {
                         "OK\nOK 1 1 2 0\n");
     assert(engine.idle() && !engine.failed());
 }
+void alternative_eos() {
+    Engine engine(std::make_unique<Runner>(true), {1, 4, 4, 16});
+    std::istringstream in("SUBMIT 1 2 1 1 3\nSTEP\nSUBMIT 2 1 -1 1 3\nSTEP\n"
+                          "SUBMIT 3 1 4 1 3\nSTEP\n");
+    std::ostringstream out;
+    protocol::serve(engine, in, out);
+    assert(out.str() == "OK\nOK 1 1 2 0\nOK\nOK 1 2 2 1\nOK\nOK 1 3 2 1\n");
+}
 void scheduling_stats_wire() {
     EngineConfig cfg{8, 8, 8, 16};
     cfg.auto_latency = true;
@@ -271,6 +283,7 @@ void diagnostics_reject_failed_engine() {
 }
 } // namespace
 int main() {
+    alternative_eos();
     sampling_wire();
     scheduling_stats_wire();
     parsing();

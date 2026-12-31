@@ -164,6 +164,11 @@ DecoderWeights::DecoderWeights(const Graph& g,
                             layout,
                             llama ? llama->int8.group_size : PackedMatMulRhs::quant_group,
                             mask);
+        if (llama && llama->qkv_bias)
+            layers.back().bias =
+                DecoderLayer::QkvBias{parameter(g, prefix + "query_bias", {hidden_width()}),
+                                      parameter(g, prefix + "key_bias", {kv_width}),
+                                      parameter(g, prefix + "value_bias", {kv_width})};
         if (layout == WeightLayout::Int4K4) {
             auto& layer = layers.back();
             for (auto* w : {&layer.query,

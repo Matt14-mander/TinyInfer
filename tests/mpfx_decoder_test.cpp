@@ -30,6 +30,29 @@ void check(const tinyinfer::Tensor& result, std::vector<float> expected) {
             throw std::runtime_error("wrong logits");
 }
 
+void qwen_checkpoint() {
+    using namespace tinyinfer::cpu;
+    mpfx_test::fixture(path, true, 1.f, false, false, 128, 4, true);
+    auto model = load_mpfx_decoder(path, 3);
+    if (!model.config.qkv_bias || model.config.secondary_eos != 1)
+        throw std::runtime_error("lost Qwen metadata");
+    // Only V bias contributes to the residual. The output projection is identity.
+    auto ctx = model.plan.create_context();
+    const float a = 1 / std::sqrt(1.5f), b = 1 / std::sqrt(2.5f);
+    check(ctx.prefill({0}), {a, 2 * a, 11 * a});
+    check(ctx.decode(1), {0, 4 * b, 16 * b});
+    auto quant = load_mpfx_decoder(path, 3, WeightLayout::Int8Panel64, {64, false});
+    auto q = quant.plan.create_context();
+    q.enable_w8a8();
+    if (!(std::abs(q.prefill({0}).at(2) - 11 * a) < 0.1f &&
+          std::abs(q.decode(1).at(2) - 16 * b) < 0.1f))
+        throw std::runtime_error("lost Qwen bias during W8A8 packing");
+    rejects<std::invalid_argument>([] { export_int8_mpfx(path, std::string(path) + "q"); });
+    // The bias-free reader must never accept the extended payload.
+    std::fstream(path, std::ios::binary | std::ios::in | std::ios::out).write("MPFX0001", 8);
+    rejects<std::runtime_error>([] { load_mpfx_decoder(path); });
+}
+
 void offline_roundtrip(bool tied) {
     using namespace tinyinfer::cpu;
     mpfx_test::fixture(path, tied, 1.f, true);
@@ -633,6 +656,7 @@ int main() try {
     warmup_window();
     cost_window();
     selection_file();
+    qwen_checkpoint();
     for (bool tied : {true, false}) {
         mpfx_test::fixture(path, tied);
         auto model = load_mpfx_decoder(path, 2);

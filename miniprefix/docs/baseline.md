@@ -46,8 +46,8 @@
 
 分别报告 FP32 device weights、每层 KV 当前/峰值 payload、持久 workspace payload、
 allocation 次数、权重/token/KV H2D 和 logits D2H。它们不包括 cuBLAS/驱动内部内存，
-不等于进程 RSS 或设备总 VRAM 峰值。tied head 当前有单独的 device 矩阵副本，权重
-payload 因此大于 model.mpf 中唯一权重的 payload。
+不等于进程 RSS 或设备总 VRAM 峰值。此历史基线为 tied head 保留了单独的设备矩阵副本。
+当前实现已让输出头与嵌入层共用设备权重，见 [Qwen2.5](qwen2.md)。
 分页版额外报告物理池预留量、live/peak block 数、设备页表与页号 H2D；不能将
 live KV 下降解读为整个预留池显存下降。字段口径见 [分页 KV](paged_kv.md)。
 

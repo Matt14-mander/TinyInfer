@@ -31,12 +31,14 @@ python -m miniprefix.benchmarks.cuda_precision --worker build-mixed/miniprefix/m
 
 ## 从权重到 KV
 
-1. [Runner](../src/backend/cuda/llama_runner.cu) 在加载时逐个转换权重，拒绝转换后非有限的值。共享嵌入模型为输出头额外上传一份转置布局。权重和层绑定在各次前向间复用。
+1. [Runner](../src/backend/cuda/llama_runner.cu) 在加载时逐个转换权重，拒绝转换后非有限的值。共享嵌入模型的输出头通过 cuBLAS 转置参数复用同一份设备权重。权重和层绑定在各次前向间复用。
 2. FP32 使用 `cublasSgemm` 与 `CUBLAS_PEDANTIC_MATH`。混合精度使用 `cublasGemmEx` 和 `CUBLAS_DEFAULT_MATH`。矩阵输入类型为 `CUDA_R_16F` 或 `CUDA_R_16BF`，计算类型为 `CUBLAS_COMPUTE_32F`，输出类型为 `CUDA_R_32F`。此规则覆盖 Q、K、V、O、Gate、Up、Down 和输出头。
 3. 残差、RMSNorm 归约、RoPE 和 [Attention](../src/backend/cuda/attention.cuh) 的在线 Softmax 与加权求和使用 FP32。RMSNorm、Attention、SwiGLU 在写出下一次矩阵输入时完成类型转换。Gate 和 Up 都读完归一化结果后，SwiGLU 复用该缓冲区，避免逐投影启动转换内核。
 4. K 完成 RoPE 后与 V 一同写入 FP16 页，Attention 直接读页并转回 FP32 计算。两种混合精度的 KV 都受 FP16 数值范围限制。若最终 logits 出现非有限值，Runner 拒绝提交并回滚。诊断接口返回 FP32 logits，生成接口在 GPU 上做 Greedy，每个输出行只回传一个 token ID。
 
-## 实测结果
+## SmolLM2 历史实测结果
+
+以下实验在输出头仍有独立转置副本时完成。当前实现的显存统计和 1.5B 模型对照见 [Qwen2.5](qwen2.md)。
 
 本次使用 Windows、RTX 4070 Laptop、驱动 555.97、CUDA 12.5.1、MSVC 14.29、Release、`89-real`。
 模型文件 SHA-256 为 `fe826f487690854ac806197b60edffc2c76c6c446eede6b188e47763deae7aef`。

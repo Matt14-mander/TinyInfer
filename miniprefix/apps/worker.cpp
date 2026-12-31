@@ -34,7 +34,7 @@ std::unique_ptr<ModelRunner> make_runner(const worker::WorkerConfig& config) {
                            : backend == "cuda-bf16" ? CudaPrecision::BF16
                                                     : CudaPrecision::FP32;
     const auto mode = config.cuda_graphs ? CudaDecodeMode::Graph : CudaDecodeMode::Eager;
-    return make_cuda_runner(ModelWeights::load(config.model), context, config.kv, precision, mode);
+    return load_cuda_runner(config.model, context, config.kv, precision, mode);
 #else
     throw std::invalid_argument("backend unavailable in this build");
 #endif

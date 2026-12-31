@@ -8,12 +8,15 @@
 
 namespace tinyinfer::mpfx {
 
-// Native MPFX0001 checkpoint. Linear weights already use [input, output].
+// MPFX0001 is bias-free. MPFX0002 adds Q/K/V bias and an optional second EOS.
+// Linear weights use [input, output] in both formats.
 struct ModelConfig {
     int layers = 0, hidden = 0, intermediate = 0, heads = 0, kv_heads = 0, vocabulary = 0,
         context = 0, eos = 0;
     float rms_epsilon = 0, rope_theta = 0;
     bool tied = true;
+    bool qkv_bias = false;
+    int secondary_eos = -1;
     int head_dimension() const {
         return hidden / heads;
     }

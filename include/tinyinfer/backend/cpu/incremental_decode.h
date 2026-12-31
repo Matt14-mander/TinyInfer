@@ -50,6 +50,7 @@ struct LlamaOptions {
     WeightLayout layout = WeightLayout::RowMajor;
     Int8Options int8{};
     Int4Overrides int4{};
+    bool qkv_bias = false;
 };
 
 // Plan-wide counters for first use of dense groups, including the output head.

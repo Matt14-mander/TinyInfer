@@ -10,7 +10,7 @@ struct MpfxDecoder {
     DecoderPlan plan;
 };
 
-// Auto-detect MPFX0001 (FP32) or packed MPFQ0001/MPFQ0002/MPFQ0003 checkpoints.
+// Auto-detect MPFX0001/MPFX0002 (FP32) or packed MPFQ0001/MPFQ0002/MPFQ0003 checkpoints.
 MpfxDecoder load_mpfx_decoder(const std::string& path,
                               std::optional<std::int64_t> capacity = std::nullopt);
 // Explicit packing applies only to FP32 source files.

@@ -10,6 +10,10 @@ class PackedCheckpoint;
 
 struct DecoderLayer {
     Tensor attention_norm, ffn_norm;
+    struct QkvBias {
+        Tensor query, key, value;
+    };
+    std::optional<QkvBias> bias;
     PackedMatMulRhs query, key, value, output, up, down;
 
     std::optional<PackedMatMulRhs> gate;

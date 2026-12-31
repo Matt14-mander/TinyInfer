@@ -1,6 +1,6 @@
 # 真实模型推理闭环
 
-本文记录 FP32 基线。使用同一份 `model.mpf` 即可启用 [CUDA FP16 / BF16 混合精度](cuda_precision.md)。
+本文记录 SmolLM2 的 FP32 基线。使用同一份 `model.mpf` 即可启用 [CUDA FP16 / BF16 混合精度](cuda_precision.md)。运行 1.5B 模型请参阅 [Qwen2.5-Instruct 接入与实测](qwen2.md)。
 
 2026-10-23：原生 CPU/CUDA runner 和本地生成入口已运行 SmolLM2-135M-Instruct。
 模型为 30 层、hidden=576、9 query heads / 3 KV heads、head dimension=64、词表 49152，

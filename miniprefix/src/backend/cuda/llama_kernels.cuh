@@ -44,8 +44,15 @@ __global__ void rms_kernel(float* x,
         out[row * width + d] =
             static_cast<Scalar>(source[d] * scale * static_cast<float>(weight[d]));
 }
-__global__ void
-rope_kernel(float* x, int count, int heads, int dim, int start, float theta, const int* positions) {
+template <class Scalar>
+__global__ void rope_kernel(float* x,
+                            int count,
+                            int heads,
+                            int dim,
+                            int start,
+                            float theta,
+                            const int* positions,
+                            const Scalar* bias) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count * heads * (dim / 2))
         return;
@@ -54,12 +61,19 @@ rope_kernel(float* x, int count, int heads, int dim, int start, float theta, con
     float cs = cosf(angle), sn = sinf(angle);
     int a = headrow * dim + d, b = a + dim / 2;
     float va = x[a], vb = x[b];
+    // Qwen2 adds the projection bias before rotation, once per incoming row.
+    if (bias) {
+        const int offset = (headrow % heads) * dim + d;
+        va += static_cast<float>(bias[offset]);
+        vb += static_cast<float>(bias[offset + dim / 2]);
+    }
     x[a] = va * cs - vb * sn;
     x[b] = vb * cs + va * sn;
 }
-template <class Kv>
+template <class Kv, class Scalar>
 __global__ void append_kernel(const float* k,
                               const float* v,
+                              const Scalar* value_bias,
                               Kv* keys,
                               Kv* values,
                               const int* table,
@@ -82,7 +96,8 @@ __global__ void append_kernel(const float* k,
                 width +
             i % width;
         keys[offset] = static_cast<Kv>(k[i]);
-        values[offset] = static_cast<Kv>(v[i]);
+        const float value = value_bias ? v[i] + static_cast<float>(value_bias[i % width]) : v[i];
+        values[offset] = static_cast<Kv>(value);
     }
 }
 template <class Scalar>

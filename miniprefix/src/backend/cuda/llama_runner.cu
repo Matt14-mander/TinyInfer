@@ -1,6 +1,7 @@
 #include "llama_forward.h"
 #include "miniprefix/model.h"
 #include "resources.h"
+#include "tinyinfer/model/mpfx_reader.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -138,8 +139,13 @@ template <class Scalar> class CudaRunner final : public ModelRunner {
     }
 
 public:
-    CudaRunner(const ModelWeights& weights, int context, KvCacheConfig kv, CudaDecodeMode decode)
-        : config_(weights.config),
+    template <class Source>
+    CudaRunner(const ModelConfig& config,
+               Source& weights,
+               int context,
+               KvCacheConfig kv,
+               CudaDecodeMode decode)
+        : config_(config),
           kv_(kv, config_.layers, config_.kv_width(), context, config_.vocabulary, sizeof(Kv)),
           forward_(config_, buffers_, kv_.config().block_tokens) {
         if (context < 1 || context > config_.context)
@@ -550,6 +556,31 @@ public:
         return result;
     }
 };
+template <class Source>
+std::unique_ptr<ModelRunner> create_runner(const ModelConfig& config,
+                                           Source& weights,
+                                           int context,
+                                           KvCacheConfig kv,
+                                           CudaPrecision precision,
+                                           CudaDecodeMode decode) {
+    if (precision == CudaPrecision::FP32)
+        return std::make_unique<CudaRunner<float>>(config, weights, context, kv, decode);
+    int device = 0, major = 0;
+    check(cudaGetDevice(&device), "get CUDA device");
+    check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device),
+          "get CUDA compute capability");
+    if (precision == CudaPrecision::FP16) {
+        if (major < 7)
+            throw std::invalid_argument("cuda-fp16 requires compute capability 7.0 or higher");
+        return std::make_unique<CudaRunner<__half>>(config, weights, context, kv, decode);
+    }
+    if (precision == CudaPrecision::BF16) {
+        if (major < 8)
+            throw std::invalid_argument("cuda-bf16 requires compute capability 8.0 or higher");
+        return std::make_unique<CudaRunner<__nv_bfloat16>>(config, weights, context, kv, decode);
+    }
+    throw std::invalid_argument("unknown CUDA precision");
+}
 } // namespace
 std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights> weights,
                                               int context,
@@ -558,22 +589,14 @@ std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights> weig
                                               CudaDecodeMode decode) {
     if (!weights)
         throw std::invalid_argument("missing CUDA model weights");
-    if (precision == CudaPrecision::FP32)
-        return std::make_unique<CudaRunner<float>>(*weights, context, kv, decode);
-    int device = 0, major = 0;
-    check(cudaGetDevice(&device), "get CUDA device");
-    check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device),
-          "get CUDA compute capability");
-    if (precision == CudaPrecision::FP16) {
-        if (major < 7)
-            throw std::invalid_argument("cuda-fp16 requires compute capability 7.0 or higher");
-        return std::make_unique<CudaRunner<__half>>(*weights, context, kv, decode);
-    }
-    if (precision == CudaPrecision::BF16) {
-        if (major < 8)
-            throw std::invalid_argument("cuda-bf16 requires compute capability 8.0 or higher");
-        return std::make_unique<CudaRunner<__nv_bfloat16>>(*weights, context, kv, decode);
-    }
-    throw std::invalid_argument("unknown CUDA precision");
+    return create_runner(weights->config, *weights, context, kv, precision, decode);
+}
+std::unique_ptr<ModelRunner> load_cuda_runner(const std::string& path,
+                                              int context,
+                                              KvCacheConfig kv,
+                                              CudaPrecision precision,
+                                              CudaDecodeMode decode) {
+    tinyinfer::mpfx::ModelReader reader(path);
+    return create_runner(reader.config(), reader, context, kv, precision, decode);
 }
 } // namespace miniprefix

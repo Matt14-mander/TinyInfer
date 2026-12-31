@@ -161,6 +161,11 @@ std::unique_ptr<ModelRunner> make_cpu_runner(std::shared_ptr<ModelWeights>,
 // Both mixed modes store paged K/V in FP16 and return FP32 logits.
 enum class CudaPrecision { FP32, FP16, BF16 };
 enum class CudaDecodeMode { Eager, Graph };
+std::unique_ptr<ModelRunner> load_cuda_runner(const std::string& path,
+                                              int context,
+                                              KvCacheConfig kv = {},
+                                              CudaPrecision precision = CudaPrecision::FP32,
+                                              CudaDecodeMode decode = CudaDecodeMode::Eager);
 std::unique_ptr<ModelRunner> make_cuda_runner(std::shared_ptr<ModelWeights>,
                                               int context,
                                               KvCacheConfig kv = {},

@@ -1,6 +1,6 @@
 # TinyInfer
 
-TinyInfer 是一个用 C++17 实现的单机 **LLM 推理与 Serving 引擎**。**MiniPrefix** 负责多请求调度、分页 KV 管理与前缀复用，CPU 和 CUDA 后端执行模型计算。当前用 **SmolLM2-135M-Instruct** 验证从文本输入到逐 token 生成的完整路径。
+TinyInfer 是一个用 C++17 实现的单机 **LLM 推理与 Serving 引擎**。**MiniPrefix** 负责多请求调度、分页 KV 管理与前缀复用，CPU 和 CUDA 后端执行模型计算。已接入 [Qwen2.5-1.5B-Instruct](miniprefix/docs/qwen2.md) 和 [SmolLM2-135M-Instruct](miniprefix/docs/real_model.md)，支持本地 CLI 和 OpenAI 兼容的 HTTP/SSE 对话。
 
 源码版本 [v0.5.0](CMakeLists.txt) · [系统架构](#系统架构) · [核心特性](#核心特性) · [关键量化指标](#关键量化指标) · [快速开始](#快速开始) · [源码与文档](#源码与文档)
 
@@ -49,11 +49,23 @@ flowchart TB
 
 ## 关键量化指标
 
-以下为不同版本的 SmolLM2-135M-Instruct 验收记录。CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。历史数据见 [GitHub 归档](docs/benchmarks/README.md#archived-measurements)，混合精度实验可用仓库内的脚本复测。
+CPU 为 Intel Core i9-13980HX，GPU 为 RTX 4070 Laptop。各组独立进行同机对照，模型计算、客户端延迟和设备复制分别计时。历史数据见 [GitHub 归档](docs/benchmarks/README.md#archived-measurements)，混合精度实验可用仓库内的脚本复测。
 
-### CUDA 混合精度的显存与首 token 延迟
+### Qwen2.5-1.5B-Instruct 的 CUDA Graph Decode
 
-以下基线使用默认的逐算子提交方式（Eager）。同一份 SmolLM2 权重，每页 16 个 token，共 128 页。4 个请求同时到达，每条输入 32 个 token、输出 16 个 token。关闭前缀缓存，每种精度预热 2 轮、交替测量 30 轮。延迟包含本地 IPC，排除加载与分词。[实验方法、单请求对照和 CUPTI 记录说明](miniprefix/docs/cuda_precision.md)
+RTX 4070 Laptop 8 GB 上，三个后端均开启 CUDA Graph，关闭前缀缓存。每个请求输入 39 个 token，贪心生成 16 个 token。每种配置独立测两组，每组预热 2 轮、测量 10 轮，取合并后 20 轮的 TPOT 中位数。表中吞吐只统计首 token 之后的 Decode，包含本地 IPC。
+
+| 后端 | 设备权重（MiB） | KV 池（MiB） | 单请求 TPOT（ms） | 单请求 Decode（tok/s） | 4 请求合计 Decode（tok/s） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cuda` | 5,888.80 | 28 | 30.18 | 33.13 | 125.69 |
+| `cuda-fp16` | 2,944.40 | 14 | 16.34 | **61.19（1.85×）** | **224.23（1.78×）** |
+| `cuda-bf16` | 2,944.40 | 14 | 18.08 | 55.32（1.67×） | 218.80（1.74×） |
+
+三种精度在固定序列的 16 个位置上均与 Transformers FP32 的 Top-1 一致。各后端依次启动，排除了启动时可用显存小于权重大小的一组 FP32 数据。权重和 KV 占用减半，带宽对加速的贡献仍需硬件计数器验证。[模型接入、复测命令与分组数据](miniprefix/docs/qwen2.md)
+
+### SmolLM2-135M 的 CUDA 混合精度与首 token 延迟
+
+以下各节为 SmolLM2 的历史验收记录，测量时共享输出头仍有独立的设备副本。该组使用逐算子提交方式（Eager），每页 16 个 token，共 128 页。4 个请求同时到达，每条输入 32 个 token、输出 16 个 token。关闭前缀缓存，每种精度预热 2 轮、交替测量 30 轮。延迟包含本地 IPC，排除加载与分词。[实验方法、单请求对照和 CUPTI 记录说明](miniprefix/docs/cuda_precision.md)
 
 | 后端 | 设备权重（MiB） | KV 池预留（MiB） | TTFT 中位数（ms） | TPOT 中位数（ms） | 输出吞吐中位数（tok/s） |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -133,7 +145,7 @@ cmake --build build-serve --parallel 4
 ctest --test-dir build-serve --output-on-failure
 ```
 
-按[模型准备指南](miniprefix/docs/real_model.md#准备与运行)安装 Python 依赖并导出 SmolLM2-135M-Instruct。下例使用本地 `model.mpf` 和 tokenizer。Windows 在 Worker 路径末尾加 `.exe`。
+在 GPU 上运行 1.5B 模型可直接参照 [Qwen2.5 模型准备、CUDA Graph 生成与 HTTP 服务](miniprefix/docs/qwen2.md)。下例使用更小的 SmolLM2-135M-Instruct，按[模型准备指南](miniprefix/docs/real_model.md#准备与运行)安装 Python 依赖并导出本地 `model.mpf` 和 tokenizer。Windows 在 Worker 路径末尾加 `.exe`。
 
 ```sh
 python -m miniprefix.apps.generate --worker build-serve/miniprefix/miniprefix_worker --model-dir build-miniprefix-models/smollm2-135m-instruct --backend cpu-w8a8-paged --prompt "What is the capital of France?" --max-new-tokens 16 --context 128 --json

@@ -39,49 +39,22 @@ void LlamaForward<Scalar>::upload_parameter(Allocation& destination,
 }
 
 template <class Scalar>
-void LlamaForward<Scalar>::upload_weights(const ModelWeights& weights, RunnerStats& stats) {
-    const auto& embedding = weights.get("model.embed_tokens.weight");
-    upload_parameter(embedding_, embedding, stats);
-    upload_parameter(final_norm_, weights.get("model.norm.weight"), stats);
-    if (config_.tied) {
-        // Transpose a view so only the final upload layout needs materializing.
-        auto head = embedding.is_contiguous() ? embedding.view(embedding.shape())
-                                              : tinyinfer::Tensor(embedding);
-        head.transpose(0, 1);
-        upload_parameter(lm_head_, head, stats);
-    } else {
-        upload_parameter(lm_head_, weights.get("lm_head.weight"), stats);
-    }
-    for (int l = 0; l < config_.layers; ++l) {
-        auto& layer = layers_[l];
-        const auto prefix = "model.layers." + std::to_string(l) + ".";
-        upload_parameter(layer.input_norm, weights.get(prefix + "input_layernorm.weight"), stats);
-        upload_parameter(layer.post_attention_norm,
-                         weights.get(prefix + "post_attention_layernorm.weight"),
-                         stats);
-        upload_parameter(layer.q, weights.get(prefix + "self_attn.q_proj.weight"), stats);
-        upload_parameter(layer.k, weights.get(prefix + "self_attn.k_proj.weight"), stats);
-        upload_parameter(layer.v, weights.get(prefix + "self_attn.v_proj.weight"), stats);
-        upload_parameter(layer.o, weights.get(prefix + "self_attn.o_proj.weight"), stats);
-        upload_parameter(layer.gate, weights.get(prefix + "mlp.gate_proj.weight"), stats);
-        upload_parameter(layer.up, weights.get(prefix + "mlp.up_proj.weight"), stats);
-        upload_parameter(layer.down, weights.get(prefix + "mlp.down_proj.weight"), stats);
-    }
-}
-
-template <class Scalar>
 void LlamaForward<Scalar>::linear(const Allocation& x,
                                   const Allocation& weight,
                                   Allocation& out,
                                   int rows,
                                   int inner,
-                                  int columns) {
+                                  int columns,
+                                  bool transpose_weight) {
+    // Tied heads reuse [vocabulary, hidden] embeddings in place.
+    const auto op = transpose_weight ? CUBLAS_OP_T : CUBLAS_OP_N;
+    const int leading = transpose_weight ? inner : columns;
     const float alpha = 1, beta = 0;
     // Row-major X * W is column-major W^T * X^T. No per-projection cast kernels.
     if constexpr (mixed) {
         constexpr auto dtype = std::is_same_v<Scalar, __half> ? CUDA_R_16F : CUDA_R_16BF;
         blas(cublasGemmEx(buffers_.execution.handle(),
-                          CUBLAS_OP_N,
+                          op,
                           CUBLAS_OP_N,
                           columns,
                           rows,
@@ -89,7 +62,7 @@ void LlamaForward<Scalar>::linear(const Allocation& x,
                           &alpha,
                           weight.data,
                           dtype,
-                          columns,
+                          leading,
                           x.data,
                           dtype,
                           inner,
@@ -101,14 +74,14 @@ void LlamaForward<Scalar>::linear(const Allocation& x,
                           CUBLAS_GEMM_DEFAULT));
     } else {
         blas(cublasSgemm(buffers_.execution.handle(),
-                         CUBLAS_OP_N,
+                         op,
                          CUBLAS_OP_N,
                          columns,
                          rows,
                          inner,
                          &alpha,
                          weight.data,
-                         columns,
+                         leading,
                          x.data,
                          inner,
                          &beta,
@@ -156,13 +129,27 @@ void LlamaForward<Scalar>::run(int n, int start, const int* table, bool batch, i
         rope_kernel<<<(n * c.heads * c.head_dimension() / 2 + 255) / 256,
                       256,
                       0,
-                      buffers_.execution.stream()>>>(
-            workspace.q.data, n, c.heads, c.head_dimension(), start, c.rope_theta, positions);
+                      buffers_.execution.stream()>>>(workspace.q.data,
+                                                     n,
+                                                     c.heads,
+                                                     c.head_dimension(),
+                                                     start,
+                                                     c.rope_theta,
+                                                     positions,
+                                                     layer.q_bias.template as<Scalar>());
         rope_kernel<<<(n * c.kv_width() / 2 + 255) / 256, 256, 0, buffers_.execution.stream()>>>(
-            workspace.k.data, n, c.kv_heads, c.head_dimension(), start, c.rope_theta, positions);
+            workspace.k.data,
+            n,
+            c.kv_heads,
+            c.head_dimension(),
+            start,
+            c.rope_theta,
+            positions,
+            layer.k_bias.template as<Scalar>());
         append_kernel<<<(n * c.kv_width() + 255) / 256, 256, 0, buffers_.execution.stream()>>>(
             workspace.k.data,
             workspace.v.data,
+            layer.v_bias.template as<Scalar>(),
             buffers_.keys.as<Kv>(),
             buffers_.values.as<Kv>(),
             table,
@@ -221,7 +208,13 @@ void LlamaForward<Scalar>::run(int n, int start, const int* table, bool batch, i
                                                            c.rms_epsilon,
                                                            last_rows,
                                                            workspace.projection.data + offset);
-    linear(workspace.norm, lm_head_, workspace.logits, outputs, c.hidden, c.vocabulary);
+    linear(workspace.norm,
+           c.tied ? embedding_ : lm_head_,
+           workspace.logits,
+           outputs,
+           c.hidden,
+           c.vocabulary,
+           c.tied);
     check(cudaGetLastError(), "model kernel launch");
 }
 

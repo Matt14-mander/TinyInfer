@@ -1,8 +1,9 @@
 # CUDA Backend
 
 `CudaRunner` 初始化时解析检查点中的权重名称，按层将归一化、注意力和 MLP 权重上传至
-`LayerWeights` 持有的设备缓冲区。嵌入层、最终归一化与输出头单独存储。共享嵌入权重的
-模型在上传时准备转置的输出头。构造完成后，Runner 只保留配置和设备权重，
+`LayerWeights` 持有的设备缓冲区。Worker 通过 `load_cuda_runner` 按张量读取并上传。
+共享嵌入模型的输出头使用 cuBLAS 转置参数，免去设备上的矩阵副本。Qwen2 的 Q/K 偏置
+在 RoPE 前加入，V 偏置在写入 KV 时加入。构造完成后，Runner 只保留配置和设备权重，
 `forward()` 直接按层索引访问参数，调用方可释放主机上的检查点。
 
 `make_cuda_runner` 第四个参数为 `CudaPrecision`，默认 `FP32`。选择 `FP16` 或 `BF16`

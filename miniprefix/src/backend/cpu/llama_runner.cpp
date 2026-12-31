@@ -162,6 +162,11 @@ public:
             auto q = linear(normalized, p + "self_attn.q_proj.weight"),
                  k = linear(normalized, p + "self_attn.k_proj.weight"),
                  v = linear(normalized, p + "self_attn.v_proj.weight");
+            if (c.qkv_bias) {
+                tinyinfer::ops::add_out(q, q, weights_->get(p + "self_attn.q_proj.bias"));
+                tinyinfer::ops::add_out(k, k, weights_->get(p + "self_attn.k_proj.bias"));
+                tinyinfer::ops::add_out(v, v, weights_->get(p + "self_attn.v_proj.bias"));
+            }
             rope(q, c.heads, dim, s.used, c.rope_theta);
             rope(k, c.kv_heads, dim, s.used, c.rope_theta);
             for (int row = 0; row < n; ++row) {
